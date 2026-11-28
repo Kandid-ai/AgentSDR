@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import "@/lib/xlsxCodepages";
 import { normalizePhone } from "@/lib/calls/phone";
 import type { ManualPersonInput } from "@/lib/leads/manualImport";
 import { WHATSAPP_CAMPAIGN_IMPORT_FIELDS, type WhatsappCampaignImportField } from "./contract";

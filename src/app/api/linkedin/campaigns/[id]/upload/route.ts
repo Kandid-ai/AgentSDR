@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { withLinkedinOrg } from "@/lib/linkedin/organizations.server";
 import * as XLSX from "xlsx";
+import "@/lib/xlsxCodepages";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { inOrg } from "@/lib/tenancy/scope";

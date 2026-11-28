@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import "@/lib/xlsxCodepages";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { gridColumns, gridRows } from "./schema";

@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import "@/lib/xlsxCodepages";
 import type { ManualPersonInput } from "./manualImport";
 
 /**

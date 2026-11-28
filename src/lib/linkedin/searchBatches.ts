@@ -8,6 +8,7 @@
  */
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import * as XLSX from "xlsx";
+import "@/lib/xlsxCodepages";
 import { db } from "@/lib/db";
 import { runSearchQueue } from "@/jobs/runSearchQueue";
 import { withJobTracking } from "@/lib/linkedin/jobTracker";

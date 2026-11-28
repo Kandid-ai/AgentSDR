@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import "@/lib/xlsxCodepages";
 import { requestSameDayQueueRefresh } from "./queueRefresh";
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
