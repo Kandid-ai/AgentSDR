@@ -390,6 +390,7 @@ test("a colleague replying on a lead's known thread is attached to the lead's co
     internalDate: new Date("2026-10-08T00:00:00.000Z"),
   };
   const ingested: Record<string, unknown>[] = [];
+  const stopped: Array<{ email: string; personId: string }> = [];
   const result = await ingestGmailReply("rep@sender-one.example.com", msg, log, {
     isKnownOutreachRecipient: async () => false,
     findThreadConversation: async (mailbox, threadId) => {
@@ -405,8 +406,14 @@ test("a colleague replying on a lead's known thread is attached to the lead's co
       ingested.push(input);
       return { record: { id: "record-1" }, duplicate: false };
     }) as never,
+    stopSenderOutreach: async (email, personId) => {
+      stopped.push({ email, personId });
+      return true;
+    },
   });
 
+  // A colleague (or a referred contact) writing back stops their own outreach.
+  assert.deepEqual(stopped, [{ email: "bhagya@skinbae.in", personId: "person-1" }]);
   assert.equal(stored.length, 1);
   assert.deepEqual(stored[0].contact, { email: "sakshi@skinbae.in" });
   assert.equal(stored[0].fromEmail, "bhagya@skinbae.in");

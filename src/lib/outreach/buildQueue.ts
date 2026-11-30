@@ -25,7 +25,7 @@
  * starts (queueRefresh.ts); a rebuild re-plans the rest of the day without
  * granting a second daily allowance.
  */
-import { and, asc, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lte, or } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { mailboxes, outreachCampaigns, outreachLeads, outreachMailboxQueue } from "./schema";
 import { isSameLocalDay } from "./workingHours";
@@ -141,19 +141,20 @@ async function buildOrganizationQueues(): Promise<BuildQueueResult> {
   // it may use (before any follow-up takes a slot: an upper bound, since
   // priority decides below who actually gets the room).
   const slots = Array.from(queues.values());
-  const newLeads: Array<{ id: string; campaignId: string; createdAt: Date | null }> = [];
+  const newLeads: Array<{ id: string; campaignId: string; mailboxId: string | null; createdAt: Date | null }> = [];
   for (const campaign of activeCampaigns) {
     const room = spareCapacityFor(campaign.mailboxIds ?? null, slots);
     if (room === 0) continue;
+    // A pending lead with a mailbox already set is pinned to it (a referral);
+    // assignNewLeads keeps it there.
     const pending = await db
-      .select({ id: outreachLeads.id, campaignId: outreachLeads.campaignId, createdAt: outreachLeads.createdAt })
+      .select({ id: outreachLeads.id, campaignId: outreachLeads.campaignId, mailboxId: outreachLeads.mailboxId, createdAt: outreachLeads.createdAt })
       .from(outreachLeads)
       .where(
         and(
           leadsInOrg(),
           eq(outreachLeads.campaignId, campaign.id),
           eq(outreachLeads.sequenceStatus, "pending"),
-          isNull(outreachLeads.mailboxId),
         ),
       )
       .orderBy(asc(outreachLeads.createdAt))

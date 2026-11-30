@@ -33,12 +33,14 @@ export function parseCampaignMailboxIds(value: unknown): ParsedCampaignMailboxes
   return { ok: true, mailboxIds: [...new Set((value as string[]).map((id) => id.toLowerCase()))] };
 }
 
-export type NewLead = { id: string; campaignId: string };
+/** `mailboxId`: a lead pinned to one mailbox before its first email (a referral keeps the referrer's sender). */
+export type NewLead = { id: string; campaignId: string; mailboxId?: string | null };
 export type MailboxSlot = { mailboxId: string; queue: string[]; currentAvailableCapacity: number };
 
 /**
  * Gives new leads (oldest first) to mailboxes with spare capacity, round
- * robin, each only to a mailbox its campaign may use. With every campaign on
+ * robin, each only to a mailbox its campaign may use (or the one it is
+ * pinned to). With every campaign on
  * all mailboxes this is exactly the plain round robin the queue build always
  * did. A lead none of whose mailboxes has room is left for another day.
  * Mutates `slots[].queue`; returns how many leads were queued.
@@ -49,11 +51,15 @@ export function assignNewLeads(
   campaignMailboxIds: ReadonlyMap<string, readonly string[] | null>,
 ): number {
   const cycle = slots.filter((slot) => slot.queue.length < slot.currentAvailableCapacity);
+  const planned = new Set(slots.map((slot) => slot.mailboxId));
   let queued = 0;
   for (const lead of leads) {
     if (cycle.length === 0) break;
     const allowed = campaignMailboxIds.get(lead.campaignId) ?? null;
-    const index = cycle.findIndex((slot) => campaignMayUseMailbox(allowed, slot.mailboxId));
+    // A pin holds while its mailbox is connected (in the plan); a pin to one
+    // that was disconnected falls back to the campaign's mailboxes.
+    const pinned = lead.mailboxId && planned.has(lead.mailboxId) ? lead.mailboxId : null;
+    const index = cycle.findIndex((slot) => pinned ? slot.mailboxId === pinned : campaignMayUseMailbox(allowed, slot.mailboxId));
     if (index === -1) continue;
     const [slot] = cycle.splice(index, 1);
     slot.queue.push(lead.id);

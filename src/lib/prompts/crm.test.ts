@@ -19,11 +19,19 @@ describe("CRM prompts", () => {
       "crm/referral-extract-system": [],
       "crm/referral-extract-user": ["context_json"],
       "crm/referral-extract-tool": [],
+      "crm/referral-handoff-note": ["context", "email", "name", "referrerName", "role"],
     };
     for (const [name, definition] of Object.entries(CRM_PROMPTS)) {
       expect(promptVariableNames(definition.template)).toEqual(passed[name as keyof typeof CRM_PROMPTS].sort());
       expect(definition.description.length).toBeGreaterThan(0);
     }
+  });
+
+  test("the referral hand-off note names who it goes to and who is copied; role and quote only when known", () => {
+    const full = fill("crm/referral-handoff-note", { referrerName: "Priya Shah", name: "Rahul Mehta", role: "Head of Growth", email: "rahul@brand.in", context: "Rahul runs our ads." });
+    expect(full).toBe('Priya Shah pointed us to Rahul Mehta (Head of Growth), rahul@brand.in. This email goes to Rahul Mehta, with Priya Shah in Cc: thank Priya Shah in one line, then write to Rahul Mehta. What Priya Shah wrote: "Rahul runs our ads."');
+    const bare = fill("crm/referral-handoff-note", { referrerName: "Priya Shah", name: "Rahul Mehta", role: null, email: "rahul@brand.in", context: null });
+    expect(bare).toBe("Priya Shah pointed us to Rahul Mehta, rahul@brand.in. This email goes to Rahul Mehta, with Priya Shah in Cc: thank Priya Shah in one line, then write to Rahul Mehta.");
   });
 
   test("the draft system prompt wraps operator instructions only when there are some", () => {

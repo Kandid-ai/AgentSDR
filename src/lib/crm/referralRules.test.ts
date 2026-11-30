@@ -177,6 +177,14 @@ describe("request parsing", () => {
     expect(() => parseReferralStart({ channels: { email: "nope" } })).toThrow();
     expect(() => parseReferralStart({})).toThrow();
   });
+
+  test("email may continue the referrer's thread instead of a campaign; no other channel may", () => {
+    expect(parseReferralStart({ channels: { email: "thread" } })).toEqual({ email: "thread" });
+    expect(parseReferralStart({ channels: { email: "thread", linkedin: "cm0abc123def456" } })).toEqual({ email: "thread", linkedin: "cm0abc123def456" });
+    expect(() => parseReferralStart({ channels: { whatsapp: "thread" } })).toThrow();
+    expect(() => parseReferralStart({ channels: { linkedin: "thread" } })).toThrow();
+    expect(() => parseReferralStart({ channels: { email: "Thread" } })).toThrow();
+  });
 });
 
 describe("merge fields and suggestions", () => {

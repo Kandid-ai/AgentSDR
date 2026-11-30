@@ -359,6 +359,24 @@ in the conversation the writer was shown. Follow-ups keep going where our
 last message went. The record stays the Person's; the new contact's replies
 on the thread attach to it (`replyBridge.ts`). Both draft editors show To/Cc.
 
+**Referrals** (`src/lib/crm/referrals.ts`, `crm_referrals`): people a
+reply points us to, read out after classification and shown in Action
+required ("Referral to review") and on the record. Starting one on email
+continues the referrer's own thread when it can ("Continue the thread": the
+referral came from their email reply, or was added by hand on a record with
+one, and they did not ask to stay anonymous): the record moves to the
+**Referred Contact** stage (`scripts/apply-crm-referral-stage.ts`) with its
+reply drafted, `referralHandoff.ts` addresses that first draft To the
+referred contact with the referrer in Cc, and the stage's follow-ups keep
+chasing them with the referrer in Cc. Same mailbox and Gmail thread; nothing
+of that stage sends on its own. Their replies on the thread land on the
+referrer's record and stop their own outreach (`stopPersonOutreachInTransaction`).
+Otherwise the person is enrolled in the chosen campaign per channel, pinned
+to the mailbox that last emailed the referrer (a pending `outreach_leads` row
+with a `mailbox_id` is pinned; `assignNewLeads`). The standing "Referral"
+campaigns are Urgent (`scripts/create-referral-campaigns.ts`).
+`scripts/e2e/referral-thread.ts` proves the thread path.
+
 An **out-of-office** reply needs no answer and never reaches Action required
 (`src/lib/crm/outOfOffice.ts`). Ingest still stops the person's outreach on
 arrival, but first writes down what it stopped (`outreach.paused_by_reply`

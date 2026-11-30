@@ -406,36 +406,7 @@ export async function ingestInboundReplyInTransaction(
       inArray(crmDrafts.status, ["generating", "awaiting_review", "failed"]),
     ));
 
-  if (emailEnrollments.length) {
-    const ids = emailEnrollments.map((row) => row.id);
-    await tx.delete(outreachMailboxQueue).where(inArray(outreachMailboxQueue.leadId, ids));
-    await tx.update(outreachLeads).set({ sequenceStatus: "reply_received", nextSendAt: null, updatedAt: now })
-      .where(inArray(outreachLeads.id, ids));
-  }
-  await tx.update(linkedinLeads).set({ status: "REPLIED", updatedAt: now })
-    .where(and(
-      inOrg(linkedinLeads),
-      eq(linkedinLeads.personId, current.personId),
-      inArray(linkedinLeads.status, ["PENDING", "REQUEST_SENT", "CONNECTED", "ACCEPT_MESSAGE_SENT", "FOLLOW_UP_1_SENT", "FOLLOW_UP_2_SENT", "FOLLOW_UP_3_SENT"]),
-    ));
-  if (whatsappEnrollments.length) {
-    await tx.update(whatsappCampaignLeads).set({ status: "replied", repliedAt: now, nextSendAt: null, updatedAt: now })
-      .where(and(
-        inArray(whatsappCampaignLeads.id, whatsappEnrollments.map((row) => row.id)),
-        inArray(whatsappCampaignLeads.status, ["queued", "in_sequence"]),
-      ));
-  }
-  // AI calling campaigns: the engine stops calling and messaging them; a
-  // call or message already under way finishes, and settling it leaves them replied.
-  await tx.update(callCampaignContacts).set({ aiStatus: "replied", aiNextAt: null, updatedAt: now })
-    .where(and(
-      inArray(
-        callCampaignContacts.campaignId,
-        tx.select({ id: callCampaigns.id }).from(callCampaigns).where(inOrg(callCampaigns)),
-      ),
-      eq(callCampaignContacts.personId, current.personId),
-      inArray(callCampaignContacts.aiStatus, [...AI_OPEN_STATUSES]),
-    ));
+  await stopPersonOutreachInTransaction(tx, current.personId, now);
 
   await enqueueCrmJobInTransaction(tx, {
     kind: "classification",
@@ -502,4 +473,67 @@ export function ingestInboundReply(
   input: IngestInboundReplyInput,
 ): Promise<IngestInboundReplyResult> {
   return withCrmTransaction((tx) => ingestInboundReplyInTransaction(tx, input));
+}
+
+/**
+ * A reply from this Person stops all their cold outreach: email campaign
+ * leads (dequeued, `reply_received`), LinkedIn leads (`REPLIED`), WhatsApp
+ * campaign leads and AI-calling contacts (`replied`). Used when they reply
+ * on their own conversation (ingestInboundReplyInTransaction) and when they
+ * reply on someone else's thread, e.g. a referred contact writing back on the
+ * referrer's email thread (src/lib/outreach/replyBridge.ts).
+ */
+export async function stopPersonOutreachInTransaction(tx: CrmTransaction, personId: string, now = new Date()): Promise<void> {
+  const emailEnrollments = await tx
+    .select({ id: outreachLeads.id })
+    .from(outreachLeads)
+    .where(and(
+      inArray(
+        outreachLeads.campaignId,
+        tx.select({ id: outreachCampaigns.id }).from(outreachCampaigns).where(inOrg(outreachCampaigns)),
+      ),
+      eq(outreachLeads.personId, personId),
+      inArray(outreachLeads.sequenceStatus, ["pending", "initial_sent", "in_follow_up", "reply_processing"]),
+    ));
+  const whatsappEnrollments = await tx
+    .select({ id: whatsappCampaignLeads.id })
+    .from(whatsappCampaignLeads)
+    .where(and(
+      inArray(
+        whatsappCampaignLeads.campaignId,
+        tx.select({ id: whatsappCampaigns.id }).from(whatsappCampaigns).where(inOrg(whatsappCampaigns)),
+      ),
+      eq(whatsappCampaignLeads.personId, personId),
+      inArray(whatsappCampaignLeads.status, ["queued", "in_sequence"]),
+    ));
+  if (emailEnrollments.length) {
+    const ids = emailEnrollments.map((row) => row.id);
+    await tx.delete(outreachMailboxQueue).where(inArray(outreachMailboxQueue.leadId, ids));
+    await tx.update(outreachLeads).set({ sequenceStatus: "reply_received", nextSendAt: null, updatedAt: now })
+      .where(inArray(outreachLeads.id, ids));
+  }
+  await tx.update(linkedinLeads).set({ status: "REPLIED", updatedAt: now })
+    .where(and(
+      inOrg(linkedinLeads),
+      eq(linkedinLeads.personId, personId),
+      inArray(linkedinLeads.status, ["PENDING", "REQUEST_SENT", "CONNECTED", "ACCEPT_MESSAGE_SENT", "FOLLOW_UP_1_SENT", "FOLLOW_UP_2_SENT", "FOLLOW_UP_3_SENT"]),
+    ));
+  if (whatsappEnrollments.length) {
+    await tx.update(whatsappCampaignLeads).set({ status: "replied", repliedAt: now, nextSendAt: null, updatedAt: now })
+      .where(and(
+        inArray(whatsappCampaignLeads.id, whatsappEnrollments.map((row) => row.id)),
+        inArray(whatsappCampaignLeads.status, ["queued", "in_sequence"]),
+      ));
+  }
+  // AI calling campaigns: the engine stops calling and messaging them; a
+  // call or message already under way finishes, and settling it leaves them replied.
+  await tx.update(callCampaignContacts).set({ aiStatus: "replied", aiNextAt: null, updatedAt: now })
+    .where(and(
+      inArray(
+        callCampaignContacts.campaignId,
+        tx.select({ id: callCampaigns.id }).from(callCampaigns).where(inOrg(callCampaigns)),
+      ),
+      eq(callCampaignContacts.personId, personId),
+      inArray(callCampaignContacts.aiStatus, [...AI_OPEN_STATUSES]),
+    ));
 }

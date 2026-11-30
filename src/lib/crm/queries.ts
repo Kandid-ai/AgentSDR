@@ -34,7 +34,7 @@ import { CrmNotFoundError } from "./repository";
 import { crmDueState } from "./stateMachine";
 import { FOLLOW_UP_EVENT, followUpFromEventData, isFollowUpNoteCurrent, type FollowUpNote } from "./followUpNote";
 import type { CrmActionGroup } from "./actionGroups";
-import { referralFromRow } from "./referralRules";
+import { referralsWithEmailThreads } from "./referrals";
 import type { ReferralSummary } from "./referralTypes";
 import { crmActionableSql, crmActionGroupSql } from "./actionGroups.server";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
@@ -885,7 +885,7 @@ export async function getCrmRecordWorkspace(recordId: string) {
     sendAttempts: attempts,
     meetings,
     /** Whom the lead pointed us to, newest first, whatever was decided. */
-    referrals: referralRows.map(referralFromRow),
+    referrals: await referralsWithEmailThreads(referralRows),
     /** For a call-only record (no reply on any channel): the call it follows up, else null. */
     lastCall,
   };

@@ -1,5 +1,5 @@
 /** Stores Gmail mail in Master Inbox and routes known contacts into CRM. */
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { inboxContacts, inboxMessages } from "@/lib/inbox/schema";
 import { type StepLogger } from "@/lib/debugLog";
@@ -11,7 +11,8 @@ import { upsertPerson, withLeadTransaction } from "@/lib/leads/records";
 import { people } from "@/lib/leads/schema";
 import { crmConversations } from "@/lib/crm/schema";
 import { gmailInboundEventKey } from "./inboundIdentity";
-import { ingestInboundReply as ingestCrmInboundReply } from "@/lib/crm/conversations";
+import { ingestInboundReply as ingestCrmInboundReply, stopPersonOutreachInTransaction } from "@/lib/crm/conversations";
+import { withCrmTransaction } from "@/lib/crm/repository";
 import { quarantineCrmIdentity } from "@/lib/crm/identity";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { leadsInOrg } from "./orgScope";
@@ -268,6 +269,17 @@ async function findThreadConversationInDb(mailboxAddress: string, threadId: stri
   return row ?? null;
 }
 
+type StopSenderOutreach = (senderEmail: string, conversationPersonId: string) => Promise<boolean>;
+
+/** Stops the sender's own outreach when they are a Person other than the thread's; true when they were. */
+async function stopSenderOutreachInDb(senderEmail: string, conversationPersonId: string): Promise<boolean> {
+  const [sender] = await db.select({ id: people.id }).from(people)
+    .where(and(inOrg(people), sql`lower(${people.email}) = ${senderEmail.toLowerCase()}`)).limit(1);
+  if (!sender || sender.id === conversationPersonId) return false;
+  await withCrmTransaction((tx) => stopPersonOutreachInTransaction(tx, sender.id));
+  return true;
+}
+
 /**
  * A sender who is not an outreach recipient wrote on a thread that already
  * belongs to a lead (a manager looped in, a reply-all). The message joins that
@@ -283,6 +295,7 @@ async function attachToThreadConversation(
   log: StepLogger,
   storeInMasterInbox: typeof storeGmailMessageInMasterInbox = storeGmailMessageInMasterInbox,
   ingest: typeof ingestCrmInboundReply = ingestCrmInboundReply,
+  stopSender: StopSenderOutreach = stopSenderOutreachInDb,
 ) {
   const leadEmail = conversation.personEmail ?? conversation.providerContactId;
   if (!leadEmail) throw new Error("CRM conversation has no lead email to file the reply under");
@@ -305,6 +318,11 @@ async function attachToThreadConversation(
   });
   log.info(`${msg.fromEmail} replied on ${leadEmail}'s thread — attached to that conversation`);
   log.info(result.duplicate ? "CRM already stored this Gmail reply" : "Gmail reply routed to CRM");
+  // The sender may be a lead of their own: a referred contact writing back on
+  // the referrer's thread. Their reply stops their own outreach too.
+  if (!result.duplicate && await stopSender(msg.fromEmail, conversation.personId)) {
+    log.info(`${msg.fromEmail}'s own outreach stopped: they replied`);
+  }
   return { leadId: result.record.id, skipped: result.duplicate };
 }
 
@@ -323,6 +341,7 @@ export async function ingestGmailReply(
     suppress?: typeof suppressEmailOutreach;
     findThreadConversation?: (mailboxAddress: string, threadId: string) => Promise<ThreadConversation | null>;
     ingestCrm?: typeof ingestCrmInboundReply;
+    stopSenderOutreach?: StopSenderOutreach;
   } = {},
 ) {
   if (!msg.fromEmail) {
@@ -377,6 +396,7 @@ export async function ingestGmailReply(
         log,
         options.storeInMasterInbox,
         options.ingestCrm,
+        options.stopSenderOutreach,
       );
     }
   }

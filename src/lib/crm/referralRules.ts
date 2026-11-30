@@ -15,7 +15,7 @@ import {
   parseUuid,
 } from "./categories";
 import type { Referral, ReferralChannel, ReferralUpdateRequest, ReferralCreateRequest, ReferralStartRequest } from "./referralTypes";
-import { REFERRAL_CHANNELS } from "./referralTypes";
+import { REFERRAL_CHANNELS, REFERRAL_EMAIL_THREAD } from "./referralTypes";
 
 export const CONNECTED_TO_DIFFERENT_POC_KEY = "connected_to_different_poc";
 
@@ -386,7 +386,9 @@ export function parseReferralStart(value: unknown): Partial<Record<ReferralChann
   for (const channel of REFERRAL_CHANNELS) {
     const campaignId = value.channels[channel];
     if (campaignId === undefined || campaignId === null) continue;
-    channels[channel] = parseUuidOrId(campaignId, `channels.${channel}`, channel);
+    channels[channel] = channel === "email" && campaignId === REFERRAL_EMAIL_THREAD
+      ? REFERRAL_EMAIL_THREAD
+      : parseUuidOrId(campaignId, `channels.${channel}`, channel);
   }
   if (Object.keys(channels).length === 0) throw new CrmConfigurationValidationError("Choose a campaign for at least one channel");
   return channels satisfies ReferralStartRequest["channels"];

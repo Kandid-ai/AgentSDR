@@ -161,3 +161,46 @@ describe("planMailboxQueues", () => {
     expect(queueOf(planned, A)).toEqual(["high-new-0", "odd-new-0", "low-new-0"]);
   });
 });
+
+describe("pinned new leads (a referral keeps the referrer's mailbox)", () => {
+  test("a pinned lead only goes to its own mailbox, ahead of round robin, and waits when that mailbox is full", () => {
+    const planned = slots([A, 1], [B, 3]);
+    const result = planMailboxQueues({
+      slots: planned,
+      followUps: [],
+      newLeads: [
+        { id: "ref-on-b", campaignId: "ref", mailboxId: B, createdAt: day(1) },
+        { id: "ref-on-a", campaignId: "ref", mailboxId: A, createdAt: day(2) },
+        { id: "ref-on-a-2", campaignId: "ref", mailboxId: A, createdAt: day(3) },
+        { id: "plain", campaignId: "ref", mailboxId: null, createdAt: day(4) },
+      ],
+      campaigns: [campaign("ref", "urgent")],
+    });
+    expect(queueOf(planned, A)).toEqual(["ref-on-a"]);
+    expect(queueOf(planned, B)).toEqual(["ref-on-b", "plain"]);
+    expect(result.newLeadsQueued).toBe(3);
+  });
+
+  test("a pin to a mailbox that is no longer connected falls back to the campaign's mailboxes", () => {
+    const planned = slots([A, 2]);
+    planMailboxQueues({
+      slots: planned,
+      followUps: [],
+      newLeads: [{ id: "orphan", campaignId: "ref", mailboxId: "00000000-0000-4000-8000-0000000000ee", createdAt: day(1) }],
+      campaigns: [campaign("ref", "urgent")],
+    });
+    expect(queueOf(planned, A)).toEqual(["orphan"]);
+  });
+
+  test("a pin wins over the campaign's own mailbox list", () => {
+    const planned = slots([A, 2], [B, 2]);
+    planMailboxQueues({
+      slots: planned,
+      followUps: [],
+      newLeads: [{ id: "pinned", campaignId: "onlyB", mailboxId: A, createdAt: day(1) }],
+      campaigns: [campaign("onlyB", "urgent", [B])],
+    });
+    expect(queueOf(planned, A)).toEqual(["pinned"]);
+    expect(queueOf(planned, B)).toEqual([]);
+  });
+});

@@ -283,6 +283,12 @@ export async function importRowsForCampaign(
   campaignId: string,
   rows: ParsedRow[],
   run: { source: "file" | "api"; filename: string | null; mapping: Record<string, unknown>; firstRow?: number },
+  /**
+   * `pinMailboxId`: new leads may only ever send from this mailbox (a referral
+   * keeps the referrer's sender). The queue build honours it while the
+   * mailbox is connected (campaignMailboxes.ts assignNewLeads).
+   */
+  options: { pinMailboxId?: string | null } = {},
 ): Promise<ImportResult | { error: string }> {
   // The campaign must be this organization's: another organization's id is simply not found.
   const [campaign] = await db
@@ -330,6 +336,7 @@ export async function importRowsForCampaign(
           personId: person.id,
           campaignId,
           sequenceStatus: "pending",
+          mailboxId: options.pinMailboxId ?? null,
         });
       }
     }

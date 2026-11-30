@@ -10,19 +10,36 @@ import "server-only";
  *
  * Starting runs every channel on its own: one that fails or skips (suppressed,
  * already in the campaign, no contact detail) is reported beside the others,
- * never in their place. A new email lead is queued at the next daily queue
- * build (src/lib/outreach/buildQueue.ts); starting does not run it, because
- * that rebuilds every mailbox's queue.
+ * never in their place.
+ *
+ * Email, "Continue the thread" (REFERRAL_EMAIL_THREAD): when the referral came
+ * from the referrer's own email reply and they did not ask to stay anonymous,
+ * the referrer's record moves to the Referred Contact stage with "reply"
+ * next, so that stage's sequence drafts its first email on the same Gmail
+ * thread and mailbox; referralHandoff.ts makes that draft go To the referred
+ * contact with the referrer in Cc. It waits in Action required like every
+ * draft of that stage. The referred contact's replies on the thread attach to
+ * the referrer's record (src/lib/outreach/replyBridge.ts) and stop their own
+ * outreach on other channels.
+ *
+ * Email by campaign: the lead is pinned to the mailbox that last emailed the
+ * referrer, when there is one the campaign may use, so the referred person
+ * hears from the same sender. An Urgent/High campaign starts it the same day
+ * (src/lib/outreach/queueRefresh.ts); otherwise at the next queue build.
  */
 import { personVariables, variableValue } from "@/lib/leads/variables";
-import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { companies, people } from "@/lib/leads/schema";
 import { createProvisionalPerson, upsertPerson, withLeadTransaction, type LeadTransaction } from "@/lib/leads/records";
 import { normalizeEmail, normalizeLinkedinSlug } from "@/lib/leads/identity";
 import { importRowsForCampaign, type ParsedRow } from "@/lib/outreach/leadImport";
 import { isSuppressed } from "@/lib/outreach/suppression";
-import { outreachCampaigns } from "@/lib/outreach/schema";
+import { mailboxes, outreachCampaigns, outreachLeads } from "@/lib/outreach/schema";
+import { campaignMayUseMailbox } from "@/lib/outreach/campaignMailboxes";
+import { leadsInOrg } from "@/lib/outreach/orgScope";
+import { getPromptTemplate } from "@/lib/observability/langfuse";
+import { fillPrompt } from "@/lib/prompts/template";
 import { whatsappCampaigns } from "@/lib/whatsapp/schema";
 import { addPeopleToWhatsappCampaign } from "@/lib/whatsapp/campaigns/campaigns.server";
 import { campaigns as linkedinCampaigns } from "@/lib/linkedin/schema";
@@ -37,7 +54,9 @@ import { appendCrmEvent } from "./events";
 import { isEmailDoNotContact, isPersonDoNotContact } from "./policies";
 import { lockCrmRecord } from "./records";
 import { CrmConflictError, CrmNotFoundError, withCrmTransaction, type CrmTransaction } from "./repository";
-import { crmReferrals, crmRecords } from "./schema";
+import { crmConversationMessages, crmConversations, crmReferrals, crmRecords, crmSubcategories } from "./schema";
+import { moveRecordStageInTransaction } from "./operations";
+import type { CrmCategoryKey } from "./schema";
 import { CrmConfigurationValidationError } from "./categories";
 import {
   isSuggestedReferralCampaign,
@@ -53,7 +72,10 @@ import {
 import {
   REFERRAL_CHANNEL_LABELS,
   REFERRAL_CHANNELS,
+  REFERRAL_EMAIL_THREAD,
+  REFERRED_CONTACT_STAGE_KEY,
   referralChannelAvailable,
+  type ReferralEmailThread,
   type Referral,
   type ReferralChannel,
   type ReferralChannelResult,
@@ -96,7 +118,82 @@ export async function listRecordReferrals(recordId: string): Promise<Referral[]>
   const rows = await db.select().from(crmReferrals)
     .where(and(inOrg(crmReferrals), eq(crmReferrals.crmRecordId, recordId)))
     .orderBy(desc(crmReferrals.createdAt), asc(crmReferrals.id));
-  return rows.map(referralFromRow);
+  return referralsWithEmailThreads(rows);
+}
+
+type EmailThreadScope = { thread: ReferralEmailThread; conversationId: string };
+
+/**
+ * Which of these referrals can continue the referrer's own email thread: it
+ * came from an email reply on the referrer's record (or, added by hand, the
+ * referrer has an email thread on it), they did not ask to stay anonymous,
+ * and there is an address to write to.
+ */
+async function emailThreadsFor(rows: readonly ReferralRow[]): Promise<Map<string, EmailThreadScope>> {
+  const eligible = rows.filter((row) => !row.anonymous && row.email);
+  const found = new Map<string, EmailThreadScope>();
+  if (!eligible.length) return found;
+  // One a person added by hand has no source message: it continues the
+  // thread the referrer last wrote on by email.
+  const manualRecordIds = [...new Set(eligible.filter((row) => !row.sourceMessageId).map((row) => row.crmRecordId))];
+  const latestEmailReply = new Map<string, string>();
+  if (manualRecordIds.length) {
+    const latest = await db.selectDistinctOn([crmConversations.crmRecordId], { recordId: crmConversations.crmRecordId, messageId: crmConversationMessages.id })
+      .from(crmConversationMessages)
+      .innerJoin(crmConversations, eq(crmConversations.id, crmConversationMessages.conversationId))
+      .where(and(
+        inOrg(crmConversations),
+        inArray(crmConversations.crmRecordId, manualRecordIds),
+        eq(crmConversations.channel, "email"),
+        eq(crmConversationMessages.direction, "inbound"),
+      ))
+      .orderBy(crmConversations.crmRecordId, desc(crmConversationMessages.sentAt));
+    for (const row of latest) latestEmailReply.set(row.recordId, row.messageId);
+  }
+  const messageIdOf = (row: ReferralRow) => row.sourceMessageId ?? latestEmailReply.get(row.crmRecordId) ?? null;
+  const messageIds = eligible.flatMap((row) => { const id = messageIdOf(row); return id ? [id] : []; });
+  if (!messageIds.length) return found;
+  const sources = await db.select({
+    messageId: crmConversationMessages.id,
+    subject: crmConversationMessages.subject,
+    conversationId: crmConversations.id,
+    channel: crmConversations.channel,
+    status: crmConversations.status,
+    mailbox: crmConversations.accountRef,
+    threadId: crmConversations.providerThreadId,
+    recordId: crmConversations.crmRecordId,
+  })
+    .from(crmConversationMessages)
+    .innerJoin(crmConversations, eq(crmConversations.id, crmConversationMessages.conversationId))
+    .where(and(inOrg(crmConversations), inArray(crmConversationMessages.id, messageIds)));
+  const referrers = await db.select({ id: people.id, email: people.email, fullName: people.fullName, firstName: people.firstName, lastName: people.lastName })
+    .from(people)
+    .where(and(inOrg(people), inArray(people.id, [...new Set(eligible.map((row) => row.referrerPersonId))])));
+  const sourceById = new Map(sources.map((source) => [source.messageId, source]));
+  const referrerById = new Map(referrers.map((referrer) => [referrer.id, referrer]));
+  for (const row of eligible) {
+    const messageId = messageIdOf(row);
+    const source = messageId ? sourceById.get(messageId) : undefined;
+    const referrer = referrerById.get(row.referrerPersonId);
+    if (!source || !referrer?.email) continue;
+    if (source.channel !== "email" || source.status !== "active" || !source.threadId || source.recordId !== row.crmRecordId) continue;
+    found.set(row.id, {
+      conversationId: source.conversationId,
+      thread: {
+        mailbox: source.mailbox,
+        referrerName: referrer.fullName ?? ([referrer.firstName, referrer.lastName].filter(Boolean).join(" ") || null),
+        referrerEmail: referrer.email,
+        subject: source.subject,
+      },
+    });
+  }
+  return found;
+}
+
+/** Referrals as the card shows them, each with whether email can continue the referrer's thread. */
+export async function referralsWithEmailThreads(rows: readonly ReferralRow[]): Promise<Referral[]> {
+  const threads = await emailThreadsFor(rows.filter((row) => row.status === "pending"));
+  return rows.map((row) => ({ ...referralFromRow(row), emailThread: threads.get(row.id)?.thread ?? null }));
 }
 
 // --- creating, editing, dismissing -------------------------------------------------
@@ -373,9 +470,11 @@ async function enrollChannel(
       title: person.title,
       customFields: mergeFields,
     };
-    const outcome = await importRowsForCampaign(campaign.id, [row], { source: "api", filename: null, mapping: {}, firstRow: 0 });
+    // Pinned before the import, so a same-day queue rebuild it triggers already sees the mailbox.
+    const pin = await referrerMailbox(referrer.personId, campaign.id);
+    const outcome = await importRowsForCampaign(campaign.id, [row], { source: "api", filename: null, mapping: {}, firstRow: 0 }, pin ? { pinMailboxId: pin.id } : {});
     if ("error" in outcome) return result("failed", outcome.error);
-    if (outcome.imported > 0) return result("enrolled", "Added. Its first email is queued at the next daily queue build.");
+    if (outcome.imported > 0) return result("enrolled", pin ? `Added. It sends from ${pin.emailAddress}, the mailbox that emailed ${referrer.firstName ?? referrer.name ?? "the referrer"}.` : "Added.");
     if (outcome.skippedSuppressed > 0) return result("skipped", "On the suppression list");
     if (outcome.skippedDuplicate > 0) return result("skipped", "Already in this campaign");
     return result("failed", outcome.failed[0]?.error ?? "Not added");
@@ -438,6 +537,85 @@ async function enrollChannel(
 }
 
 /**
+ * The connected mailbox that last emailed the referrer and that this email
+ * campaign may send from: their newest email conversation's mailbox, else the
+ * mailbox their own outreach went from. Null when there is none.
+ */
+async function referrerMailbox(referrerPersonId: string, campaignId: string): Promise<{ id: string; emailAddress: string } | null> {
+  const [campaign] = await db.select({ mailboxIds: outreachCampaigns.mailboxIds }).from(outreachCampaigns)
+    .where(and(inOrg(outreachCampaigns), eq(outreachCampaigns.id, campaignId))).limit(1);
+  if (!campaign) return null;
+  const [conversation] = await db.select({ mailbox: crmConversations.accountRef }).from(crmConversations)
+    .where(and(inOrg(crmConversations), eq(crmConversations.personId, referrerPersonId), eq(crmConversations.channel, "email")))
+    .orderBy(desc(crmConversations.updatedAt)).limit(1);
+  const [lead] = await db.select({ mailboxId: outreachLeads.mailboxId }).from(outreachLeads)
+    .where(and(leadsInOrg(), eq(outreachLeads.personId, referrerPersonId), isNotNull(outreachLeads.mailboxId)))
+    .orderBy(desc(outreachLeads.updatedAt)).limit(1);
+  const candidates = await db.select({ id: mailboxes.id, emailAddress: mailboxes.emailAddress }).from(mailboxes)
+    .where(and(inOrg(mailboxes), eq(mailboxes.status, "connected"), or(
+      conversation ? sql`lower(${mailboxes.emailAddress}) = lower(${conversation.mailbox})` : sql`false`,
+      lead?.mailboxId ? eq(mailboxes.id, lead.mailboxId) : sql`false`,
+    )));
+  const byConversation = conversation ? candidates.find((mailbox) => mailbox.emailAddress.toLowerCase() === conversation.mailbox.toLowerCase()) : undefined;
+  const chosen = byConversation ?? candidates.find((mailbox) => mailbox.id === lead?.mailboxId);
+  return chosen && campaignMayUseMailbox(campaign.mailboxIds ?? null, chosen.id) ? chosen : null;
+}
+
+/**
+ * Email, "Continue the thread": move the referrer's record to the Referred
+ * Contact stage with its reply drafted now. The referral's email entry is
+ * written in the same transaction, before the draft job can run, so
+ * referralHandoff.ts addresses that draft to the referred contact.
+ */
+async function enrollThread(referral: ReferralRow, referrer: ReferrerProfile, actorName: string): Promise<ReferralChannelResult> {
+  const fail = (message: string, campaignName = "The referrer's email thread"): ReferralChannelResult =>
+    ({ campaignId: REFERRAL_EMAIL_THREAD, campaignName, outcome: "failed", message });
+  const scope = (await emailThreadsFor([referral])).get(referral.id);
+  const toEmail = normalizeEmail(referral.email);
+  if (!scope || !toEmail) {
+    return fail("This referral did not come from the referrer's own email thread, or they asked not to be named. Choose an email campaign instead.");
+  }
+  const referrerName = scope.thread.referrerName ?? referrer.name ?? "the referrer";
+  const contactName = referral.name ?? toEmail;
+  const campaignName = `${referrerName}'s thread (${scope.thread.mailbox})`;
+  const template = await getPromptTemplate("crm/referral-handoff-note");
+  const note = fillPrompt(template.text, { referrerName, name: contactName, role: referral.role, email: toEmail, context: referral.context }).slice(0, 2_000);
+  const entry: ReferralChannelResult = {
+    campaignId: REFERRAL_EMAIL_THREAD,
+    campaignName,
+    outcome: "drafted",
+    message: `The first email to ${contactName}, with ${referrerName} in Cc, is being written on the same thread from ${scope.thread.mailbox}. It waits in Action required.`,
+    conversationId: scope.conversationId,
+    toEmail,
+    draftId: null,
+  };
+  try {
+    await withCrmTransaction(async (tx) => {
+      const record = await lockCrmRecord(tx, referral.crmRecordId);
+      const [stage] = await tx.select({ id: crmSubcategories.id, categoryKey: crmSubcategories.categoryKey }).from(crmSubcategories)
+        .where(and(eq(crmSubcategories.pipelineId, record.pipelineId), eq(crmSubcategories.key, REFERRED_CONTACT_STAGE_KEY))).limit(1);
+      if (!stage) throw new CrmConflictError("This organization has no Referred Contact stage yet (scripts/apply-crm-referral-stage.ts). Choose an email campaign instead.");
+      if (record.subcategoryId === stage.id) throw new CrmConflictError("This thread is already with another referred contact. Choose an email campaign for this one.");
+      await tx.update(crmReferrals)
+        .set({ channels: sql`coalesce(${crmReferrals.channels}, '{}'::jsonb) || jsonb_build_object('email', ${JSON.stringify(entry)}::jsonb)`, updatedAt: new Date() })
+        .where(and(inOrg(crmReferrals), eq(crmReferrals.id, referral.id)));
+      await moveRecordStageInTransaction(tx, {
+        recordId: record.id,
+        categoryKey: stage.categoryKey as CrmCategoryKey,
+        subcategoryId: stage.id,
+        expectedContextVersion: record.contextVersion,
+        next: "reply",
+        note,
+        actorRef: actorName,
+      });
+    });
+  } catch (error) {
+    return fail(errorMessage(error), campaignName);
+  }
+  return entry;
+}
+
+/**
  * Start outreach: create the referred person as a lead and enroll them in the
  * chosen campaign of each channel. 404 unknown referral, 409 when it was
  * already decided or the person is Do Not Contact, 400 when no chosen channel
@@ -479,6 +657,12 @@ export async function startReferral(id: string, body: unknown, actorName: string
   const results: Partial<Record<ReferralChannel, ReferralChannelResult>> = {};
   for (const channel of chosen) {
     const campaignId = channels[channel]!;
+    if (channel === "email" && campaignId === REFERRAL_EMAIL_THREAD) {
+      results.email = usable.includes("email")
+        ? await enrollThread(claimed, referrer, actorName)
+        : { campaignId, campaignName: "The referrer's email thread", outcome: "skipped", message: "No email address" };
+      continue;
+    }
     const name = await campaignName(channel, campaignId).catch(() => null);
     if (name === null) {
       results[channel] = { campaignId, campaignName: "", outcome: "failed", message: "Campaign not found" };
@@ -498,6 +682,12 @@ export async function startReferral(id: string, body: unknown, actorName: string
 
   const row = await withCrmTransaction(async (tx) => {
     const record = await lockCrmRecord(tx, referral.crmRecordId);
+    // The thread's draft may already be written (and its id recorded by
+    // referralHandoff.ts) by the time the other channels finish: keep it.
+    const [current] = await tx.select({ channels: crmReferrals.channels }).from(crmReferrals)
+      .where(and(inOrg(crmReferrals), eq(crmReferrals.id, id))).limit(1).for("update");
+    const writtenDraftId = (current?.channels as Referral["channels"])?.email?.draftId ?? null;
+    if (results.email?.campaignId === REFERRAL_EMAIL_THREAD && writtenDraftId) results.email = { ...results.email, draftId: writtenDraftId };
     const [updated] = await tx.update(crmReferrals)
       .set({ referredPersonId: person.id, channels: results, updatedAt: new Date() })
       .where(and(inOrg(crmReferrals), eq(crmReferrals.id, id)))

@@ -7,6 +7,7 @@ import { Frame, FrameHeader, FramePanel } from "@/components/analytics/kit/Frame
 import { cn } from "@/utils/cn";
 import {
   REFERRAL_CHANNELS,
+  REFERRAL_EMAIL_THREAD,
   REFERRAL_CHANNEL_LABELS,
   referralChannelAvailable,
   type Referral,
@@ -79,7 +80,7 @@ function ReferralFields({ fields, onChange }: { fields: Fields; onChange: (next:
 }
 
 function ResultLine({ channel, result }: { channel: ReferralChannel; result: ReferralChannelResult }) {
-  const tone = result.outcome === "enrolled" ? "text-success-base" : result.outcome === "failed" ? "text-error-base" : "text-text-sub-600";
+  const tone = result.outcome === "enrolled" || result.outcome === "drafted" ? "text-success-base" : result.outcome === "failed" ? "text-error-base" : "text-text-sub-600";
   return (
     <li className="flex flex-wrap items-baseline gap-x-1.5 text-paragraph-xs">
       <span className="text-label-xs text-text-strong-950">{REFERRAL_CHANNEL_LABELS[channel]}</span>
@@ -108,11 +109,15 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
     setChosen((current) => {
       const next = { ...current };
       for (const channel of REFERRAL_CHANNELS) {
-        if (next[channel] === undefined) next[channel] = targets[channel]?.find((target) => target.suggested)?.id ?? "";
+        if (next[channel] !== undefined) continue;
+        // Email continues the referrer's own thread whenever it can.
+        next[channel] = channel === "email" && referral.emailThread
+          ? REFERRAL_EMAIL_THREAD
+          : targets[channel]?.find((target) => target.suggested)?.id ?? "";
       }
       return next;
     });
-  }, [targets]);
+  }, [targets, referral.emailThread]);
 
   const run = async (work: () => Promise<string>) => {
     setBusy(true);
@@ -176,6 +181,8 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
           {REFERRAL_CHANNELS.map((channel) => {
             const available = referralChannelAvailable(referral, channel);
             const options = targets?.[channel] ?? [];
+            const thread = channel === "email" ? referral.emailThread ?? null : null;
+            const threadReferrer = thread?.referrerName?.split(/\s+/)[0] ?? "the referrer";
             const checked = available && !off[channel] && Boolean(chosen[channel]);
             return (
               <div key={channel} className={cn("grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-2", !available && "opacity-50")}>
@@ -196,10 +203,16 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
                     disabled={!targets}
                     onChange={(event) => { setChosen((current) => ({ ...current, [channel]: event.target.value })); setOff((current) => ({ ...current, [channel]: false })); }}
                   >
-                    <option value="">{!targets ? "Loading campaigns…" : options.length ? "No campaign" : "No campaigns available"}</option>
+                    <option value="">{!targets ? "Loading campaigns…" : options.length || thread ? "No campaign" : "No campaigns available"}</option>
+                    {thread && <option value={REFERRAL_EMAIL_THREAD}>Continue {threadReferrer}&apos;s thread ({thread.mailbox})</option>}
                     {options.map((target) => <option key={target.id} value={target.id}>{target.name}{target.status ? ` (${target.status})` : ""}</option>)}
                   </select>
                 ) : <span className="text-paragraph-xs text-text-sub-600">Needs {channel === "email" ? "an email" : channel === "linkedin" ? "a LinkedIn URL" : "a phone number"}</span>}
+                {checked && channel === "email" && chosen.email === REFERRAL_EMAIL_THREAD && thread && (
+                  <p className="col-start-2 text-paragraph-xs text-text-sub-600">
+                    Same thread, from {thread.mailbox}: To {label}, Cc {threadReferrer}. The email and its follow-ups wait in Action required for you to send.
+                  </p>
+                )}
                 {checked && (() => {
                   const status = options.find((target) => target.id === chosen[channel])?.status;
                   return status && status !== "active" ? (
