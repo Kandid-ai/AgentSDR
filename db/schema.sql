@@ -1036,6 +1036,8 @@ CREATE TABLE public.call_campaigns (
     ai_knowledge_ids uuid[],
     ai_voice_engine text DEFAULT 'gemini'::text NOT NULL,
     ai_elevenlabs_voice text,
+    ai_caller text DEFAULT 'agent'::text NOT NULL,
+    CONSTRAINT call_campaigns_ai_caller_check CHECK ((ai_caller = ANY (ARRAY['agent'::text, 'rep'::text]))),
     CONSTRAINT call_campaigns_ai_goal_chk CHECK ((ai_goal = ANY (ARRAY['book_meeting'::text, 'human_callback'::text, 'either'::text]))),
     CONSTRAINT call_campaigns_ai_max_callbacks_chk CHECK (((ai_max_callbacks >= 0) AND (ai_max_callbacks <= 3))),
     CONSTRAINT call_campaigns_ai_voice_engine_check CHECK ((ai_voice_engine = ANY (ARRAY['gemini'::text, 'elevenlabs'::text]))),
@@ -1242,6 +1244,21 @@ CREATE TABLE public.companies (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     organization_id uuid NOT NULL,
     custom jsonb DEFAULT '{}'::jsonb NOT NULL
+);
+
+--
+-- Name: crm_board_views; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.crm_board_views (
+    organization_id uuid NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name text NOT NULL,
+    "position" integer DEFAULT 0 NOT NULL,
+    config jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_by_user_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -1593,37 +1610,6 @@ CREATE TABLE public.crm_meetings (
 );
 
 --
--- Name: crm_referrals; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.crm_referrals (
-    organization_id uuid NOT NULL,
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    crm_record_id uuid NOT NULL,
-    referrer_person_id uuid NOT NULL,
-    source_message_id uuid,
-    name text,
-    email text,
-    phone text,
-    linkedin_url text,
-    role text,
-    company_name text,
-    context text,
-    anonymous boolean DEFAULT false NOT NULL,
-    status text DEFAULT 'pending'::text NOT NULL,
-    source text NOT NULL,
-    referred_person_id uuid,
-    channels jsonb,
-    decided_by text,
-    decided_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT crm_referrals_contact_chk CHECK (((name IS NOT NULL) OR (email IS NOT NULL) OR (phone IS NOT NULL) OR (linkedin_url IS NOT NULL))),
-    CONSTRAINT crm_referrals_source_chk CHECK ((source = ANY (ARRAY['ai'::text, 'human'::text]))),
-    CONSTRAINT crm_referrals_status_chk CHECK ((status = ANY (ARRAY['pending'::text, 'started'::text, 'dismissed'::text])))
-);
-
---
 -- Name: crm_messages; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1744,6 +1730,37 @@ CREATE TABLE public.crm_records (
     CONSTRAINT crm_records_context_version_chk CHECK ((context_version >= 0)),
     CONSTRAINT crm_records_subcategory_category_chk CHECK (((subcategory_id IS NULL) OR (category_key IS NOT NULL))),
     CONSTRAINT crm_records_workflow_state_chk CHECK ((workflow_state = ANY (ARRAY['unclassified'::text, 'classifying'::text, 'action_required'::text, 'waiting'::text, 'idle'::text, 'paused'::text, 'closed'::text, 'error'::text])))
+);
+
+--
+-- Name: crm_referrals; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.crm_referrals (
+    organization_id uuid NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    crm_record_id uuid NOT NULL,
+    referrer_person_id uuid NOT NULL,
+    source_message_id uuid,
+    name text,
+    email text,
+    phone text,
+    linkedin_url text,
+    role text,
+    company_name text,
+    context text,
+    anonymous boolean DEFAULT false NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    source text NOT NULL,
+    referred_person_id uuid,
+    channels jsonb,
+    decided_by text,
+    decided_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT crm_referrals_contact_chk CHECK (((name IS NOT NULL) OR (email IS NOT NULL) OR (phone IS NOT NULL) OR (linkedin_url IS NOT NULL))),
+    CONSTRAINT crm_referrals_source_chk CHECK ((source = ANY (ARRAY['ai'::text, 'human'::text]))),
+    CONSTRAINT crm_referrals_status_chk CHECK ((status = ANY (ARRAY['pending'::text, 'started'::text, 'dismissed'::text])))
 );
 
 --
@@ -3203,6 +3220,13 @@ ALTER TABLE ONLY public.companies
     ADD CONSTRAINT companies_pkey PRIMARY KEY (id);
 
 --
+-- Name: crm_board_views crm_board_views_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_board_views
+    ADD CONSTRAINT crm_board_views_pkey PRIMARY KEY (id);
+
+--
 -- Name: crm_categories crm_categories_label_uq; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3385,13 +3409,6 @@ ALTER TABLE ONLY public.crm_meetings
     ADD CONSTRAINT crm_meetings_pkey PRIMARY KEY (id);
 
 --
--- Name: crm_referrals crm_referrals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.crm_referrals
-    ADD CONSTRAINT crm_referrals_pkey PRIMARY KEY (id);
-
---
 -- Name: crm_messages crm_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3453,6 +3470,13 @@ ALTER TABLE ONLY public.crm_records
 
 ALTER TABLE ONLY public.crm_records
     ADD CONSTRAINT crm_records_pkey PRIMARY KEY (id);
+
+--
+-- Name: crm_referrals crm_referrals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_referrals
+    ADD CONSTRAINT crm_referrals_pkey PRIMARY KEY (id);
 
 --
 -- Name: crm_send_attempts crm_send_attempts_idempotency_uq; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4351,6 +4375,12 @@ CREATE UNIQUE INDEX companies_org_domain_uq ON public.companies USING btree (org
 CREATE INDEX companies_organization_idx ON public.companies USING btree (organization_id);
 
 --
+-- Name: crm_board_views_organization_position_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_board_views_organization_position_idx ON public.crm_board_views USING btree (organization_id, "position");
+
+--
 -- Name: crm_classifications_record_created_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4501,24 +4531,6 @@ CREATE UNIQUE INDEX crm_meetings_provider_uid_uq ON public.crm_meetings USING bt
 CREATE INDEX crm_meetings_record_idx ON public.crm_meetings USING btree (crm_record_id);
 
 --
--- Name: crm_referrals_organization_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX crm_referrals_organization_idx ON public.crm_referrals USING btree (organization_id);
-
---
--- Name: crm_referrals_record_status_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX crm_referrals_record_status_idx ON public.crm_referrals USING btree (crm_record_id, status);
-
---
--- Name: crm_referrals_source_contact_uq; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX crm_referrals_source_contact_uq ON public.crm_referrals USING btree (source_message_id, COALESCE(lower(email), ''::text), COALESCE(phone, ''::text), COALESCE(lower(name), ''::text)) WHERE (source_message_id IS NOT NULL);
-
---
 -- Name: crm_messages_provider_id_uq; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4589,6 +4601,24 @@ CREATE INDEX crm_records_person_idx ON public.crm_records USING btree (person_id
 --
 
 CREATE INDEX crm_records_pipeline_state_idx ON public.crm_records USING btree (pipeline_id, workflow_state);
+
+--
+-- Name: crm_referrals_organization_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_referrals_organization_idx ON public.crm_referrals USING btree (organization_id);
+
+--
+-- Name: crm_referrals_record_status_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_referrals_record_status_idx ON public.crm_referrals USING btree (crm_record_id, status);
+
+--
+-- Name: crm_referrals_source_contact_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX crm_referrals_source_contact_uq ON public.crm_referrals USING btree (source_message_id, COALESCE(lower(email), ''::text), COALESCE(phone, ''::text), COALESCE(lower(name), ''::text)) WHERE (source_message_id IS NOT NULL);
 
 --
 -- Name: crm_send_attempts_draft_created_idx; Type: INDEX; Schema: public; Owner: -
@@ -5791,6 +5821,20 @@ ALTER TABLE ONLY public.companies
     ADD CONSTRAINT companies_organization_fk FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE RESTRICT;
 
 --
+-- Name: crm_board_views crm_board_views_created_by_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_board_views
+    ADD CONSTRAINT crm_board_views_created_by_user_id_fkey FOREIGN KEY (created_by_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: crm_board_views crm_board_views_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_board_views
+    ADD CONSTRAINT crm_board_views_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
 -- Name: crm_classifications crm_classifications_applied_category_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6043,41 +6087,6 @@ ALTER TABLE ONLY public.crm_meetings
     ADD CONSTRAINT crm_meetings_person_id_fkey FOREIGN KEY (person_id) REFERENCES public.people(id) ON DELETE RESTRICT;
 
 --
--- Name: crm_referrals crm_referrals_crm_record_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.crm_referrals
-    ADD CONSTRAINT crm_referrals_crm_record_id_fkey FOREIGN KEY (crm_record_id) REFERENCES public.crm_records(id) ON DELETE RESTRICT;
-
---
--- Name: crm_referrals crm_referrals_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.crm_referrals
-    ADD CONSTRAINT crm_referrals_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
-
---
--- Name: crm_referrals crm_referrals_referred_person_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.crm_referrals
-    ADD CONSTRAINT crm_referrals_referred_person_id_fkey FOREIGN KEY (referred_person_id) REFERENCES public.people(id) ON DELETE SET NULL;
-
---
--- Name: crm_referrals crm_referrals_referrer_person_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.crm_referrals
-    ADD CONSTRAINT crm_referrals_referrer_person_id_fkey FOREIGN KEY (referrer_person_id) REFERENCES public.people(id) ON DELETE RESTRICT;
-
---
--- Name: crm_referrals crm_referrals_source_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.crm_referrals
-    ADD CONSTRAINT crm_referrals_source_message_id_fkey FOREIGN KEY (source_message_id) REFERENCES public.crm_conversation_messages(id) ON DELETE SET NULL;
-
---
 -- Name: crm_messages crm_messages_lead_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6160,6 +6169,41 @@ ALTER TABLE ONLY public.crm_records
 
 ALTER TABLE ONLY public.crm_records
     ADD CONSTRAINT crm_records_subcategory_target_fk FOREIGN KEY (subcategory_id, pipeline_id, category_key) REFERENCES public.crm_subcategories(id, pipeline_id, category_key) ON DELETE RESTRICT;
+
+--
+-- Name: crm_referrals crm_referrals_crm_record_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_referrals
+    ADD CONSTRAINT crm_referrals_crm_record_id_fkey FOREIGN KEY (crm_record_id) REFERENCES public.crm_records(id) ON DELETE RESTRICT;
+
+--
+-- Name: crm_referrals crm_referrals_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_referrals
+    ADD CONSTRAINT crm_referrals_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+--
+-- Name: crm_referrals crm_referrals_referred_person_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_referrals
+    ADD CONSTRAINT crm_referrals_referred_person_id_fkey FOREIGN KEY (referred_person_id) REFERENCES public.people(id) ON DELETE SET NULL;
+
+--
+-- Name: crm_referrals crm_referrals_referrer_person_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_referrals
+    ADD CONSTRAINT crm_referrals_referrer_person_id_fkey FOREIGN KEY (referrer_person_id) REFERENCES public.people(id) ON DELETE RESTRICT;
+
+--
+-- Name: crm_referrals crm_referrals_source_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_referrals
+    ADD CONSTRAINT crm_referrals_source_message_id_fkey FOREIGN KEY (source_message_id) REFERENCES public.crm_conversation_messages(id) ON DELETE SET NULL;
 
 --
 -- Name: crm_send_attempts crm_send_attempts_draft_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
