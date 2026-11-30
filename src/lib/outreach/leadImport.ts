@@ -287,10 +287,10 @@ export async function importRowsForCampaign(
    * How new leads' emails go out (a referral keeps the referrer's sender and
    * thread): `pinMailboxId` — only from this mailbox (held while it is
    * connected; with a `replyThread`, always); `replyThread` — every step
-   * replies on that Gmail thread of the mailbox; `ccEmails` — copied on every
-   * step. See scheduler.ts and campaignMailboxes.ts.
+   * replies on that Gmail thread of the mailbox; `ccEmails` / `bccEmails` —
+   * copied (or blind-copied) on every step. See scheduler.ts and campaignMailboxes.ts.
    */
-  options: { pinMailboxId?: string | null; replyThread?: OutreachLeadReplyThread | null; ccEmails?: string[] | null } = {},
+  options: { pinMailboxId?: string | null; replyThread?: OutreachLeadReplyThread | null; ccEmails?: string[] | null; bccEmails?: string[] | null } = {},
 ): Promise<ImportResult | { error: string }> {
   // The campaign must be this organization's: another organization's id is simply not found.
   const [campaign] = await db
@@ -341,6 +341,7 @@ export async function importRowsForCampaign(
           mailboxId: options.pinMailboxId ?? null,
           replyThread: options.replyThread ?? null,
           ccEmails: options.ccEmails?.length ? options.ccEmails : null,
+          bccEmails: options.bccEmails?.length ? options.bccEmails : null,
         });
       }
     }

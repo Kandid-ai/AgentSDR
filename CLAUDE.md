@@ -367,13 +367,15 @@ campaigns, `scripts/create-referral-campaigns.ts`); from there the campaign
 sends every step on its own. For email the box offers, when possible: the
 mailbox that emailed the referrer (a pinned pending `outreach_leads.mailbox_id`),
 replying on the referrer's own Gmail thread (`outreach_leads.reply_thread`:
-every step keeps its subject and thread, strictly that mailbox) and Cc'ing
-the referrer on every step (`cc_emails`); never the thread or Cc for an
-anonymous referral. Approving also ends the referrer's "ask for the contact"
-follow-ups. The referred person's replies on the thread land on the
-referrer's record with the campaign's emails beside it
-(`outreachHistory.ts`, by thread) and stop their own outreach
-(`stopPersonOutreachInTransaction`). `scripts/e2e/referral-campaign-thread.ts`
+every step keeps its subject and thread, strictly that mailbox) and copying
+the referrer on every step in Cc or Bcc (`cc_emails` / `bcc_emails`); never
+the thread or a copy for an anonymous referral. Approving also ends the
+referrer's "ask for the contact" follow-ups. A provider thread holds one CRM
+conversation per PERSON (`crm_conversations_provider_thread_person_uq`), so
+the referred person's replies on the referrer's thread land on their own
+record (`replyBridge.ts` senderOwnsThread), with the campaign's emails beside
+them, and stop their outreach; a colleague merely copied in still joins the
+lead's conversation. `scripts/e2e/referral-campaign-thread.ts`
 proves it.
 
 An **out-of-office** reply needs no answer and never reaches Action required

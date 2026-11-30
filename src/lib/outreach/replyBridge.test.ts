@@ -410,6 +410,7 @@ test("a colleague replying on a lead's known thread is attached to the lead's co
       stopped.push({ email, personId });
       return true;
     },
+    senderOwnsThread: async () => false,
   });
 
   // A colleague (or a referred contact) writing back stops their own outreach.
@@ -453,4 +454,39 @@ test("a non-recipient on an unknown thread stays Master-Inbox-only", async () =>
   });
   assert.deepEqual(result, { leadId: "inbox-contact-2", skipped: false });
   assert.equal(contactArg, undefined);
+});
+
+test("a referred contact our campaign wrote to on the lead's thread replies on their own record, not the lead's", async () => {
+  const log = createStepLogger();
+  const msg = {
+    gmailMessageId: "rahul-message",
+    threadId: "priya-thread",
+    fromEmail: "rahul@rb.in",
+    fromName: "Rahul Mehta",
+    toEmail: "rep@sender-one.example.com",
+    to: [{ email: "rep@sender-one.example.com", name: null }],
+    cc: [{ email: "priya@rb.in", name: null }],
+    replyTo: [],
+    ccEmails: ["priya@rb.in"],
+    subject: "Re: Ads",
+    bodyText: "Sure, send the video.",
+    messageId: "<rahul@rb.in>",
+    inReplyTo: null,
+    internalDate: new Date("2026-11-30T00:00:00.000Z"),
+  };
+  const owns: Array<[string, string, string]> = [];
+  const attachedTo: string[] = [];
+  await ingestGmailReply("rep@sender-one.example.com", msg, log, {
+    // Rahul is an outreach recipient, so after the thread check he takes the normal path.
+    isKnownOutreachRecipient: async () => false,
+    findThreadConversation: async () => ({ personId: "priya-person", providerContactId: "priya@rb.in", personEmail: "priya@rb.in" }),
+    senderOwnsThread: async (mailbox, threadId, email) => { owns.push([mailbox, threadId, email]); return true; },
+    storeInMasterInbox: async (_m, _message, _b, _k, contact) => {
+      if (contact) attachedTo.push(contact.email);
+      return { leadId: "inbox-contact", created: true };
+    },
+    ingestCrm: (async () => { throw new Error("not attached to Priya's conversation"); }) as never,
+  });
+  assert.deepEqual(owns, [["rep@sender-one.example.com", "priya-thread", "rahul@rb.in"]]);
+  assert.deepEqual(attachedTo, [], "not filed under Priya");
 });

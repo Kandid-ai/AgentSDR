@@ -1,10 +1,10 @@
 /** Stores Gmail mail in Master Inbox and routes known contacts into CRM. */
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { inboxContacts, inboxMessages } from "@/lib/inbox/schema";
 import { type StepLogger } from "@/lib/debugLog";
 import { htmlToPlainText, looksLikeHtml } from "@/lib/email/htmlToText";
-import { outreachLeads } from "./schema";
+import { mailboxes, outreachLeads } from "./schema";
 import { suppressEmailOutreach } from "./suppression";
 import type { InboundMessage } from "./gmail";
 import { upsertPerson, withLeadTransaction } from "@/lib/leads/records";
@@ -265,8 +265,43 @@ async function findThreadConversationInDb(mailboxAddress: string, threadId: stri
       eq(crmConversations.accountRef, mailboxAddress),
       eq(crmConversations.providerThreadId, threadId),
     ))
+    // The thread's own lead: the conversation it started with.
+    .orderBy(asc(crmConversations.createdAt))
     .limit(1);
   return row ?? null;
+}
+
+type SenderOwnsThread = (mailboxAddress: string, threadId: string, senderEmail: string) => Promise<boolean>;
+
+/**
+ * True when this sender has their own conversation on the thread, or is a
+ * campaign lead we deliberately wrote to on it (a referred contact on the
+ * referrer's thread, outreach_leads.reply_thread): their reply goes to their
+ * own record, not to the thread's lead.
+ */
+async function senderOwnsThreadInDb(mailboxAddress: string, threadId: string, senderEmail: string): Promise<boolean> {
+  const [person] = await db.select({ id: people.id }).from(people)
+    .where(and(inOrg(people), sql`lower(${people.email}) = ${senderEmail.toLowerCase()}`)).limit(1);
+  if (!person) return false;
+  const [own] = await db.select({ id: crmConversations.id }).from(crmConversations)
+    .where(and(
+      inOrg(crmConversations),
+      eq(crmConversations.channel, "email"),
+      eq(crmConversations.accountRef, mailboxAddress),
+      eq(crmConversations.providerThreadId, threadId),
+      eq(crmConversations.personId, person.id),
+    )).limit(1);
+  if (own) return true;
+  const [lead] = await db.select({ id: outreachLeads.id }).from(outreachLeads)
+    .innerJoin(mailboxes, eq(mailboxes.id, outreachLeads.mailboxId))
+    .where(and(
+      leadsInOrg(),
+      inOrg(mailboxes),
+      eq(outreachLeads.personId, person.id),
+      sql`${outreachLeads.replyThread} ->> 'threadId' = ${threadId}`,
+      sql`lower(${mailboxes.emailAddress}) = ${mailboxAddress.toLowerCase()}`,
+    )).limit(1);
+  return Boolean(lead);
 }
 
 type StopSenderOutreach = (senderEmail: string, conversationPersonId: string) => Promise<boolean>;
@@ -342,6 +377,7 @@ export async function ingestGmailReply(
     findThreadConversation?: (mailboxAddress: string, threadId: string) => Promise<ThreadConversation | null>;
     ingestCrm?: typeof ingestCrmInboundReply;
     stopSenderOutreach?: StopSenderOutreach;
+    senderOwnsThread?: SenderOwnsThread;
   } = {},
 ) {
   if (!msg.fromEmail) {
@@ -382,11 +418,16 @@ export async function ingestGmailReply(
 
   // The thread decides whose conversation this is, not the sender: a manager
   // looped in, a reply-all, or another emailed lead at the same company all
-  // belong on the lead's existing thread. (A second lead's own conversation
-  // would also collide with this thread id and be refused by the CRM.)
+  // belong on the lead's existing thread — unless the sender owns the thread
+  // too (a referred contact our campaign wrote to on the referrer's thread):
+  // then it is their own reply, on their own record.
   if (msg.threadId) {
     const conversation = await (options.findThreadConversation ?? findThreadConversationInDb)(mailboxAddress, msg.threadId);
-    if (conversation && conversation.personEmail?.toLowerCase() !== msg.fromEmail.toLowerCase()) {
+    if (
+      conversation
+      && conversation.personEmail?.toLowerCase() !== msg.fromEmail.toLowerCase()
+      && !(await (options.senderOwnsThread ?? senderOwnsThreadInDb)(mailboxAddress, msg.threadId, msg.fromEmail))
+    ) {
       return attachToThreadConversation(
         mailboxAddress,
         msg as InboundMessage & { fromEmail: string },

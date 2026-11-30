@@ -189,6 +189,8 @@ export const outreachLeads = pgTable("outreach_leads", {
   replyThread: jsonb("reply_thread").$type<OutreachLeadReplyThread>(),
   /** Copied on every step (a referral's referrer). */
   ccEmails: text("cc_emails").array(),
+  /** Blind-copied on every step (a referral's referrer, when they should not show). */
+  bccEmails: text("bcc_emails").array(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
 }, (t) => [uniqueIndex("outreach_leads_person_campaign_uq").on(t.personId, t.campaignId)]);

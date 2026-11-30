@@ -13,8 +13,8 @@
  * emails go out to the referred person (each offered only when possible):
  * from the mailbox that emailed the referrer, as replies on the referrer's
  * own Gmail thread (which also means that mailbox), and with the referrer in
- * Cc. They are stored on the campaign lead (outreach_leads.reply_thread,
- * cc_emails, a pinned mailbox_id) and every step honours them.
+ * Cc or Bcc. They are stored on the campaign lead (outreach_leads.reply_thread,
+ * cc_emails / bcc_emails, a pinned mailbox_id) and every step honours them.
  */
 
 export const REFERRAL_STATUSES = ["pending", "started", "dismissed"] as const;
@@ -46,13 +46,13 @@ export type ReferralEmailOptions = {
   mailbox: string | null;
   /** The referrer's own email thread, in that mailbox: its subject. Null for anonymous referrals and when there is none. */
   threadSubject: string | null;
-  /** The referrer's address to Cc. Null for anonymous referrals. */
+  /** The referrer's address to Cc or Bcc. Null for anonymous referrals. */
   referrerEmail: string | null;
   referrerName: string | null;
 };
 
-/** What the person chose in the referral box for email. Same thread implies same mailbox. */
-export type ReferralEmailChoice = { sameMailbox: boolean; sameThread: boolean; ccReferrer: boolean };
+/** What the person chose in the referral box for email. Same thread implies same mailbox; Cc and Bcc exclude each other. */
+export type ReferralEmailChoice = { sameMailbox: boolean; sameThread: boolean; ccReferrer: boolean; bccReferrer: boolean };
 
 export type ReferralChannelResult = {
   campaignId: string;

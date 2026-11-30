@@ -389,11 +389,11 @@ export function parseReferralStart(value: unknown): { channels: Partial<Record<R
     channels[channel] = parseUuidOrId(campaignId, `channels.${channel}`, channel);
   }
   if (Object.keys(channels).length === 0) throw new CrmConfigurationValidationError("Choose a campaign for at least one channel");
-  const email: ReferralEmailChoice = { sameMailbox: false, sameThread: false, ccReferrer: false };
+  const email: ReferralEmailChoice = { sameMailbox: false, sameThread: false, ccReferrer: false, bccReferrer: false };
   if (value.email !== undefined) {
     assertObject(value.email, "email");
-    assertExactKeys(value.email, ["sameMailbox", "sameThread", "ccReferrer"]);
-    for (const key of ["sameMailbox", "sameThread", "ccReferrer"] as const) {
+    assertExactKeys(value.email, ["sameMailbox", "sameThread", "ccReferrer", "bccReferrer"]);
+    for (const key of ["sameMailbox", "sameThread", "ccReferrer", "bccReferrer"] as const) {
       const flag = value.email[key];
       if (flag === undefined) continue;
       if (typeof flag !== "boolean") throw new CrmConfigurationValidationError(`email.${key} must be true or false`);
@@ -402,6 +402,7 @@ export function parseReferralStart(value: unknown): { channels: Partial<Record<R
   }
   // A Gmail thread lives in one mailbox: replying on it means sending from it.
   if (email.sameThread) email.sameMailbox = true;
+  if (email.ccReferrer && email.bccReferrer) throw new CrmConfigurationValidationError("Copy the referrer in Cc or in Bcc, not both");
   return { channels: channels satisfies ReferralStartRequest["channels"], email };
 }
 

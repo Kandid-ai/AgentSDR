@@ -109,7 +109,9 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
     sameMailbox: Boolean(emailOptions?.mailbox),
     sameThread: Boolean(emailOptions?.threadSubject),
     ccReferrer: Boolean(emailOptions?.referrerEmail),
+    bccReferrer: false,
   }));
+  const copyMode = emailChoice.ccReferrer ? "cc" : emailChoice.bccReferrer ? "bcc" : "none";
   const referrerFirst = emailOptions?.referrerName?.split(/\s+/)[0] ?? "the referrer";
 
   // Default each channel's campaign to the suggested one, once targets arrive.
@@ -237,14 +239,19 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
                       </label>
                     )}
                     {emailOptions.referrerEmail && (
-                      <label className="flex items-start gap-2 text-paragraph-xs text-text-strong-950">
-                        <input
-                          type="checkbox"
-                          className="mt-0.5"
-                          checked={emailChoice.ccReferrer}
-                          onChange={(event) => setEmailChoice((current) => ({ ...current, ccReferrer: event.target.checked }))}
-                        />
-                        <span>Cc {referrerFirst} <span className="text-text-sub-600">({emailOptions.referrerEmail})</span></span>
+                      <label className="flex flex-wrap items-center gap-2 text-paragraph-xs text-text-strong-950">
+                        <span>Copy {referrerFirst}</span>
+                        <select
+                          className={cn(inputClass, "h-7 w-auto py-0 text-paragraph-xs")}
+                          aria-label={`Copy ${referrerFirst}`}
+                          value={copyMode}
+                          onChange={(event) => setEmailChoice((current) => ({ ...current, ccReferrer: event.target.value === "cc", bccReferrer: event.target.value === "bcc" }))}
+                        >
+                          <option value="cc">Cc</option>
+                          <option value="bcc">Bcc</option>
+                          <option value="none">Don&apos;t copy</option>
+                        </select>
+                        <span className="text-text-sub-600">({emailOptions.referrerEmail})</span>
                       </label>
                     )}
                     <p className="text-paragraph-xs text-text-sub-600">Every step of the campaign goes out this way, on its own.</p>

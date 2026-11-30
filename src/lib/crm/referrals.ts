@@ -17,7 +17,7 @@ import "server-only";
  * - same mailbox: the lead is pinned to the mailbox that emailed the referrer;
  * - same thread: every step replies on the referrer's own Gmail thread (its
  *   mailbox, strictly; outreach_leads.reply_thread);
- * - Cc the referrer on every step (outreach_leads.cc_emails).
+ * - Cc or Bcc the referrer on every step (outreach_leads.cc_emails / bcc_emails).
  * Nothing about it is manual after that: the campaign sends every step on
  * its own, Urgent campaigns first. The referred person's replies on the
  * thread land on the referrer's record (src/lib/outreach/replyBridge.ts) and
@@ -504,6 +504,7 @@ async function enrollChannel(
       pinMailboxId: sending.pin?.id ?? null,
       replyThread: sending.replyThread,
       ccEmails: sending.ccEmails,
+      bccEmails: sending.bccEmails,
     });
     if ("error" in outcome) return result("failed", outcome.error);
     if (outcome.imported > 0) return result("enrolled", sending.summary.length ? `Added: ${sending.summary.join(", ")}.` : "Added.");
@@ -570,7 +571,7 @@ async function enrollChannel(
 
 /** How the referred person's campaign emails go out, from the choice and what the referral allows; or why a chosen option cannot be honoured. */
 async function emailSending(referral: ReferralRow, choice: ReferralEmailChoice): Promise<
-  { pin: { id: string; emailAddress: string } | null; replyThread: OutreachLeadReplyThread | null; ccEmails: string[] | null; summary: string[] } | { error: string }
+  { pin: { id: string; emailAddress: string } | null; replyThread: OutreachLeadReplyThread | null; ccEmails: string[] | null; bccEmails: string[] | null; summary: string[] } | { error: string }
 > {
   const scope = (await emailOptionsFor([referral])).get(referral.id);
   const summary: string[] = [];
@@ -592,12 +593,15 @@ async function emailSending(referral: ReferralRow, choice: ReferralEmailChoice):
     summary.push(`sends from ${scope.mailbox.emailAddress}`);
   }
   let ccEmails: string[] | null = null;
-  if (choice.ccReferrer) {
-    if (!scope?.options.referrerEmail) return { error: "The referrer has no email address, or asked not to be named. Untick \"Cc\"." };
-    ccEmails = [scope.options.referrerEmail.toLowerCase()];
-    summary.push(`Cc ${scope.options.referrerEmail}`);
+  let bccEmails: string[] | null = null;
+  if (choice.ccReferrer || choice.bccReferrer) {
+    if (!scope?.options.referrerEmail) return { error: "The referrer has no email address, or asked not to be named. Choose \"Don't copy\"." };
+    const address = scope.options.referrerEmail.toLowerCase();
+    if (choice.ccReferrer) ccEmails = [address];
+    else bccEmails = [address];
+    summary.push(`${choice.ccReferrer ? "Cc" : "Bcc"} ${scope.options.referrerEmail}`);
   }
-  return { pin, replyThread, ccEmails, summary };
+  return { pin, replyThread, ccEmails, bccEmails, summary };
 }
 
 /** Stages whose follow-ups ask the lead for a contact: starting a referral answers them. */
@@ -644,7 +648,7 @@ export async function startReferral(id: string, body: unknown, actorName: string
 
   // An email option the referral cannot honour is refused before anything
   // changes, so the referral stays pending for another try.
-  if (channels.email && usable.includes("email") && (emailChoice.sameMailbox || emailChoice.sameThread || emailChoice.ccReferrer)) {
+  if (channels.email && usable.includes("email") && (emailChoice.sameMailbox || emailChoice.sameThread || emailChoice.ccReferrer || emailChoice.bccReferrer)) {
     const sending = await emailSending(referral, emailChoice);
     if ("error" in sending) throw new CrmConfigurationValidationError(sending.error);
   }

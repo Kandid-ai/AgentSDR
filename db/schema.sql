@@ -2655,7 +2655,8 @@ CREATE TABLE public.outreach_leads (
     mailbox_id uuid,
     person_id uuid NOT NULL,
     reply_thread jsonb,
-    cc_emails text[]
+    cc_emails text[],
+    bcc_emails text[]
 );
 
 --
@@ -4407,10 +4408,10 @@ CREATE UNIQUE INDEX crm_conversation_messages_provider_id_uq ON public.crm_conve
 CREATE INDEX crm_conversations_organization_idx ON public.crm_conversations USING btree (organization_id);
 
 --
--- Name: crm_conversations_provider_thread_uq; Type: INDEX; Schema: public; Owner: -
+-- Name: crm_conversations_provider_thread_person_uq; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX crm_conversations_provider_thread_uq ON public.crm_conversations USING btree (channel, account_ref, provider_thread_id) WHERE (provider_thread_id IS NOT NULL);
+CREATE UNIQUE INDEX crm_conversations_provider_thread_person_uq ON public.crm_conversations USING btree (channel, account_ref, provider_thread_id, person_id) WHERE (provider_thread_id IS NOT NULL);
 
 --
 -- Name: crm_conversations_record_idx; Type: INDEX; Schema: public; Owner: -

@@ -407,8 +407,11 @@ export const crmConversations = pgTable(
       table.accountRef,
     ),
     unique("crm_conversations_id_record_uq").on(table.id, table.crmRecordId),
-    uniqueIndex("crm_conversations_provider_thread_uq")
-      .on(table.channel, table.accountRef, table.providerThreadId)
+    // One conversation per person on a provider thread: a referred contact
+    // written to on the referrer's email thread has a conversation of their
+    // own there (scripts/crm-conversation-thread-per-person.ts).
+    uniqueIndex("crm_conversations_provider_thread_person_uq")
+      .on(table.channel, table.accountRef, table.providerThreadId, table.personId)
       .where(sql`${table.providerThreadId} IS NOT NULL`),
     index("crm_conversations_record_idx").on(table.crmRecordId),
     check("crm_conversations_channel_chk", sql`${table.channel} IN ('email', 'linkedin', 'whatsapp')`),

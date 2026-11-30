@@ -7,8 +7,10 @@
  *   Referral campaign (same day, ahead of older campaigns) and Priya's own
  *   "share the contact" follow-ups end → every step goes out on its own from
  *   the same mailbox, as replies on Priya's Gmail thread, with Priya in Cc →
- *   Rahul replies on the thread → it lands on Priya's record with the
- *   campaign's emails beside it, and stops Rahul's campaign and LinkedIn.
+ *   Rahul replies on the thread → it lands on
+ *   Rahul's own record (same thread, a conversation of his own) with the
+ *   campaign's emails beside it, and stops his campaign and LinkedIn; Priya
+ *   writing again on the thread stays on her record. Bcc works like Cc.
  *
  * Also: options the referral does not allow are refused; "same mailbox" alone
  * pins without threading; the box offers only what is possible.
@@ -50,7 +52,7 @@ const { handleClassificationJob } = await import("@/lib/crm/handlers");
 const { generateDraftForStep } = await import("@/lib/crm/drafts");
 const { createManualReferral, startReferral, listRecordReferrals } = await import("@/lib/crm/referrals");
 const { createSequence, publishSequence, assignSubcategorySequence, updateSequence } = await import("@/lib/crm/sequences");
-const { crmConversationMessages, crmDrafts, crmJobs, crmRecords, crmSequenceRuns, crmSequenceStepRuns, crmSubcategories } = await import("@/lib/crm/schema");
+const { crmConversationMessages, crmConversations, crmDrafts, crmJobs, crmRecords, crmSequenceRuns, crmSequenceStepRuns, crmSubcategories } = await import("@/lib/crm/schema");
 type SendEmail = typeof import("@/lib/outreach/gmail").sendEmail;
 type ClassificationCompletion = import("@/lib/crm/ai/types").ClassificationCompletion;
 type DraftCompletion = import("@/lib/crm/ai/draft").DraftCompletion;
@@ -88,10 +90,10 @@ const draftCompletion: DraftCompletion = async () => ({
   text: JSON.stringify({ subject: "Re: Ads for Durex", bodyText: "Thanks Priya, could you share Rahul's email?", bodyHtml: null, addressTo: null }),
   provider: "openrouter", model: "test/drafter", request: { fixture: true }, response: { fixture: true },
 });
-const sent: Array<{ from: string; to: string; cc: string[]; subject: string; text: string; threadId?: string; inReplyTo?: string; references?: string[]; messageId: string }> = [];
+const sent: Array<{ from: string; to: string; cc: string[]; bcc: string[]; subject: string; text: string; threadId?: string; inReplyTo?: string; references?: string[]; messageId: string }> = [];
 const fakeSend: SendEmail = async (input) => {
   const messageId = `<sent-${crypto.randomUUID()}@send.test>`;
-  sent.push({ from: input.from, to: input.to[0]!, cc: input.cc ?? [], subject: input.subject, text: input.text, threadId: input.threadId, inReplyTo: input.inReplyTo, references: input.references, messageId });
+  sent.push({ from: input.from, to: input.to[0]!, cc: input.cc ?? [], bcc: input.bcc ?? [], subject: input.subject, text: input.text, threadId: input.threadId, inReplyTo: input.inReplyTo, references: input.references, messageId });
   return { id: `gmail-${crypto.randomUUID()}`, messageId, threadId: input.threadId ?? `thread-${crypto.randomUUID()}` } as Awaited<ReturnType<SendEmail>>;
 };
 
@@ -139,6 +141,8 @@ async function main(orgId: string) {
   const [referralCampaign] = await db.insert(outreachCampaigns).values({ organizationId: orgId, name: "Referral", status: "active", priority: "urgent", sequence: REFERRAL_SEQUENCE }).returning();
   const [linkedinCampaign] = await db.insert(linkedinCampaigns).values({ organizationId: orgId, name: "Referral", status: "ACTIVE", priority: "urgent" }).returning();
   const [cold] = await db.insert(outreachCampaigns).values({ organizationId: orgId, name: "Cold", status: "active", priority: "medium", sequence: [{ stepNumber: 1, waitDays: 0, subject: "Cold hello", body: "Cold body" }] }).returning();
+  // Priya came from this campaign: that is how the thread started.
+  await db.insert(outreachLeads).values({ personId: priya.id, campaignId: cold!.id, mailboxId: mailbox.id, sequenceStatus: "reply_received", currentStep: 1, createdAt: new Date(Date.now() - 20 * DAY) });
   for (let i = 0; i < 3; i++) {
     const [p] = await db.insert(people).values({ organizationId: orgId, email: `cold-${i}-${token}@lead.test`, firstName: `cold${i}`, source: "referral-e2e" }).returning();
     await db.insert(outreachLeads).values({ personId: p!.id, campaignId: cold!.id, sequenceStatus: "pending", createdAt: new Date(Date.now() - 10 * DAY) });
@@ -162,7 +166,7 @@ async function main(orgId: string) {
     );
     await assert.rejects(
       () => startReferral(anitaReferral.id, { channels: { email: referralCampaign!.id }, email: { ccReferrer: true } }, "Pulkit"),
-      /Untick "Cc"/,
+      /Choose "Don't copy"/,
     );
     const leads = await db.select().from(outreachLeads).where(eq(outreachLeads.campaignId, referralCampaign!.id));
     assert.equal(leads.length, 0);
@@ -235,26 +239,65 @@ async function main(orgId: string) {
     }
   });
 
-  await check("Rahul's reply on the thread lands on Priya's record with the campaign's emails beside it, and stops his outreach", async () => {
+  await check("Rahul's reply on the thread lands on his own record with the campaign's emails, and stops his outreach; Priya's record is untouched", async () => {
     // Back on the campaign's last step, so a reply has something to stop.
     await db.update(outreachLeads).set({ sequenceStatus: "in_follow_up", currentStep: 2, nextSendAt: new Date(Date.now() + DAY) }).where(eq(outreachLeads.id, rahulLeadId));
+    const [priyaBefore] = await db.select().from(crmRecords).where(eq(crmRecords.id, recordId));
     const result = await ingestGmailReply(MAILBOX, {
       gmailMessageId: `rahul-reply-${token}`, threadId: THREAD, fromEmail: RAHUL, fromName: "Rahul Mehta",
       toEmail: MAILBOX, to: [{ email: MAILBOX, name: null }], cc: [{ email: PRIYA, name: null }], replyTo: [], ccEmails: [PRIYA],
       subject: "Re: Ads for Durex", bodyText: "Sure, send the video.", messageId: `<rahul-${token}@rb.test>`, inReplyTo: null, internalDate: new Date(),
     } as never, createStepLogger());
-    assert.equal(result.leadId, recordId);
+    const [rahulPerson] = await db.select().from(people).where(eq(people.email, RAHUL));
+    const [rahulRecord] = await db.select().from(crmRecords).where(eq(crmRecords.personId, rahulPerson!.id));
+    assert(rahulRecord, "Rahul has a record of his own");
+    assert.equal(result.leadId, rahulRecord.id);
+    const [priyaAfter] = await db.select().from(crmRecords).where(eq(crmRecords.id, recordId));
+    assert.equal(priyaAfter!.latestInboundMessageId, priyaBefore!.latestInboundMessageId, "nothing new on Priya's record");
+    const [rahulConversation] = await db.select().from(crmConversations).where(eq(crmConversations.crmRecordId, rahulRecord.id));
+    assert.equal(rahulConversation!.providerThreadId, THREAD, "his conversation is on the same Gmail thread");
+    assert.equal(rahulConversation!.accountRef, MAILBOX);
+    const messages = await db.select().from(crmConversationMessages).where(eq(crmConversationMessages.conversationId, rahulConversation!.id)).orderBy(asc(crmConversationMessages.sentAt));
+    const campaignEmails = messages.filter((message) => message.direction === "outbound" && (message.raw as { source?: string } | null)?.source === "outreach_emails");
+    const rahulEmails = await db.select({ id: outreachEmails.id }).from(outreachEmails).where(and(eq(outreachEmails.leadId, rahulLeadId), eq(outreachEmails.status, "sent")));
+    assert.equal(campaignEmails.length, rahulEmails.length, "every campaign email to Rahul is in his conversation");
+    assert.equal(messages.at(-1)!.bodyText, "Sure, send the video.");
+    assert.equal(messages.at(-1)!.id, rahulRecord.latestInboundMessageId);
     const [lead] = await db.select().from(outreachLeads).where(eq(outreachLeads.id, rahulLeadId));
     assert.equal(lead!.sequenceStatus, "reply_received", "Rahul's campaign stopped");
     const [linkedin] = await db.select().from(linkedinLeads).where(eq(linkedinLeads.campaignId, linkedinCampaign!.id));
     assert.equal(linkedin!.status, "REPLIED", "Rahul's LinkedIn stopped");
-    const [record] = await db.select().from(crmRecords).where(eq(crmRecords.id, recordId));
-    const conversationMessages = await db.select().from(crmConversationMessages).where(eq(crmConversationMessages.conversationId, inbound.conversation.id)).orderBy(asc(crmConversationMessages.sentAt));
-    const campaignEmails = conversationMessages.filter((message) => message.direction === "outbound" && (message.raw as { source?: string } | null)?.source === "outreach_emails");
-    const rahulEmails = await db.select({ id: outreachEmails.id }).from(outreachEmails).where(and(eq(outreachEmails.leadId, rahulLeadId), eq(outreachEmails.status, "sent")));
-    assert.equal(campaignEmails.length, rahulEmails.length, "every campaign email to Rahul is in Priya's conversation");
-    assert.equal(conversationMessages.at(-1)!.id, record!.latestInboundMessageId);
-    assert.equal(conversationMessages.at(-1)!.bodyText, "Sure, send the video.");
+  });
+
+  await check("Priya writing again on the same thread still lands on Priya's record", async () => {
+    const result = await ingestGmailReply(MAILBOX, {
+      gmailMessageId: `priya-again-${token}`, threadId: THREAD, fromEmail: PRIYA, fromName: "Priya Shah",
+      toEmail: MAILBOX, to: [{ email: MAILBOX, name: null }], cc: [{ email: RAHUL, name: null }], replyTo: [], ccEmails: [RAHUL],
+      subject: "Re: Ads for Durex", bodyText: "Great, over to you Rahul.", messageId: `<priya-again-${token}@rb.test>`, inReplyTo: null, internalDate: new Date(),
+    } as never, createStepLogger());
+    assert.equal(result.leadId, recordId);
+    const [priyaAfter] = await db.select().from(crmRecords).where(eq(crmRecords.id, recordId));
+    const [message] = await db.select().from(crmConversationMessages).where(eq(crmConversationMessages.id, priyaAfter!.latestInboundMessageId!));
+    assert.equal(message!.bodyText, "Great, over to you Rahul.");
+  });
+
+  await check("Bcc instead of Cc: Priya is blind-copied on every step, never in Cc", async () => {
+    const dev = await createManualReferral(recordId, { name: "Dev Shah", email: `dev-${token}@rb.test` }, "e2e");
+    const started = await startReferral(dev.id, { channels: { email: referralCampaign!.id }, email: { sameThread: true, bccReferrer: true } }, "Pulkit");
+    assert.equal(started.results.email?.outcome, "enrolled", started.results.email?.message ?? "");
+    assert.match(started.results.email?.message ?? "", new RegExp(`Bcc ${PRIYA}`));
+    await assert.rejects(
+      () => startReferral(dev.id, { channels: { email: referralCampaign!.id }, email: { ccReferrer: true, bccReferrer: true } }, "Pulkit"),
+      /not both/,
+    );
+    await buildMailboxQueues({ organizationIds: [orgId] });
+    for (let i = 0; i < 4 && !sent.some((email) => email.to.startsWith("dev-")); i++) await tick(orgId);
+    const email = sent.find((row) => row.to.startsWith("dev-"))!;
+    assert(email, "Dev's email was sent");
+    assert.deepEqual(email.bcc, [PRIYA]);
+    assert.deepEqual(email.cc, []);
+    assert.equal(email.threadId, THREAD);
+    assert.equal(email.from, MAILBOX);
   });
 
   await check("'same mailbox' alone pins the sender but starts a fresh email, without Cc", async () => {

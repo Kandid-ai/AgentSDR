@@ -426,8 +426,8 @@ async function finishSuccessfulSend(
     // an email conversation without a Gmail thread (one a step switched to
     // email opened, stepChannel.ts) gets the thread its first message started,
     // so later sends continue it. Skipped when another conversation already
-    // holds that thread, rather than tripping the (channel, account, thread)
-    // unique index inside this transaction.
+    // of this person holds that thread, rather than tripping the (channel,
+    // account, thread, person) unique index inside this transaction.
     if (
       !conversation.providerThreadId && result.providerThreadId
       && (conversation.channel === "whatsapp" || conversation.channel === "email")
@@ -438,6 +438,7 @@ async function finishSuccessfulSend(
           eq(crmConversations.channel, conversation.channel),
           eq(crmConversations.accountRef, conversation.accountRef),
           eq(crmConversations.providerThreadId, result.providerThreadId),
+          eq(crmConversations.personId, conversation.personId),
         )).limit(1);
       if (!holder) {
         await tx.update(crmConversations).set({ providerThreadId: result.providerThreadId, updatedAt: now })

@@ -298,15 +298,23 @@ async function sendNextStep(
     return;
   }
 
-  // People copied on every step (a referral's referrer): never the lead or
-  // this mailbox, and never anyone suppressed or Do Not Contact.
-  const cc: string[] = [];
-  for (const address of lead.ccEmails ?? []) {
-    const email = address.trim().toLowerCase();
-    if (!email || email === lead.email.toLowerCase() || email === mailbox.emailAddress.toLowerCase() || cc.includes(email)) continue;
-    if (await isSuppressed(email) || await isEmailDoNotContact(db, email)) continue;
-    cc.push(email);
-  }
+  // People copied or blind-copied on every step (a referral's referrer):
+  // never the lead or this mailbox, never twice, and never anyone suppressed
+  // or Do Not Contact.
+  const taken = new Set([lead.email.toLowerCase(), mailbox.emailAddress.toLowerCase()]);
+  const copies = async (addresses: readonly string[] | null) => {
+    const kept: string[] = [];
+    for (const address of addresses ?? []) {
+      const email = address.trim().toLowerCase();
+      if (!email || taken.has(email)) continue;
+      taken.add(email);
+      if (await isSuppressed(email) || await isEmailDoNotContact(db, email)) continue;
+      kept.push(email);
+    }
+    return kept;
+  };
+  const cc = await copies(lead.ccEmails);
+  const bcc = await copies(lead.bccEmails);
 
   try {
     const sendResult = await send({
@@ -314,6 +322,7 @@ async function sendNextStep(
       fromName: mailbox.displayName,
       to: [lead.email],
       ...(cc.length ? { cc } : {}),
+      ...(bcc.length ? { bcc } : {}),
       subject,
       text: body,
       // Without an explicit html part gmail.ts falls back to `html ?? text`,

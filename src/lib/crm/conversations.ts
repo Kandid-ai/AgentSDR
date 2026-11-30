@@ -66,6 +66,8 @@ export async function upsertConversationInTransaction(
 
   let existing: CrmConversation | undefined;
   if (providerThreadId) {
+    // One conversation per person on a thread (a referred contact written to
+    // on the referrer's email thread has their own beside the referrer's).
     [existing] = await tx
       .select()
       .from(crmConversations)
@@ -74,6 +76,7 @@ export async function upsertConversationInTransaction(
         eq(crmConversations.channel, input.channel),
         eq(crmConversations.accountRef, accountRef),
         eq(crmConversations.providerThreadId, providerThreadId),
+        eq(crmConversations.personId, input.personId),
       ))
       .limit(1);
   }
@@ -159,6 +162,7 @@ export async function upsertConversationInTransaction(
       eq(crmConversations.channel, input.channel),
       eq(crmConversations.accountRef, accountRef),
       eq(crmConversations.providerThreadId, providerThreadId),
+      eq(crmConversations.personId, input.personId),
     ))
     .limit(1);
   if (!winner) throw new Error("CRM conversation upsert completed without a readable row");
