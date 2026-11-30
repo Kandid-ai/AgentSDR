@@ -14,8 +14,8 @@ import {
   assertObject,
   parseUuid,
 } from "./categories";
-import type { Referral, ReferralChannel, ReferralUpdateRequest, ReferralCreateRequest, ReferralStartRequest } from "./referralTypes";
-import { REFERRAL_CHANNELS, REFERRAL_EMAIL_THREAD } from "./referralTypes";
+import type { Referral, ReferralChannel, ReferralEmailChoice, ReferralUpdateRequest, ReferralCreateRequest, ReferralStartRequest } from "./referralTypes";
+import { REFERRAL_CHANNELS } from "./referralTypes";
 
 export const CONNECTED_TO_DIFFERENT_POC_KEY = "connected_to_different_poc";
 
@@ -377,21 +377,32 @@ export function referralStillIdentified(row: Pick<Referral, "name" | "email" | "
 }
 
 /** POST /start body: { channels: { email?: campaignId, … } }; at least one. */
-export function parseReferralStart(value: unknown): Partial<Record<ReferralChannel, string>> {
+export function parseReferralStart(value: unknown): { channels: Partial<Record<ReferralChannel, string>>; email: ReferralEmailChoice } {
   assertObject(value);
-  assertExactKeys(value, ["channels"]);
+  assertExactKeys(value, ["channels", "email"]);
   assertObject(value.channels, "channels");
   assertExactKeys(value.channels, REFERRAL_CHANNELS);
   const channels: Partial<Record<ReferralChannel, string>> = {};
   for (const channel of REFERRAL_CHANNELS) {
     const campaignId = value.channels[channel];
     if (campaignId === undefined || campaignId === null) continue;
-    channels[channel] = channel === "email" && campaignId === REFERRAL_EMAIL_THREAD
-      ? REFERRAL_EMAIL_THREAD
-      : parseUuidOrId(campaignId, `channels.${channel}`, channel);
+    channels[channel] = parseUuidOrId(campaignId, `channels.${channel}`, channel);
   }
   if (Object.keys(channels).length === 0) throw new CrmConfigurationValidationError("Choose a campaign for at least one channel");
-  return channels satisfies ReferralStartRequest["channels"];
+  const email: ReferralEmailChoice = { sameMailbox: false, sameThread: false, ccReferrer: false };
+  if (value.email !== undefined) {
+    assertObject(value.email, "email");
+    assertExactKeys(value.email, ["sameMailbox", "sameThread", "ccReferrer"]);
+    for (const key of ["sameMailbox", "sameThread", "ccReferrer"] as const) {
+      const flag = value.email[key];
+      if (flag === undefined) continue;
+      if (typeof flag !== "boolean") throw new CrmConfigurationValidationError(`email.${key} must be true or false`);
+      email[key] = flag;
+    }
+  }
+  // A Gmail thread lives in one mailbox: replying on it means sending from it.
+  if (email.sameThread) email.sameMailbox = true;
+  return { channels: channels satisfies ReferralStartRequest["channels"], email };
 }
 
 /** LinkedIn campaign ids are cuids (text), the others UUIDs. */

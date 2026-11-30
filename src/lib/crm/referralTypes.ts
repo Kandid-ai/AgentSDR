@@ -9,14 +9,12 @@
  * lead of their own and is enrolled in the chosen campaign per channel) or
  * dismisses it. Server half: referrals.ts.
  *
- * Email has two ways in. When the referral came from the referrer's own email
- * reply (and they did not ask to stay anonymous), "Continue the thread": the
- * referrer's record moves to the Referred Contact stage and its first email
- * is drafted on that same Gmail thread, from the same mailbox, To the referred
- * person with the referrer in Cc; it and every follow-up wait in Action
- * required. Otherwise (anonymous, or a referral made on LinkedIn, WhatsApp or
- * a call) the person is enrolled in an email campaign, on the mailbox that
- * last emailed the referrer when there is one.
+ * Email always runs from the chosen campaign. Three options decide how its
+ * emails go out to the referred person (each offered only when possible):
+ * from the mailbox that emailed the referrer, as replies on the referrer's
+ * own Gmail thread (which also means that mailbox), and with the referrer in
+ * Cc. They are stored on the campaign lead (outreach_leads.reply_thread,
+ * cc_emails, a pinned mailbox_id) and every step honours them.
  */
 
 export const REFERRAL_STATUSES = ["pending", "started", "dismissed"] as const;
@@ -42,32 +40,26 @@ export function referralChannelAvailable(
   return Boolean(referral.phone);
 }
 
-/** The email "campaign" value that means: continue the referrer's own thread. */
-export const REFERRAL_EMAIL_THREAD = "thread";
-
-/** The stage the referrer's record moves to while we write to the person they pointed us to. */
-export const REFERRED_CONTACT_STAGE_KEY = "referred_contact";
-
-/** Where "Continue the thread" would write from, when the referral allows it. */
-export type ReferralEmailThread = {
-  /** The mailbox the referrer's thread lives in; every email to the referred person goes from it. */
-  mailbox: string;
+/** How the referred person's campaign emails may go out, as far as the referral allows (null = not possible). */
+export type ReferralEmailOptions = {
+  /** The mailbox that last emailed the referrer (connected). */
+  mailbox: string | null;
+  /** The referrer's own email thread, in that mailbox: its subject. Null for anonymous referrals and when there is none. */
+  threadSubject: string | null;
+  /** The referrer's address to Cc. Null for anonymous referrals. */
+  referrerEmail: string | null;
   referrerName: string | null;
-  referrerEmail: string;
-  subject: string | null;
 };
 
+/** What the person chose in the referral box for email. Same thread implies same mailbox. */
+export type ReferralEmailChoice = { sameMailbox: boolean; sameThread: boolean; ccReferrer: boolean };
+
 export type ReferralChannelResult = {
-  /** The campaign, or REFERRAL_EMAIL_THREAD for "Continue the thread". */
   campaignId: string;
   campaignName: string;
-  /** "enrolled" / "drafted" (thread), or why not ("already in this campaign", "suppressed", …). */
-  outcome: "enrolled" | "drafted" | "skipped" | "failed";
+  /** "enrolled", or why not ("already in this campaign", "suppressed", …). */
+  outcome: "enrolled" | "skipped" | "failed";
   message: string | null;
-  /** Thread only: the conversation the first email goes on, and once written, its draft. */
-  conversationId?: string;
-  toEmail?: string;
-  draftId?: string | null;
 };
 
 export type Referral = {
@@ -95,8 +87,8 @@ export type Referral = {
   decidedBy: string | null;
   decidedAt: string | null;
   createdAt: string;
-  /** Set when email can continue the referrer's own thread (see the header); null otherwise. */
-  emailThread?: ReferralEmailThread | null;
+  /** For a pending referral: which email options are possible (see the header). */
+  emailOptions?: ReferralEmailOptions | null;
 };
 
 /** PATCH /api/crm/referrals/:id — edit a pending referral. */
@@ -105,8 +97,8 @@ export type ReferralUpdateRequest = Partial<Pick<Referral, "name" | "email" | "p
 /** POST /api/crm/records/:id/referrals — a person adds one the AI missed. */
 export type ReferralCreateRequest = Pick<Referral, "name" | "email" | "phone" | "linkedinUrl"> & Partial<Pick<Referral, "role" | "companyName" | "anonymous">>;
 
-/** POST /api/crm/referrals/:id/start — campaign per channel (email may be REFERRAL_EMAIL_THREAD); omitted channels are not used. */
-export type ReferralStartRequest = { channels: Partial<Record<ReferralChannel, string>> };
+/** POST /api/crm/referrals/:id/start — campaign per channel; omitted channels are not used. `email`: how its emails go out (default: none of the options). */
+export type ReferralStartRequest = { channels: Partial<Record<ReferralChannel, string>>; email?: Partial<ReferralEmailChoice> };
 export type ReferralStartResponse = {
   referral: Referral;
   person: { id: string; name: string | null };

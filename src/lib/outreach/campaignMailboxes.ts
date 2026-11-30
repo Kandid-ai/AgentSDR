@@ -33,8 +33,13 @@ export function parseCampaignMailboxIds(value: unknown): ParsedCampaignMailboxes
   return { ok: true, mailboxIds: [...new Set((value as string[]).map((id) => id.toLowerCase()))] };
 }
 
-/** `mailboxId`: a lead pinned to one mailbox before its first email (a referral keeps the referrer's sender). */
-export type NewLead = { id: string; campaignId: string; mailboxId?: string | null };
+/**
+ * `mailboxId`: a lead pinned to one mailbox before its first email (a
+ * referral keeps the referrer's sender). `pinStrict`: it may never move — it
+ * replies on a Gmail thread that exists only in that mailbox — so it waits
+ * while that mailbox is full or disconnected.
+ */
+export type NewLead = { id: string; campaignId: string; mailboxId?: string | null; pinStrict?: boolean };
 export type MailboxSlot = { mailboxId: string; queue: string[]; currentAvailableCapacity: number };
 
 /**
@@ -57,8 +62,9 @@ export function assignNewLeads(
     if (cycle.length === 0) break;
     const allowed = campaignMailboxIds.get(lead.campaignId) ?? null;
     // A pin holds while its mailbox is connected (in the plan); a pin to one
-    // that was disconnected falls back to the campaign's mailboxes.
-    const pinned = lead.mailboxId && planned.has(lead.mailboxId) ? lead.mailboxId : null;
+    // that was disconnected falls back to the campaign's mailboxes, unless it
+    // is strict (a thread reply), which waits for its own mailbox.
+    const pinned = lead.mailboxId && (lead.pinStrict || planned.has(lead.mailboxId)) ? lead.mailboxId : null;
     const index = cycle.findIndex((slot) => pinned ? slot.mailboxId === pinned : campaignMayUseMailbox(allowed, slot.mailboxId));
     if (index === -1) continue;
     const [slot] = cycle.splice(index, 1);

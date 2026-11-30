@@ -361,21 +361,20 @@ on the thread attach to it (`replyBridge.ts`). Both draft editors show To/Cc.
 
 **Referrals** (`src/lib/crm/referrals.ts`, `crm_referrals`): people a
 reply points us to, read out after classification and shown in Action
-required ("Referral to review") and on the record. Starting one on email
-continues the referrer's own thread when it can ("Continue the thread": the
-referral came from their email reply, or was added by hand on a record with
-one, and they did not ask to stay anonymous): the record moves to the
-**Referred Contact** stage (`scripts/apply-crm-referral-stage.ts`) with its
-reply drafted, `referralHandoff.ts` addresses that first draft To the
-referred contact with the referrer in Cc, and the stage's follow-ups keep
-chasing them with the referrer in Cc. Same mailbox and Gmail thread; nothing
-of that stage sends on its own. Their replies on the thread land on the
-referrer's record and stop their own outreach (`stopPersonOutreachInTransaction`).
-Otherwise the person is enrolled in the chosen campaign per channel, pinned
-to the mailbox that last emailed the referrer (a pending `outreach_leads` row
-with a `mailbox_id` is pinned; `assignNewLeads`). The standing "Referral"
-campaigns are Urgent (`scripts/create-referral-campaigns.ts`).
-`scripts/e2e/referral-thread.ts` proves the thread path.
+required ("Referral to review") and on the record. Approving one enrolls the
+person in the chosen campaign per channel (the standing Urgent "Referral"
+campaigns, `scripts/create-referral-campaigns.ts`); from there the campaign
+sends every step on its own. For email the box offers, when possible: the
+mailbox that emailed the referrer (a pinned pending `outreach_leads.mailbox_id`),
+replying on the referrer's own Gmail thread (`outreach_leads.reply_thread`:
+every step keeps its subject and thread, strictly that mailbox) and Cc'ing
+the referrer on every step (`cc_emails`); never the thread or Cc for an
+anonymous referral. Approving also ends the referrer's "ask for the contact"
+follow-ups. The referred person's replies on the thread land on the
+referrer's record with the campaign's emails beside it
+(`outreachHistory.ts`, by thread) and stop their own outreach
+(`stopPersonOutreachInTransaction`). `scripts/e2e/referral-campaign-thread.ts`
+proves it.
 
 An **out-of-office** reply needs no answer and never reaches Action required
 (`src/lib/crm/outOfOffice.ts`). Ingest still stops the person's outreach on

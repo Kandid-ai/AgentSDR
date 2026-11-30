@@ -304,6 +304,7 @@ export async function ingestInboundReplyInTransaction(
     personId: input.personId,
     channel: input.channel,
     accountRef: input.accountRef,
+    providerThreadId: conversation.providerThreadId,
   });
   const { message, created: messageCreated } = await insertConversationMessageInTransaction(tx, {
     conversationId: conversation.id,

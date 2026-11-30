@@ -204,3 +204,31 @@ describe("pinned new leads (a referral keeps the referrer's mailbox)", () => {
     expect(queueOf(planned, B)).toEqual([]);
   });
 });
+
+describe("strict pins (a thread reply only exists in its own mailbox)", () => {
+  test("a strict pin waits while its mailbox is disconnected, instead of falling back", () => {
+    const planned = slots([A, 2]);
+    planMailboxQueues({
+      slots: planned,
+      followUps: [],
+      newLeads: [
+        { id: "thread-reply", campaignId: "ref", mailboxId: "00000000-0000-4000-8000-0000000000ee", pinStrict: true, createdAt: day(1) },
+        { id: "loose", campaignId: "ref", mailboxId: "00000000-0000-4000-8000-0000000000ee", createdAt: day(2) },
+      ],
+      campaigns: [campaign("ref", "urgent")],
+    });
+    expect(queueOf(planned, A)).toEqual(["loose"]);
+  });
+
+  test("a strict pin waits while its mailbox is full", () => {
+    const planned = slots([A, 1], [B, 3]);
+    planMailboxQueues({
+      slots: planned,
+      followUps: due("ref", A, 1),
+      newLeads: [{ id: "thread-reply", campaignId: "ref", mailboxId: A, pinStrict: true, createdAt: day(1) }],
+      campaigns: [campaign("ref", "urgent")],
+    });
+    expect(queueOf(planned, A)).toEqual(["ref-fu-a-0"]);
+    expect(queueOf(planned, B)).toEqual([]);
+  });
+});

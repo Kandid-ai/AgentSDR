@@ -171,19 +171,23 @@ describe("request parsing", () => {
 
   test("start needs a campaign for at least one known channel", () => {
     const id = "6f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f";
-    expect(parseReferralStart({ channels: { email: id, linkedin: "cm0abc123def456" } })).toEqual({ email: id, linkedin: "cm0abc123def456" });
+    const none = { sameMailbox: false, sameThread: false, ccReferrer: false };
+    expect(parseReferralStart({ channels: { email: id, linkedin: "cm0abc123def456" } })).toEqual({ channels: { email: id, linkedin: "cm0abc123def456" }, email: none });
     expect(() => parseReferralStart({ channels: {} })).toThrow();
     expect(() => parseReferralStart({ channels: { fax: id } })).toThrow();
     expect(() => parseReferralStart({ channels: { email: "nope" } })).toThrow();
     expect(() => parseReferralStart({})).toThrow();
   });
 
-  test("email may continue the referrer's thread instead of a campaign; no other channel may", () => {
-    expect(parseReferralStart({ channels: { email: "thread" } })).toEqual({ email: "thread" });
-    expect(parseReferralStart({ channels: { email: "thread", linkedin: "cm0abc123def456" } })).toEqual({ email: "thread", linkedin: "cm0abc123def456" });
-    expect(() => parseReferralStart({ channels: { whatsapp: "thread" } })).toThrow();
-    expect(() => parseReferralStart({ channels: { linkedin: "thread" } })).toThrow();
-    expect(() => parseReferralStart({ channels: { email: "Thread" } })).toThrow();
+  test("email options: booleans only, unknown keys refused, the same thread means the same mailbox", () => {
+    const id = "6f1c2d3e-4b5a-4c6d-8e9f-0a1b2c3d4e5f";
+    expect(parseReferralStart({ channels: { email: id }, email: { ccReferrer: true } }).email).toEqual({ sameMailbox: false, sameThread: false, ccReferrer: true });
+    expect(parseReferralStart({ channels: { email: id }, email: { sameThread: true, sameMailbox: false } }).email).toEqual({ sameMailbox: true, sameThread: true, ccReferrer: false });
+    expect(parseReferralStart({ channels: { email: id }, email: { sameMailbox: true, sameThread: true, ccReferrer: true } }).email).toEqual({ sameMailbox: true, sameThread: true, ccReferrer: true });
+    expect(() => parseReferralStart({ channels: { email: id }, email: { sameThread: "yes" } })).toThrow();
+    expect(() => parseReferralStart({ channels: { email: id }, email: { bcc: true } })).toThrow();
+    expect(() => parseReferralStart({ channels: { email: id }, email: null })).toThrow();
+    expect(() => parseReferralStart({ channels: { email: id }, extra: 1 })).toThrow();
   });
 });
 

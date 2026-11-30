@@ -2653,7 +2653,9 @@ CREATE TABLE public.outreach_leads (
     created_at timestamp with time zone DEFAULT now(),
     updated_at timestamp with time zone DEFAULT now(),
     mailbox_id uuid,
-    person_id uuid NOT NULL
+    person_id uuid NOT NULL,
+    reply_thread jsonb,
+    cc_emails text[]
 );
 
 --

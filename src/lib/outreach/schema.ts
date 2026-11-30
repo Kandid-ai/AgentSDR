@@ -134,6 +134,22 @@ export const outreachCampaigns = pgTable("outreach_campaigns", {
   ],
 );
 
+/**
+ * A lead whose emails go out as replies on an existing Gmail thread of its
+ * mailbox (a referral continuing the referrer's thread): every step uses this
+ * thread id and subject, replying to the newest message on it.
+ */
+export type OutreachLeadReplyThread = {
+  /** Gmail's thread id, in the lead's (pinned) mailbox. */
+  threadId: string;
+  /** The RFC Message-ID the first step replies to; later steps reply to our previous send. */
+  inReplyTo: string | null;
+  /** The thread's Message-ID chain, oldest first. */
+  references: string[];
+  /** "Re: …" of the thread. */
+  subject: string;
+};
+
 export type OutreachLeadStatus =
   | "pending"
   | "initial_sent"
@@ -148,7 +164,8 @@ export type OutreachLeadStatus =
  * A CSV-imported lead assigned to a campaign's sequence. mailboxId is
  * assigned round-robin across connected mailboxes with spare capacity when
  * the lead's first email actually sends (not at import time) — this is what
- * lets several active campaigns share one mailbox pool.
+ * lets several active campaigns share one mailbox pool. A pending lead that
+ * already has one is pinned to it (a referral keeps the referrer's sender).
  */
 export const outreachLeads = pgTable("outreach_leads", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -168,6 +185,10 @@ export const outreachLeads = pgTable("outreach_leads", {
   sequenceStatus: text("sequence_status").notNull().default("pending").$type<OutreachLeadStatus>(),
   currentStep: integer("current_step").notNull().default(0),
   nextSendAt: timestamp("next_send_at", { withTimezone: true }),
+  /** Every step replies on this thread of the lead's mailbox (scripts/add-outreach-lead-reply-thread.ts). */
+  replyThread: jsonb("reply_thread").$type<OutreachLeadReplyThread>(),
+  /** Copied on every step (a referral's referrer). */
+  ccEmails: text("cc_emails").array(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
 }, (t) => [uniqueIndex("outreach_leads_person_campaign_uq").on(t.personId, t.campaignId)]);

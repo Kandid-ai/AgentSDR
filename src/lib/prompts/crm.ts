@@ -123,10 +123,6 @@ Return your answer only through the structured result function, never as prose.`
     description: "The description of the crm_referral_extraction function the referral extractor answers through.",
     template: "Submit the people the reply points us to, or an empty list. Call it exactly once; it is the only way to answer.",
   },
-  "crm/referral-handoff-note": {
-    description: "The stage-move note a referral leaves when a person starts \"Continue the thread\": it tells the draft writer the email goes to the referred contact with the referrer in Cc (src/lib/crm/referrals.ts).",
-    template: `{{referrerName}} pointed us to {{name}}{{#role}} ({{role}}){{/role}}, {{email}}. This email goes to {{name}}, with {{referrerName}} in Cc: thank {{referrerName}} in one line, then write to {{name}}.{{#context}} What {{referrerName}} wrote: "{{context}}"{{/context}}`,
-  },
   "crm/classify-call-transcript": {
     description: "A WhatsApp call's transcript as the latest inbound message the reply classifier judges: the framing, the call summary and the Rep/Lead lines.",
     template: `This is a transcript of a WhatsApp voice call a sales rep ("Rep") placed to the lead ("Lead"), not a written reply.

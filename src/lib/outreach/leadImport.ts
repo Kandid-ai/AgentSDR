@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { importRuns, people } from "@/lib/leads/schema";
 import { upsertPerson, withLeadTransaction } from "@/lib/leads/records";
 import { normalizeEmail } from "@/lib/leads/identity";
-import { outreachCampaigns, outreachLeads, suppressionList } from "./schema";
+import { outreachCampaigns, outreachLeads, suppressionList, type OutreachLeadReplyThread } from "./schema";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { leadsInOrg } from "./orgScope";
 
@@ -284,11 +284,13 @@ export async function importRowsForCampaign(
   rows: ParsedRow[],
   run: { source: "file" | "api"; filename: string | null; mapping: Record<string, unknown>; firstRow?: number },
   /**
-   * `pinMailboxId`: new leads may only ever send from this mailbox (a referral
-   * keeps the referrer's sender). The queue build honours it while the
-   * mailbox is connected (campaignMailboxes.ts assignNewLeads).
+   * How new leads' emails go out (a referral keeps the referrer's sender and
+   * thread): `pinMailboxId` — only from this mailbox (held while it is
+   * connected; with a `replyThread`, always); `replyThread` — every step
+   * replies on that Gmail thread of the mailbox; `ccEmails` — copied on every
+   * step. See scheduler.ts and campaignMailboxes.ts.
    */
-  options: { pinMailboxId?: string | null } = {},
+  options: { pinMailboxId?: string | null; replyThread?: OutreachLeadReplyThread | null; ccEmails?: string[] | null } = {},
 ): Promise<ImportResult | { error: string }> {
   // The campaign must be this organization's: another organization's id is simply not found.
   const [campaign] = await db
@@ -337,6 +339,8 @@ export async function importRowsForCampaign(
           campaignId,
           sequenceStatus: "pending",
           mailboxId: options.pinMailboxId ?? null,
+          replyThread: options.replyThread ?? null,
+          ccEmails: options.ccEmails?.length ? options.ccEmails : null,
         });
       }
     }

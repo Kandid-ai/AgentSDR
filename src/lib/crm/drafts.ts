@@ -1,7 +1,6 @@
 import { and, asc, count, desc, eq, inArray, isNull } from "drizzle-orm";
 import { messageParticipants } from "./participants";
 import { PERSON_RECIPIENTS, resolveDraftRecipients, type DraftRecipients } from "./draftRecipients";
-import { referralHandoffForDraftInTransaction } from "./referralHandoff";
 import { formatAiInstructions } from "./ai/instructions";
 import { db } from "@/lib/db";
 import { companies, people } from "@/lib/leads/schema";
@@ -367,10 +366,6 @@ async function finishGeneratedDraft(
         stepType: prepared.promptInput.sequenceStep.stepType,
         conversation: prepared.promptInput.recentConversation,
       });
-      // The first email of a referral's "Continue the thread" goes to the referred contact.
-      const handoff = await referralHandoffForDraftInTransaction(tx, { recordId: record.id, conversationId: draft.conversationId, draftId: draft.id });
-      const personEmail = prepared.promptInput.person.email ?? null;
-      if (handoff) recipients = { toEmail: handoff.toEmail, ccEmails: personEmail ? [personEmail] : null };
     }
 
     const now = new Date();

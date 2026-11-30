@@ -24,7 +24,7 @@ import { channelRules } from "@/lib/channels/rules.server";
 import { pickInRange } from "@/lib/channels/rules";
 import { fillTemplate, renderEmail, unsubscribePostUrl } from "./render";
 import { isMigrationControlPaused } from "@/lib/migration/controls";
-import { isPersonDoNotContact } from "@/lib/crm/policies";
+import { isEmailDoNotContact, isPersonDoNotContact } from "@/lib/crm/policies";
 import { mailboxHasAutoFollowUpWaiting } from "@/lib/crm/autoFollowUps";
 import { inOrg, currentOrganizationId, runInOrganization } from "@/lib/tenancy/scope";
 import { leadsInOrg } from "./orgScope";
@@ -229,7 +229,16 @@ async function sendNextStep(
   let references: string[] | undefined;
   let gmailThreadId: string | undefined;
 
-  if (!subject.trim()) {
+  if (lead.replyThread) {
+    // Every step is a reply on an existing thread of this mailbox (a
+    // referral on the referrer's thread): its subject and thread id, replying
+    // to our previous step, or to the thread's newest message for the first.
+    const sentIds = pastSentEmails.map((email) => email.messageId).filter((id): id is string => Boolean(id));
+    subject = lead.replyThread.subject;
+    gmailThreadId = lead.replyThread.threadId;
+    inReplyTo = sentIds.at(-1) ?? lead.replyThread.inReplyTo ?? undefined;
+    references = [...new Set([...lead.replyThread.references, ...sentIds])];
+  } else if (!subject.trim()) {
     for (let i = pastSentEmails.length - 1; i >= 0; i--) {
       if (pastSentEmails[i].subject?.trim()) {
         inReplyTo = pastSentEmails[i].messageId ?? undefined;
@@ -289,11 +298,22 @@ async function sendNextStep(
     return;
   }
 
+  // People copied on every step (a referral's referrer): never the lead or
+  // this mailbox, and never anyone suppressed or Do Not Contact.
+  const cc: string[] = [];
+  for (const address of lead.ccEmails ?? []) {
+    const email = address.trim().toLowerCase();
+    if (!email || email === lead.email.toLowerCase() || email === mailbox.emailAddress.toLowerCase() || cc.includes(email)) continue;
+    if (await isSuppressed(email) || await isEmailDoNotContact(db, email)) continue;
+    cc.push(email);
+  }
+
   try {
     const sendResult = await send({
       from: mailbox.emailAddress,
       fromName: mailbox.displayName,
       to: [lead.email],
+      ...(cc.length ? { cc } : {}),
       subject,
       text: body,
       // Without an explicit html part gmail.ts falls back to `html ?? text`,

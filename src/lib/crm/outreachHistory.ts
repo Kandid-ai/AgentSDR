@@ -13,14 +13,14 @@
  * upsert the inbound and CRM-send paths already use, so re-running this is
  * always safe.
  */
-import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import {
   connections as linkedinConnections,
   leads as linkedinLeads,
   messages as linkedinMessages,
   type MessageType as LinkedinMessageType,
 } from "@/lib/linkedin/schema";
-import { outreachCampaigns, outreachEmails, outreachLeads } from "@/lib/outreach/schema";
+import { mailboxes, outreachCampaigns, outreachEmails, outreachLeads } from "@/lib/outreach/schema";
 import { inOrg } from "@/lib/tenancy/scope";
 import { whatsappAccounts, whatsappChats, whatsappMessages } from "@/lib/whatsapp/schema";
 import { htmlToPlainText, looksLikeHtml } from "@/lib/email/htmlToText";
@@ -36,6 +36,12 @@ export type BackfillOutreachHistoryInput = {
   personId: string;
   channel: CrmChannel;
   accountRef: string;
+  /**
+   * Email: the conversation's Gmail thread. Campaign emails sent on it from
+   * this mailbox to someone else (a referred contact, on the referrer's
+   * thread) belong to it too.
+   */
+  providerThreadId?: string | null;
 };
 
 export type BackfillOutreachHistoryResult = { inserted: number };
@@ -178,7 +184,7 @@ async function loadWhatsappOutreachRows(
     ));
 }
 
-async function loadEmailOutreachRows(tx: CrmTransaction, personId: string): Promise<EmailOutreachRow[]> {
+async function loadEmailOutreachRows(tx: CrmTransaction, personId: string, thread: { threadId: string; mailbox: string } | null = null): Promise<EmailOutreachRow[]> {
   return tx
     .select({
       id: outreachEmails.id,
@@ -196,7 +202,16 @@ async function loadEmailOutreachRows(tx: CrmTransaction, personId: string): Prom
         outreachLeads.campaignId,
         tx.select({ id: outreachCampaigns.id }).from(outreachCampaigns).where(inOrg(outreachCampaigns)),
       ),
-      eq(outreachLeads.personId, personId),
+      thread
+        ? or(
+          eq(outreachLeads.personId, personId),
+          and(
+            eq(outreachEmails.threadId, thread.threadId),
+            inArray(outreachEmails.mailboxId, tx.select({ id: mailboxes.id }).from(mailboxes)
+              .where(and(inOrg(mailboxes), sql`lower(${mailboxes.emailAddress}) = lower(${thread.mailbox})`))),
+          ),
+        )
+        : eq(outreachLeads.personId, personId),
       eq(outreachEmails.status, "sent"),
     ));
 }
@@ -270,7 +285,7 @@ async function loadPendingOutreach(
 ): Promise<(PendingOutboundMessage | null)[]> {
   switch (input.channel) {
     case "email":
-      return (await loadEmailOutreachRows(tx, input.personId)).map(emailOutreachRowToMessageInput);
+      return (await loadEmailOutreachRows(tx, input.personId, input.providerThreadId ? { threadId: input.providerThreadId, mailbox: input.accountRef } : null)).map(emailOutreachRowToMessageInput);
     case "linkedin":
       return (await loadLinkedinOutreachRows(tx, input.personId)).map(linkedinOutreachRowToMessageInput);
     case "whatsapp":

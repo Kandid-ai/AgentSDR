@@ -7,13 +7,14 @@ import { Frame, FrameHeader, FramePanel } from "@/components/analytics/kit/Frame
 import { cn } from "@/utils/cn";
 import {
   REFERRAL_CHANNELS,
-  REFERRAL_EMAIL_THREAD,
   REFERRAL_CHANNEL_LABELS,
   referralChannelAvailable,
   type Referral,
   type ReferralChannel,
   type ReferralChannelResult,
   type ReferralCreateRequest,
+  type ReferralEmailChoice,
+  type ReferralStartRequest,
   type ReferralStartResponse,
   type ReferralSummary,
   type ReferralTargetsResponse,
@@ -80,7 +81,7 @@ function ReferralFields({ fields, onChange }: { fields: Fields; onChange: (next:
 }
 
 function ResultLine({ channel, result }: { channel: ReferralChannel; result: ReferralChannelResult }) {
-  const tone = result.outcome === "enrolled" || result.outcome === "drafted" ? "text-success-base" : result.outcome === "failed" ? "text-error-base" : "text-text-sub-600";
+  const tone = result.outcome === "enrolled" ? "text-success-base" : result.outcome === "failed" ? "text-error-base" : "text-text-sub-600";
   return (
     <li className="flex flex-wrap items-baseline gap-x-1.5 text-paragraph-xs">
       <span className="text-label-xs text-text-strong-950">{REFERRAL_CHANNEL_LABELS[channel]}</span>
@@ -102,6 +103,14 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
   const [off, setOff] = useState<Partial<Record<ReferralChannel, boolean>>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // How the email goes out: every option the referral allows starts ticked.
+  const emailOptions = referral.emailOptions ?? null;
+  const [emailChoice, setEmailChoice] = useState<ReferralEmailChoice>(() => ({
+    sameMailbox: Boolean(emailOptions?.mailbox),
+    sameThread: Boolean(emailOptions?.threadSubject),
+    ccReferrer: Boolean(emailOptions?.referrerEmail),
+  }));
+  const referrerFirst = emailOptions?.referrerName?.split(/\s+/)[0] ?? "the referrer";
 
   // Default each channel's campaign to the suggested one, once targets arrive.
   useEffect(() => {
@@ -109,15 +118,11 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
     setChosen((current) => {
       const next = { ...current };
       for (const channel of REFERRAL_CHANNELS) {
-        if (next[channel] !== undefined) continue;
-        // Email continues the referrer's own thread whenever it can.
-        next[channel] = channel === "email" && referral.emailThread
-          ? REFERRAL_EMAIL_THREAD
-          : targets[channel]?.find((target) => target.suggested)?.id ?? "";
+        if (next[channel] === undefined) next[channel] = targets[channel]?.find((target) => target.suggested)?.id ?? "";
       }
       return next;
     });
-  }, [targets, referral.emailThread]);
+  }, [targets]);
 
   const run = async (work: () => Promise<string>) => {
     setBusy(true);
@@ -146,7 +151,8 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
   const start = () => void run(async () => {
     const channels: Partial<Record<ReferralChannel, string>> = {};
     for (const channel of selected) channels[channel] = chosen[channel];
-    const response = await crmFetch<ReferralStartResponse>(`/referrals/${referral.id}/start`, { method: "POST", body: JSON.stringify({ channels }) });
+    const body: ReferralStartRequest = channels.email ? { channels, email: emailChoice } : { channels };
+    const response = await crmFetch<ReferralStartResponse>(`/referrals/${referral.id}/start`, { method: "POST", body: JSON.stringify(body) });
     const failed = Object.values(response.results).filter((result) => result?.outcome === "failed").length;
     return failed ? `Outreach to ${label} started, ${failed} channel${failed === 1 ? "" : "s"} failed` : `Outreach to ${label} started`;
   });
@@ -181,8 +187,6 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
           {REFERRAL_CHANNELS.map((channel) => {
             const available = referralChannelAvailable(referral, channel);
             const options = targets?.[channel] ?? [];
-            const thread = channel === "email" ? referral.emailThread ?? null : null;
-            const threadReferrer = thread?.referrerName?.split(/\s+/)[0] ?? "the referrer";
             const checked = available && !off[channel] && Boolean(chosen[channel]);
             return (
               <div key={channel} className={cn("grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-2", !available && "opacity-50")}>
@@ -203,15 +207,48 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
                     disabled={!targets}
                     onChange={(event) => { setChosen((current) => ({ ...current, [channel]: event.target.value })); setOff((current) => ({ ...current, [channel]: false })); }}
                   >
-                    <option value="">{!targets ? "Loading campaigns…" : options.length || thread ? "No campaign" : "No campaigns available"}</option>
-                    {thread && <option value={REFERRAL_EMAIL_THREAD}>Continue {threadReferrer}&apos;s thread ({thread.mailbox})</option>}
+                    <option value="">{!targets ? "Loading campaigns…" : options.length ? "No campaign" : "No campaigns available"}</option>
                     {options.map((target) => <option key={target.id} value={target.id}>{target.name}{target.status ? ` (${target.status})` : ""}</option>)}
                   </select>
                 ) : <span className="text-paragraph-xs text-text-sub-600">Needs {channel === "email" ? "an email" : channel === "linkedin" ? "a LinkedIn URL" : "a phone number"}</span>}
-                {checked && channel === "email" && chosen.email === REFERRAL_EMAIL_THREAD && thread && (
-                  <p className="col-start-2 text-paragraph-xs text-text-sub-600">
-                    Same thread, from {thread.mailbox}: To {label}, Cc {threadReferrer}. The email and its follow-ups wait in Action required for you to send.
-                  </p>
+                {checked && channel === "email" && emailOptions && (emailOptions.mailbox || emailOptions.threadSubject || emailOptions.referrerEmail) && (
+                  <div className="col-start-2 space-y-1">
+                    {emailOptions.mailbox && (
+                      <label className="flex items-start gap-2 text-paragraph-xs text-text-strong-950">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={emailChoice.sameMailbox || emailChoice.sameThread}
+                          disabled={emailChoice.sameThread}
+                          onChange={(event) => setEmailChoice((current) => ({ ...current, sameMailbox: event.target.checked }))}
+                        />
+                        <span>Send from {emailOptions.mailbox}<span className="text-text-sub-600">, the mailbox that emailed {referrerFirst}</span></span>
+                      </label>
+                    )}
+                    {emailOptions.threadSubject && (
+                      <label className="flex items-start gap-2 text-paragraph-xs text-text-strong-950">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={emailChoice.sameThread}
+                          onChange={(event) => setEmailChoice((current) => ({ ...current, sameThread: event.target.checked, sameMailbox: event.target.checked || current.sameMailbox }))}
+                        />
+                        <span>Reply on {referrerFirst}&apos;s thread <span className="text-text-sub-600">&ldquo;{emailOptions.threadSubject}&rdquo;</span></span>
+                      </label>
+                    )}
+                    {emailOptions.referrerEmail && (
+                      <label className="flex items-start gap-2 text-paragraph-xs text-text-strong-950">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={emailChoice.ccReferrer}
+                          onChange={(event) => setEmailChoice((current) => ({ ...current, ccReferrer: event.target.checked }))}
+                        />
+                        <span>Cc {referrerFirst} <span className="text-text-sub-600">({emailOptions.referrerEmail})</span></span>
+                      </label>
+                    )}
+                    <p className="text-paragraph-xs text-text-sub-600">Every step of the campaign goes out this way, on its own.</p>
+                  </div>
                 )}
                 {checked && (() => {
                   const status = options.find((target) => target.id === chosen[channel])?.status;
