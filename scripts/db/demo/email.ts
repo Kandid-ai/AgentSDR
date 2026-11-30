@@ -390,8 +390,11 @@ export async function seedEmail(ctx: DemoContext): Promise<void> {
       const u = (j + rand.next()) / def.contacted;
       const f = Math.pow(u, def.ramp);
       const daysAgo = def.startDays - (def.startDays - def.lastFirstTouchDays) * f;
-      let t = slot(ctx, new Date(ctx.now.getTime() - daysAgo * DAY), def.region, -1);
-      while (t.getTime() > ctx.now.getTime() - 15 * MINUTE) t = slot(ctx, new Date(t.getTime() - DAY), def.region, -1);
+      // Step back from a fixed base, one more day each try: stepping back from the
+      // previous result looped forever on a Monday (Sunday rolls to Monday).
+      const base = ctx.now.getTime() - daysAgo * DAY;
+      let t = slot(ctx, new Date(base), def.region, -1);
+      for (let back = 1; t.getTime() > ctx.now.getTime() - 15 * MINUTE; back++) t = slot(ctx, new Date(base - back * DAY), def.region, -1);
       plan.due.push(t);
       for (let k = 1; k < def.steps.length; k++) {
         plan.due.push(slot(ctx, new Date(plan.due[k - 1].getTime() + (def.steps[k].waitDays + rand.int(0, 2)) * DAY), def.region, 1));
@@ -590,9 +593,11 @@ export async function seedEmail(ctx: DemoContext): Promise<void> {
         }
       } else if (s === 0 && def.status === "active") {
         // Waiting for its first email: due over the next couple of days.
-        let due = slot(ctx, new Date(ctx.now.getTime() + rand.int(4, 52) * HOUR), def.region, 1);
-        // slot() picks a time of day, which can land earlier today: keep it ahead of now.
-        while (due.getTime() < ctx.now.getTime() + 30 * MINUTE) due = slot(ctx, new Date(due.getTime() + DAY), def.region, 1);
+        const dueBase = ctx.now.getTime() + rand.int(4, 52) * HOUR;
+        let due = slot(ctx, new Date(dueBase), def.region, 1);
+        // slot() picks a time of day, which can land earlier today: keep it ahead of
+        // now, one more day from a fixed base each try so the weekend roll can't stall it.
+        for (let ahead = 1; due.getTime() < ctx.now.getTime() + 30 * MINUTE; ahead++) due = slot(ctx, new Date(dueBase + ahead * DAY), def.region, 1);
         next = due;
         if (due.getTime() < horizon.getTime()) {
           const sched = renderStep(plan, 0);

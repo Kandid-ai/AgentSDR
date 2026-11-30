@@ -103,6 +103,10 @@ async function main() {
       DEMO_MODE: "true",
       INTEGRATION_CREDENTIALS_KEY: key,
       BETTER_AUTH_SECRET: authSecret,
+      // Better Auth's plugins refuse to start without a valid base URL. Set it
+      // here rather than letting a checkout's .env.local supply (or omit) it.
+      BETTER_AUTH_URL: process.env.DEMO_BETTER_AUTH_URL?.trim() || "https://demo.agentsdr.ai",
+      NEXT_PUBLIC_APP_URL: process.env.DEMO_BETTER_AUTH_URL?.trim() || "https://demo.agentsdr.ai",
     };
     run(["bun", "scripts/db/setup.ts"], seedEnv);
     run(["bun", "--conditions=react-server", "scripts/db/seed-demo.ts"], seedEnv);
