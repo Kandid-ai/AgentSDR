@@ -1,3 +1,4 @@
+import type { CrmDraftMeetingAction } from "./calendar";
 import type { CrmChannel } from "./channels";
 import type { AiInstructionBlock } from "./ai/instructions";
 import {
@@ -941,6 +942,13 @@ export const crmDrafts = pgTable(
      */
     toEmail: text("to_email"),
     ccEmails: jsonb("cc_emails").$type<string[] | null>(),
+    /**
+     * What sending this draft does on the team's Cal.com calendar — book,
+     * move or cancel a meeting the person proposed, accepted or asked to
+     * change (src/lib/crm/calendar.ts). Null = nothing. Done through Cal.com's
+     * API as the draft is sent, never before.
+     */
+    meetingAction: jsonb("meeting_action").$type<CrmDraftMeetingAction | null>(),
     status: text("status").notNull().default("generating").$type<CrmDraftStatus>(),
     provider: text("provider"),
     model: text("model"),

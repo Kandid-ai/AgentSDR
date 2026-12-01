@@ -7,7 +7,7 @@ const fill = (name: keyof typeof CRM_PROMPTS, variables: Parameters<typeof fillP
 describe("CRM prompts", () => {
   test("each uses only the variables the code passes", () => {
     const passed: Record<keyof typeof CRM_PROMPTS, string[]> = {
-      "crm/draft-system": ["booking_link", "instructions"],
+      "crm/draft-system": ["booking_link", "calendar", "instructions"],
       "crm/draft-channel-rules": ["email", "linkedin", "whatsapp"],
       "crm/draft-user": ["context_json", "revision"],
       "crm/draft-tool": [],
@@ -47,6 +47,19 @@ describe("CRM prompts", () => {
     expect(withLink.split("\n")).toHaveLength(plain.split("\n").length + 1);
     // Operator instructions mentioning the token reach the model as written.
     expect(fill("crm/draft-system", { instructions: "Offer {{booking_link}}.", booking_link: true })).toContain("Offer {{booking_link}}.");
+  });
+
+  test("with a calendar, the draft system prompt replaces 'cannot see a calendar' with booking rules", () => {
+    const plain = fill("crm/draft-system", { instructions: null, booking_link: true });
+    const withCalendar = fill("crm/draft-system", { instructions: null, booking_link: true, calendar: true });
+    expect(plain).toContain("You cannot see anyone's calendar");
+    expect(plain).not.toContain("meeting_link");
+    expect(plain).not.toContain("calendar rules above");
+    expect(withCalendar).not.toContain("You cannot see anyone's calendar");
+    expect(withCalendar).toContain(`set meeting to {"action": "book", "start": "YYYY-MM-DD HH:mm"}`);
+    expect(withCalendar).toContain("writing exactly {{meeting_link}}");
+    expect(withCalendar).toContain("unless the person already named or agreed a time");
+    expect(withCalendar).not.toContain("{{#");
   });
 
   test("the channel rules hold only the chosen channel's lines", () => {

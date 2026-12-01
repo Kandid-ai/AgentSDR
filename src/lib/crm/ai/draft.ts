@@ -8,6 +8,7 @@ import { fillPrompt } from "@/lib/prompts/template";
 import { codeTemplates, type PromptTemplates } from "@/lib/prompts/templates";
 import { resolveTemplates } from "@/lib/prompts/templates.server";
 import { crmChannelLabel } from "../channels";
+import type { DraftCalendar, DraftMeetingOutput } from "../calendar";
 import type { CrmChannel } from "../schema";
 import type {
   ClassificationCompanyProfile,
@@ -19,7 +20,7 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 // Reasoning models think inside this budget before the call; see structuredCompletion.
 const DEFAULT_MAX_OUTPUT_TOKENS = 6_000;
 const MAX_TEXT_LENGTH = 100_000;
-const OUTPUT_KEYS = new Set(["subject", "bodyText", "bodyHtml", "addressTo"]);
+const OUTPUT_KEYS = new Set(["subject", "bodyText", "bodyHtml", "addressTo", "meeting"]);
 
 /** The prompts a draft is built from (src/lib/prompts/crm.ts). */
 export const DRAFT_PROMPTS = [
@@ -119,6 +120,12 @@ export type DraftPromptInput = {
    */
   bookingLink?: boolean;
   /**
+   * The team's free times on its Cal.com booking page and the person's open
+   * meeting (src/lib/crm/calendar.ts). With it the writer may book, move or
+   * cancel a meeting the person asked for, through `meeting` in its answer.
+   */
+  calendar?: DraftCalendar | null;
+  /**
    * The step goes out on a different channel than the conversation the run
    * is on (crm_sequence_steps.channel 'other', src/lib/crm/stepChannel.ts):
    * the model opens by referring to the earlier exchange on `from`.
@@ -203,6 +210,11 @@ export type CrmDraftContent = {
    * src/lib/crm/draftRecipients.ts. Null = the person, or no opinion.
    */
   addressTo?: string | null;
+  /**
+   * What sending this message should do on the calendar; only with a
+   * calendar. Checked against the free times before it is kept (calendar.ts).
+   */
+  meeting?: DraftMeetingOutput | null;
 };
 
 export type GeneratedCrmDraft = CrmDraftContent & {
@@ -312,7 +324,37 @@ function normalizeKnowledge(knowledge: readonly DraftKnowledgeExcerpt[]) {
   });
 }
 
-export function draftJsonSchema(channel: CrmChannel): Record<string, unknown> {
+const MEETING_OUTPUT_SCHEMA = {
+  anyOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["action", "start"],
+      properties: {
+        action: { type: "string", enum: ["book", "reschedule", "cancel"] },
+        start: {
+          anyOf: [{ type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$" }, { type: "null" }],
+          description: "The meeting's start as \"YYYY-MM-DD HH:mm\" in calendar.timeZone, one of the free times; null to cancel.",
+        },
+      },
+    },
+    { type: "null" },
+  ],
+  description: "Null unless calendar is present and this message books, moves or cancels a meeting the person proposed, accepted or asked to change.",
+};
+
+/** The writer's answer schema; `meeting` only when it was shown a calendar. */
+export function draftJsonSchema(channel: CrmChannel, withCalendar = false): Record<string, unknown> {
+  const schema = draftJsonSchemaFor(channel);
+  if (!withCalendar) return schema;
+  return {
+    ...schema,
+    required: [...(schema.required as string[]), "meeting"],
+    properties: { ...(schema.properties as Record<string, unknown>), meeting: MEETING_OUTPUT_SCHEMA },
+  };
+}
+
+function draftJsonSchemaFor(channel: CrmChannel): Record<string, unknown> {
   switch (channel) {
     case "email":
       return {
@@ -424,6 +466,7 @@ export function buildDraftPrompt(input: DraftPromptInput, templates: DraftTempla
   }
   if (input.now) snapshot.now = { ...input.now };
   if (input.meeting) snapshot.meeting = { ...input.meeting };
+  if (input.calendar) snapshot.calendar = input.calendar;
   if (input.switchedChannel && input.switchedChannel.from !== input.switchedChannel.to) {
     if (input.switchedChannel.to !== input.channel) throw new Error("CRM draft switchedChannel.to must be the draft's channel");
     snapshot.switchedChannel = { from: input.switchedChannel.from, to: input.switchedChannel.to };
@@ -450,13 +493,13 @@ export function buildDraftPrompt(input: DraftPromptInput, templates: DraftTempla
   }
 
   return {
-    systemPrompt: fillPrompt(templates["crm/draft-system"], { instructions: input.instructions?.trim(), booking_link: Boolean(input.bookingLink) }),
+    systemPrompt: fillPrompt(templates["crm/draft-system"], { instructions: input.instructions?.trim(), booking_link: Boolean(input.bookingLink), calendar: Boolean(input.calendar) }),
     userPrompt: fillPrompt(templates["crm/draft-user"], {
       revision: Boolean(revision),
       context_json: JSON.stringify(snapshot, null, 2),
     }),
     snapshot,
-    jsonSchema: draftJsonSchema(input.channel),
+    jsonSchema: draftJsonSchema(input.channel, Boolean(input.calendar)),
   };
 }
 
@@ -474,6 +517,7 @@ export function validateDraftOutput(raw: unknown, channel: CrmChannel): CrmDraft
 
   const unknown = Object.keys(value).filter((key) => !OUTPUT_KEYS.has(key));
   if (unknown.length) throw new Error(`CRM draft generator returned unknown field(s): ${unknown.join(", ")}`);
+  const meeting = validateMeetingOutput(value.meeting);
   if (!Object.hasOwn(value, "bodyText")) throw new Error("CRM draft generator omitted bodyText");
   if (!Object.hasOwn(value, "bodyHtml")) throw new Error("CRM draft generator omitted bodyHtml");
   if (typeof value.bodyText !== "string" || !value.bodyText.trim()) {
@@ -497,6 +541,7 @@ export function validateDraftOutput(raw: unknown, channel: CrmChannel): CrmDraft
       bodyText: value.bodyText.trim(),
       bodyHtml: typeof value.bodyHtml === "string" ? value.bodyHtml.trim() : null,
       addressTo: typeof value.addressTo === "string" && value.addressTo.trim() ? value.addressTo.trim() : null,
+      ...(meeting ? { meeting } : {}),
     };
   }
 
@@ -509,7 +554,21 @@ export function validateDraftOutput(raw: unknown, channel: CrmChannel): CrmDraft
   }
   if (value.bodyHtml !== null) throw new Error(`CRM ${label} draft bodyHtml must be null`);
   if (value.addressTo !== undefined && value.addressTo !== null) throw new Error(`CRM ${label} draft addressTo must be null or absent`);
-  return { subject: null, bodyText: value.bodyText.trim(), bodyHtml: null };
+  return { subject: null, bodyText: value.bodyText.trim(), bodyHtml: null, ...(meeting ? { meeting } : {}) };
+}
+
+/** `meeting` is optional (absent = null); when given it must be well formed. */
+function validateMeetingOutput(raw: unknown): DraftMeetingOutput | null {
+  if (raw === undefined || raw === null) return null;
+  if (!isPlainObject(raw)) throw new Error("CRM draft meeting must be an object or null");
+  const action = raw.action;
+  if (action !== "book" && action !== "reschedule" && action !== "cancel") throw new Error("CRM draft meeting.action must be book, reschedule or cancel");
+  const start = raw.start;
+  if (start !== null && start !== undefined && typeof start !== "string") throw new Error("CRM draft meeting.start must be a string or null");
+  if (action !== "cancel" && (typeof start !== "string" || !/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(start.trim()))) {
+    throw new Error("CRM draft meeting.start must be \"YYYY-MM-DD HH:mm\" to book or move a meeting");
+  }
+  return { action, start: typeof start === "string" ? start.trim() : null };
 }
 
 const SENSITIVE_METADATA_KEYS = new Set([

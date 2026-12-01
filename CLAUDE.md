@@ -342,6 +342,24 @@ as "Did they show up?" (`meeting_outcome` group); the answer moves it to
 `meeting_done` or `meeting_no_show`. Stage keys are looked up by key; an
 organization that removed one just keeps the meeting row.
 
+**Booking a time named in the thread** (`src/lib/crm/calendar.ts`,
+`calendar.server.ts`). With the Cal.com integration's API key and a booking
+page, every draft is shown the event type's real free times for 10 days
+(`calendar` in the context; never fails a draft — Cal.com down means no
+calendar). When the person proposes, accepts, moves or cancels a time, the
+writer answers from them and returns `meeting` ({book|reschedule|cancel,
+"YYYY-MM-DD HH:mm"}); the server keeps it only if it is one of the free starts
+shown (`crm_drafts.meeting_action`, `scripts/add-crm-draft-meeting-action.ts`),
+and books through Cal.com's API in `sendDraft` BEFORE the message goes out —
+a refusal (slot taken) throws and sends nothing; a claim keeps a retried send
+from booking twice. The event type requires an email, so a lead without one
+is asked for it first. The meeting row is written at booking (Cal.com's own
+webhook then finds it done), the stage moves after the send with follow-ups
+only (`moveRecordAfterSentMeeting`), since the sent message was the reply.
+`{{meeting_link}}` becomes the booking's join link. The draft shows "Sending
+this books …" with "Don't book"; `/crm/meetings` lists every meeting, and rows
+carry an upcoming-meeting badge.
+
 **The template** (`src/lib/crm/followUpTemplate.ts`): a new organization's
 pipeline is seeded with the ladder Interested → Meeting Booked → Meeting Done
 → Pilot → Customer (+ No-show) and a sequence per stage chained into the

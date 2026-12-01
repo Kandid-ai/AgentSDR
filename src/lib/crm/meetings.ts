@@ -23,7 +23,7 @@ import "server-only";
  * "Did they show up?" is asked in Action required once a meeting's end time
  * passes (actionGroups.server.ts); answering it is answerMeetingOutcome.
  */
-import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { people } from "@/lib/leads/schema";
 import { callCampaignContacts, callCampaigns } from "@/lib/calls/schema";
@@ -45,6 +45,17 @@ import { lockCrmRecord, type CrmRecord } from "./records";
 import { CrmConflictError, CrmNotFoundError, type CrmExecutor, type CrmTransaction, withCrmTransaction } from "./repository";
 import { crmMeetings, crmPipelines, crmRecords, crmSubcategories, type CrmCategoryKey } from "./schema";
 import { rescheduleMeetingStepsInTransaction } from "./sequences";
+import type { StageMoveNext } from "./stageMove";
+
+/**
+ * How an event moves the record. A Cal.com webhook moves it with the stage's
+ * reply drafted. A booking AgentSDR made itself, as a draft is sent
+ * (calendar.server.ts), is recorded first with no move (the draft's send must
+ * still find its sequence step), and the record moves once the message went
+ * out, with follow-ups only: that message was the reply.
+ */
+type MeetingEventOptions = { moveStage: boolean; next: StageMoveNext; note?: string };
+const WEBHOOK_EVENT: MeetingEventOptions = { moveStage: true, next: "reply" };
 
 /** Cal.com always sends an end time; this covers a delivery that does not. */
 const DEFAULT_MEETING_MS = 30 * 60 * 1000;
@@ -151,7 +162,7 @@ async function tryMoveStage(
   tx: CrmTransaction,
   record: CrmRecord,
   stage: StageRow,
-  input: { note: string; source: "human" | "integration"; actorRef?: string | null; occurredAt?: Date },
+  input: { note: string; source: "human" | "integration"; actorRef?: string | null; occurredAt?: Date; next?: StageMoveNext },
 ): Promise<{ moved: true } | { moved: false; reason: string }> {
   if (record.subcategoryId === stage.id) return { moved: false, reason: "The record is already at this stage" };
   if (!record.latestInboundMessageId) {
@@ -167,7 +178,7 @@ async function tryMoveStage(
         expectedContextVersion: record.contextVersion,
         occurredAt: input.occurredAt,
         note: input.note,
-        next: "reply",
+        next: input.next ?? "reply",
         source: input.source,
         actorRef: input.actorRef,
       }),
@@ -198,7 +209,7 @@ async function meetingsOf(tx: CrmTransaction, recordId: string): Promise<Meeting
     .for("update");
 }
 
-async function applyBooked(tx: CrmTransaction, record: CrmRecord, event: CalcomBookingEvent): Promise<CrmMeetingEventResult> {
+async function applyBooked(tx: CrmTransaction, record: CrmRecord, event: CalcomBookingEvent, options: MeetingEventOptions = WEBHOOK_EVENT): Promise<CrmMeetingEventResult> {
   const result = (action: CrmMeetingEventResult["action"], stageMoved = false): CrmMeetingEventResult => ({ recordId: record.id, action, stageMoved });
   if (!event.startTime) return result("ignored");
   const startAt = event.startTime;
@@ -236,8 +247,8 @@ async function applyBooked(tx: CrmTransaction, record: CrmRecord, event: CalcomB
 
   const target = await stageByKey(tx, record.pipelineId, MEETING_STAGE_KEYS.booked);
   const current = { categoryKey: record.categoryKey, subcategoryId: record.subcategoryId, stageRank: await stageRankOf(tx, record.subcategoryId) };
-  if (target && bookingMovesStage(current, target)) {
-    const move = await tryMoveStage(tx, record, target, { note: bookingNote("booked", startAt), source: "integration", actorRef: "Cal.com" });
+  if (options.moveStage && target && bookingMovesStage(current, target)) {
+    const move = await tryMoveStage(tx, record, target, { note: options.note ?? bookingNote("booked", startAt), source: "integration", actorRef: "Cal.com", next: options.next });
     if (move.moved) return result("booked", true);
   }
   // Not moved: the record's current sequence still learns when the meeting is.
@@ -245,7 +256,7 @@ async function applyBooked(tx: CrmTransaction, record: CrmRecord, event: CalcomB
   return result("booked");
 }
 
-async function applyCancelled(tx: CrmTransaction, record: CrmRecord, event: CalcomBookingEvent): Promise<CrmMeetingEventResult> {
+async function applyCancelled(tx: CrmTransaction, record: CrmRecord, event: CalcomBookingEvent, options: MeetingEventOptions = WEBHOOK_EVENT): Promise<CrmMeetingEventResult> {
   const meetings = await meetingsOf(tx, record.id);
   const meetingId = cancelledMeetingId({ uid: event.uid, startAt: event.startTime }, meetings);
   if (!meetingId) return { recordId: record.id, action: "ignored", stageMoved: false };
@@ -258,11 +269,11 @@ async function applyCancelled(tx: CrmTransaction, record: CrmRecord, event: Calc
 
   const stillBooked = meetings.some((meeting) => meeting.id !== meetingId && isOpenMeeting(meeting) && meeting.endAt.getTime() > now.getTime());
   const booked = await stageByKey(tx, record.pipelineId, MEETING_STAGE_KEYS.booked);
-  if (stillBooked || !booked || record.subcategoryId !== booked.id) return { recordId: record.id, action: "cancelled", stageMoved: false };
+  if (!options.moveStage || stillBooked || !booked || record.subcategoryId !== booked.id) return { recordId: record.id, action: "cancelled", stageMoved: false };
   const requested = await stageByKey(tx, record.pipelineId, MEETING_STAGE_KEYS.requested);
   if (!requested) return { recordId: record.id, action: "cancelled", stageMoved: false };
   const cancelledAt = meetings.find((meeting) => meeting.id === meetingId)?.startAt ?? null;
-  const move = await tryMoveStage(tx, record, requested, { note: bookingNote("cancelled", cancelledAt), source: "integration", actorRef: "Cal.com" });
+  const move = await tryMoveStage(tx, record, requested, { note: options.note ?? bookingNote("cancelled", cancelledAt), source: "integration", actorRef: "Cal.com", next: options.next });
   return { recordId: record.id, action: "cancelled", stageMoved: move.moved };
 }
 
@@ -278,6 +289,63 @@ export async function handleCrmMeetingEvent(event: CalcomBookingEvent): Promise<
     const record = await lockCrmRecord(tx, recordId);
     return event.kind === "booked" ? applyBooked(tx, record, event) : applyCancelled(tx, record, event);
   });
+}
+
+/**
+ * A booking AgentSDR made through Cal.com's API for this record (a draft's
+ * meeting, calendar.server.ts): the meeting is recorded (or moved, or
+ * cancelled) at once, so Cal.com's own webhook for it finds the work done,
+ * but the stage is left for `moveRecordAfterSentMeeting`.
+ */
+export async function recordOwnCalcomBooking(recordId: string, event: CalcomBookingEvent): Promise<CrmMeetingEventResult> {
+  return withCrmTransaction(async (tx) => {
+    const record = await lockCrmRecord(tx, recordId);
+    const options: MeetingEventOptions = { moveStage: false, next: "follow_up" };
+    return event.kind === "booked" ? applyBooked(tx, record, event, options) : applyCancelled(tx, record, event, options);
+  });
+}
+
+/**
+ * After the message that booked, moved or cancelled a meeting went out: a
+ * booking moves the record to Meeting Booked, a cancellation from there back
+ * to Meeting Requested — with that stage's follow-ups (reminders before the
+ * meeting), not another reply, since the sent message was the reply.
+ */
+export async function moveRecordAfterSentMeeting(recordId: string, kind: "booked" | "cancelled", startAt: Date | null): Promise<boolean> {
+  return withCrmTransaction(async (tx) => {
+    const record = await lockCrmRecord(tx, recordId);
+    if (kind === "booked") {
+      const target = await stageByKey(tx, record.pipelineId, MEETING_STAGE_KEYS.booked);
+      const current = { categoryKey: record.categoryKey, subcategoryId: record.subcategoryId, stageRank: await stageRankOf(tx, record.subcategoryId) };
+      if (!target || !bookingMovesStage(current, target)) return false;
+      const note = startAt ? `Booked a meeting for ${startAt.toISOString()} in our reply (Cal.com)` : "Booked a meeting in our reply (Cal.com)";
+      return (await tryMoveStage(tx, record, target, { note, source: "integration", actorRef: "Cal.com", next: "follow_up" })).moved;
+    }
+    const booked = await stageByKey(tx, record.pipelineId, MEETING_STAGE_KEYS.booked);
+    if (!booked || record.subcategoryId !== booked.id) return false;
+    const stillBooked = (await meetingsOf(tx, record.id)).some((meeting) => isOpenMeeting(meeting) && meeting.endAt.getTime() > Date.now());
+    if (stillBooked) return false;
+    const requested = await stageByKey(tx, record.pipelineId, MEETING_STAGE_KEYS.requested);
+    if (!requested) return false;
+    return (await tryMoveStage(tx, record, requested, { note: "Cancelled the meeting in our reply (Cal.com)", source: "integration", actorRef: "Cal.com", next: "follow_up" })).moved;
+  });
+}
+
+/** The record's open meeting still ahead, with its Cal.com booking: what a reschedule or cancel acts on. */
+export async function openMeetingAheadInTransaction(tx: CrmTransaction, recordId: string, now: Date = new Date()) {
+  const [meeting] = await tx
+    .select({ id: crmMeetings.id, providerBookingUid: crmMeetings.providerBookingUid, startAt: crmMeetings.startAt, endAt: crmMeetings.endAt })
+    .from(crmMeetings)
+    .where(and(
+      inOrg(crmMeetings),
+      eq(crmMeetings.crmRecordId, recordId),
+      eq(crmMeetings.status, "booked"),
+      isNull(crmMeetings.outcome),
+      gt(crmMeetings.endAt, now),
+    ))
+    .orderBy(desc(crmMeetings.startAt))
+    .limit(1);
+  return meeting ?? null;
 }
 
 // --- "Did they show up?" ---------------------------------------------------------

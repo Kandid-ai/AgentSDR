@@ -1,6 +1,7 @@
 "use client";
 /* eslint-disable @next/next/no-img-element -- remote company favicons are domain-derived and intentionally unoptimized */
 
+import { UpcomingMeetingBadge } from "@/components/crm/ActionRowTools";
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { RiGlobalLine, RiLinkedinBoxFill, RiMailFill, RiPhoneFill, RiSparkling2Fill } from "@remixicon/react";
 import * as Tooltip from "@/components/alignui/tooltip";
@@ -208,6 +209,7 @@ export function CrmSummary({ crm }: { crm: PersonRow["crm"] }) {
           {facts && <span className="truncate">{facts}</span>}
         </p>
       )}
+      {crm.nextMeetingAt && <UpcomingMeetingBadge startAt={crm.nextMeetingAt} className="mt-1" />}
     </div>
   );
 }

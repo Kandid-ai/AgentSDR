@@ -360,6 +360,18 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       sql`${crmMeetings.endAt} <= now()`,
     ))
     .orderBy(crmMeetings.crmRecordId, asc(crmMeetings.startAt));
+  // The earliest meeting still ahead, per row: shown as a badge.
+  const nextMeetingsRead = db.selectDistinctOn([crmMeetings.crmRecordId], {
+    recordId: crmMeetings.crmRecordId, id: crmMeetings.id, startAt: crmMeetings.startAt, endAt: crmMeetings.endAt,
+  }).from(crmMeetings)
+    .where(and(
+      inOrg(crmMeetings),
+      inArray(crmMeetings.crmRecordId, pageRecordIds),
+      eq(crmMeetings.status, "booked"),
+      isNull(crmMeetings.outcome),
+      sql`${crmMeetings.endAt} > now()`,
+    ))
+    .orderBy(crmMeetings.crmRecordId, asc(crmMeetings.startAt));
   // The newest referral nobody has decided on, per row (src/lib/crm/referrals.ts).
   const pendingReferralsRead = db.selectDistinctOn([crmReferrals.crmRecordId], {
     recordId: crmReferrals.crmRecordId, id: crmReferrals.id, name: crmReferrals.name, email: crmReferrals.email,
@@ -367,7 +379,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
   }).from(crmReferrals)
     .where(and(inOrg(crmReferrals), inArray(crmReferrals.crmRecordId, pageRecordIds), eq(crmReferrals.status, "pending")))
     .orderBy(crmReferrals.crmRecordId, desc(crmReferrals.createdAt));
-  const [rows, totals, messages, classifications, runs, drafts, policies, stageCounts, lastRuns, dueMeetings, groupCounts, pendingReferrals] = await Promise.all([
+  const [rows, totals, messages, classifications, runs, drafts, policies, stageCounts, lastRuns, dueMeetings, groupCounts, pendingReferrals, nextMeetings] = await Promise.all([
     db.select({ record: crmRecords, person: personListColumns, company: companies, subcategory: crmSubcategories, stage: pipelineStage })
       .from(crmRecords)
       .innerJoin(people, eq(people.id, crmRecords.personId))
@@ -440,6 +452,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
         .where(and(...baseConditions, stageCondition, statusesCondition)).groupBy(crmRecords.categoryKey, crmRecords.subcategoryId)
       : Promise.resolve([]),
     pendingReferralsRead,
+    nextMeetingsRead,
   ]);
   // Which step each open draft was written for: a follow-up on someone's desk
   // is not an immediate reply, and the row has to say so.
@@ -458,6 +471,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
   const policyByPerson = new Map(policies.map((policy) => [policy.personId, policy]));
   const lastRunByRecord = new Map(lastRuns.map((row) => [row.recordId, row]));
   const referralByRecord = new Map<string, ReferralSummary>(pendingReferrals.map(({ recordId, ...summary }) => [recordId, summary as ReferralSummary]));
+  const nextMeetingByRecord = new Map(nextMeetings.map((row) => [row.recordId, { id: row.id, startAt: row.startAt, endAt: row.endAt }]));
   const dueMeetingByRecord = new Map(dueMeetings.map((row) => [row.recordId, { id: row.id, startAt: row.startAt, endAt: row.endAt }]));
   // Call-only records (calls/crmFollowUp.ts) have no reply to quote; the row shows the call instead.
   const [followUpNotes, lastCalls] = await Promise.all([
@@ -556,6 +570,8 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       actionType,
       /** The meeting to answer "Did they show up?" for, when that is the row's action. */
       dueMeeting: meetingOutcomeDue ? dueMeeting : null,
+      /** The earliest upcoming meeting (booked, not over, no outcome), else null. */
+      nextMeeting: nextMeetingByRecord.get(row.record.id) ?? null,
       /** e.g. "Follow-up 2 · Share Information" for the draft on the row; null for a hand-written or reply draft. */
       draftStepLabel: draftStep && draftStep.stepType === "follow_up" ? followUpStepLabel(draftStep.position, draftStep.name) : null,
       /** The newest referral a person has yet to decide on, else null. */
@@ -988,6 +1004,8 @@ export type CrmPeopleProjection = {
   lastInteractionAt: Date | null;
   nextActionAt: Date | null;
   unacknowledgedAiChange: boolean;
+  /** ISO start of the earliest upcoming meeting (booked, not over, no outcome), else null. */
+  nextMeetingAt: string | null;
 };
 
 export async function crmProjectionForPeople(personIds: string[]): Promise<Map<string, CrmPeopleProjection>> {
@@ -996,13 +1014,17 @@ export async function crmProjectionForPeople(personIds: string[]): Promise<Map<s
     .from(crmRecords).leftJoin(crmSubcategories, eq(crmSubcategories.id, crmRecords.subcategoryId))
     .where(and(inOrg(crmRecords), inArray(crmRecords.personId, personIds)));
   const recordIds = records.map((row) => row.record.id);
-  const [runs, classifications] = recordIds.length ? await Promise.all([
+  const [runs, classifications, meetings] = recordIds.length ? await Promise.all([
     db.select({ run: crmSequenceRuns, sequence: crmSequences, step: crmSequenceSteps })
       .from(crmSequenceRuns).innerJoin(crmSequences, eq(crmSequences.id, crmSequenceRuns.sequenceId))
       .leftJoin(crmSequenceSteps, and(eq(crmSequenceSteps.sequenceVersionId, crmSequenceRuns.sequenceVersionId), eq(crmSequenceSteps.position, crmSequenceRuns.currentStepPosition)))
       .where(and(inArray(crmSequenceRuns.crmRecordId, recordIds), inArray(crmSequenceRuns.status, ["active", "paused"]))),
     db.select().from(crmClassifications).where(inArray(crmClassifications.crmRecordId, recordIds)).orderBy(desc(crmClassifications.createdAt)),
-  ]) : [[], []];
+    db.select({ recordId: crmMeetings.crmRecordId, startAt: sql<Date>`min(${crmMeetings.startAt})` }).from(crmMeetings)
+      .where(and(inOrg(crmMeetings), inArray(crmMeetings.crmRecordId, recordIds), eq(crmMeetings.status, "booked"), isNull(crmMeetings.outcome), sql`${crmMeetings.endAt} > now()`))
+      .groupBy(crmMeetings.crmRecordId),
+  ]) : [[], [], []];
+  const nextMeetingByRecord = new Map(meetings.map((row) => [row.recordId, new Date(row.startAt).toISOString()]));
   const runByRecord = new Map(runs.map((row) => [row.run.crmRecordId, row]));
   const classificationByRecord = new Map<string, (typeof classifications)[number]>();
   for (const item of classifications) if (!classificationByRecord.has(item.crmRecordId)) classificationByRecord.set(item.crmRecordId, item);
@@ -1022,6 +1044,7 @@ export async function crmProjectionForPeople(personIds: string[]): Promise<Map<s
       lastInteractionAt: record.lastInteractionAt,
       nextActionAt: record.nextActionAt,
       unacknowledgedAiChange: Boolean(classification && !classification.acknowledgedAt),
+      nextMeetingAt: nextMeetingByRecord.get(record.id) ?? null,
     }];
   }));
 }

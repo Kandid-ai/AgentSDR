@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { crmOperationErrorResponse, requireInteger } from "@/lib/crm/api";
-import { assertExactKeys, assertObject, parseOptionalText, parseRequiredText, parseUuid, readCrmJson } from "@/lib/crm/categories";
-import { discardDraft, updateDraft } from "@/lib/crm/drafts";
+import { assertExactKeys, assertObject, CrmConfigurationValidationError, parseOptionalText, parseRequiredText, parseUuid, readCrmJson } from "@/lib/crm/categories";
+import { discardDraft, removeDraftMeetingAction, updateDraft } from "@/lib/crm/drafts";
 import { requireCrmMutationContext } from "@/lib/crm/http";
 import { runInOrganization } from "@/lib/tenancy/scope";
 
@@ -13,6 +13,12 @@ async function mutate(request: NextRequest, id: string) {
     if (value.status === "discarded") {
       assertExactKeys(value, ["status", "revision"]);
       return { draft: await discardDraft({ draftId: parseUuid(id, "draft id") }) };
+    }
+    if (Object.hasOwn(value, "meetingAction")) {
+      // Only removal: the meeting itself comes from the draft writer.
+      assertExactKeys(value, ["meetingAction", "revision"]);
+      if (value.meetingAction !== null) throw new CrmConfigurationValidationError("meetingAction can only be set to null");
+      return { draft: await removeDraftMeetingAction({ draftId: parseUuid(id, "draft id"), revision: requireInteger(value.revision, "revision") }) };
     }
     assertExactKeys(value, ["subject", "body", "bodyText", "bodyHtml", "revision"]);
     return { draft: await updateDraft({

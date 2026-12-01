@@ -16,6 +16,8 @@ import { whatsappMessages } from "@/lib/whatsapp/schema";
 import { crmChannelSendProvider } from "./channels";
 import { insertConversationMessageInTransaction } from "./conversations";
 import { recordBookingLinkSentInTransaction, resolveBookingLinkInTransaction } from "./bookingLink";
+import { hasMeetingLinkToken, MEETING_LINK_TOKEN, replaceMeetingLinkToken } from "./calendar";
+import { finishSentMeetingAction, performDraftMeetingAction } from "./calendar.server";
 import { appendCrmEvent } from "./events";
 import { isEmailDoNotContact, isPersonDoNotContact } from "./policies";
 import { CrmConfigurationValidationError } from "./categories";
@@ -348,15 +350,26 @@ async function prepareSend(tx: CrmTransaction, input: {
     if (await isSuppressed(address)) throw new CrmConflictError(`${address} is on the suppression list; remove it from Cc/Bcc to send`);
     if (await isEmailDoNotContact(tx, address)) throw new CrmConflictError(`${address} is marked Do Not Contact; remove it from Cc/Bcc to send`);
   }
-  const draftText = draft.editedBodyText?.trim() || draft.aiBodyText?.trim() || "";
+  let draftText = draft.editedBodyText?.trim() || draft.aiBodyText?.trim() || "";
   if (!draftText) throw new CrmConflictError("Draft has no sendable body");
+  // {{meeting_link}} becomes the join link of the meeting this draft just
+  // booked (performDraftMeetingAction ran before this transaction).
+  let draftHtml = draft.editedBodyHtml ?? draft.aiBodyHtml;
+  if (hasMeetingLinkToken(draftText) || hasMeetingLinkToken(draftHtml)) {
+    const meetingUrl = draft.meetingAction?.status === "done" ? draft.meetingAction.meetingUrl : null;
+    if (!meetingUrl) {
+      throw new CrmConflictError(`The message has ${MEETING_LINK_TOKEN} but no meeting was booked with a join link; remove it and send again`);
+    }
+    draftText = replaceMeetingLinkToken(draftText, meetingUrl);
+    draftHtml = draftHtml === null ? null : replaceMeetingLinkToken(draftHtml, meetingUrl);
+  }
   // {{booking_link}} becomes the record's own Cal.com link here, so the
   // attempt, the provider and the stored message all carry the real URL.
   const { bodyText, bodyHtml } = await resolveBookingLinkInTransaction(tx, {
     recordId: record.id,
     pipelineId: record.pipelineId,
     bodyText: draftText,
-    bodyHtml: draft.editedBodyHtml ?? draft.aiBodyHtml,
+    bodyHtml: draftHtml,
   });
   const request: CrmSendAdapterInput = {
     channel: draft.channel,
@@ -687,6 +700,10 @@ export async function sendDraft(input: {
   ccEmails?: string[];
   bccEmails?: string[];
 }, dependencies: { send?: CrmSendAdapter } = {}) {
+  // The draft's meeting is made on Cal.com first: if Cal.com refuses, this
+  // throws and nothing is sent, so a message never confirms a meeting that
+  // does not exist. Done once per draft, even across retried sends.
+  const meeting = await performDraftMeetingAction(input.draftId, input.revision);
   const prepared = await withCrmTransaction((tx) => prepareSend(tx, input));
   if ("replay" in prepared) {
     const [attempt] = await db.select().from(crmSendAttempts).where(eq(crmSendAttempts.id, prepared.attemptId)).limit(1);
@@ -699,7 +716,9 @@ export async function sendDraft(input: {
       throw new DefiniteCrmSendError("This Person was marked Do Not Contact before provider submission");
     }
     const result = await (dependencies.send ?? sendThroughCrmProvider)(prepared.request);
-    return await finishSuccessfulSend(prepared, result, input.actorRef);
+    const attempt = await finishSuccessfulSend(prepared, result, input.actorRef);
+    if (meeting) await finishSentMeetingAction(prepared.draftId);
+    return attempt;
   } catch (error) {
     const definite = providerErrorIsDefinite(error);
     await finishFailedSend(prepared, error, definite, input.actorRef);

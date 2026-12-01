@@ -58,7 +58,7 @@ import { ErrorState, primaryButtonClass, secondaryButtonClass } from "./CrmLayou
 import { RowsSkeleton } from "./CrmSkeletons";
 import { ReferralRowTools } from "./ReferralCard";
 import type { ReferralSummary } from "@/lib/crm/referralTypes";
-import { CategoryDot, ClassificationPicker, DISCARD_LEAD_REASON, DISCARD_LEAD_SUCCESS, DiscardLeadDialog, HoverPreview, HoverPreviewProvider, FollowUpDialog, followUpSuccessMessage, InlineDraftEditor, MeetingOutcomeTools, RegenerateDraftDialog, humanize, type RowMutation, type StageChangeExtra } from "./ActionRowTools";
+import { CategoryDot, ClassificationPicker, DISCARD_LEAD_REASON, DISCARD_LEAD_SUCCESS, DiscardLeadDialog, HoverPreview, HoverPreviewProvider, FollowUpDialog, followUpSuccessMessage, InlineDraftEditor, MeetingOutcomeTools, UpcomingMeetingBadge, RegenerateDraftDialog, humanize, type RowMutation, type StageChangeExtra } from "./ActionRowTools";
 import { asList, asObject, CATEGORY_LABELS, crmFetch, displayName, errorMessage, formatDate, relativeDate, timeAgo } from "./crm-utils";
 import { prefetchRecordWorkspace } from "./recordPrefetch";
 import { useRecordChanged } from "./recordEvents";
@@ -637,6 +637,11 @@ function asDueMeeting(value: unknown): { id: string; startAt: string; endAt: str
   return meeting.id ? { id: String(meeting.id), startAt: String(meeting.startAt ?? ""), endAt: String(meeting.endAt ?? "") } : null;
 }
 
+/** The earliest upcoming meeting (listCrmActions' nextMeeting). */
+function asNextMeeting(value: unknown): { id: string; startAt: string; endAt: string } | null {
+  return asDueMeeting(value);
+}
+
 /** Everything a row or card shows about one action, computed once. */
 export function describeAction(action: Action, categories: Data[], pipeline: boolean | undefined, now: number) {
   const record = asObject(action.record);
@@ -739,6 +744,7 @@ export function describeAction(action: Action, categories: Data[], pipeline: boo
     proposedCategoryKey, proposedSubcategoryId, proposedLabel, keepCategoryKey, keepSubcategoryId,
     dueLabel, dueDetail, dueColor, dueIcon, actionText, name, companyDomain, companyLabel,
     dueMeeting: asDueMeeting(action.dueMeeting),
+    nextMeeting: asNextMeeting(action.nextMeeting),
     referral: (action.referral ?? null) as ReferralSummary | null,
     inboundAnswered: Boolean(action.inboundAnswered),
     followUpNote, latestReplyFull, latestReply, lastCall, draft, draftFull, draftReply, editable, repliedAt, sequenceLabel, stepLabel, sendableDraft, draftState,
@@ -946,6 +952,7 @@ function ActionRow({ action, categories, busy, editing, pipeline, now, onOpen, o
               {row.companyDomain && <CompanyFavicon domain={row.companyDomain} />}
               <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
             </p>}
+            {row.nextMeeting && <UpcomingMeetingBadge startAt={row.nextMeeting.startAt} className="mt-1" />}
           </div>
         </div>
       </Table.Cell>
@@ -1141,6 +1148,7 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
           {row.companyDomain && <CompanyFavicon domain={row.companyDomain} />}
           <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
         </p>}
+        {row.nextMeeting && <UpcomingMeetingBadge startAt={row.nextMeeting.startAt} className="mt-1" />}
       </div>
       <div data-row-tools className="-mr-1.5 -mt-1">
         <RowMenu

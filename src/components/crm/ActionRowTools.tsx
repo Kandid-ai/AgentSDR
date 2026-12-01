@@ -8,6 +8,7 @@ import {
   RiArrowDownSLine,
   RiArrowRightLine,
   RiCalendarScheduleLine,
+  RiCalendarEventLine,
   RiCheckLine,
   RiDeleteBinLine,
   RiErrorWarningLine,
@@ -25,6 +26,7 @@ import { dangerButtonClass, fieldClass, primaryButtonClass, secondaryButtonClass
 import { defaultStageChangeNext, STAGE_CHANGE_NOTE_MAX, type StageChangeNext } from "@/lib/crm/stageChange";
 import { followUpNoteError, FOLLOW_UP_NOTE_MAX } from "@/lib/crm/followUpNote";
 import { daysBetween, followUpDateError, followUpDueIn, followUpDueOn, FOLLOW_UP_PRESETS, MAX_FOLLOW_UP_DAYS, toDateInputValue } from "@/lib/crm/followUpDate";
+import { describeMeetingAction, type CrmDraftMeetingAction } from "@/lib/crm/calendar";
 import { asList, asObject, CATEGORY_COLOR, categoryColor, formatDate } from "./crm-utils";
 
 type Data = Record<string, unknown>;
@@ -387,6 +389,51 @@ export function formatMeetingRange(startAt: unknown, endAt: unknown): string {
   return start.toDateString() === end.toDateString() ? `${head}–${time.format(end)}` : `${head} – ${day.format(end)}, ${time.format(end)}`;
 }
 
+/** "Wed 2 Dec, 4:30 pm" in the reader's local time: the short form a row badge shows. */
+export function formatMeetingBadgeTime(startAt: unknown): string {
+  const start = new Date(String(startAt));
+  if (Number.isNaN(start.getTime())) return "";
+  const day = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short" }).format(start);
+  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(start);
+  return `${day}, ${time}`;
+}
+
+/** A small pill saying the record has an upcoming meeting (null when there is none). */
+export function UpcomingMeetingBadge({ startAt, className }: { startAt: unknown; className?: string }) {
+  const label = startAt ? formatMeetingBadgeTime(startAt) : "";
+  if (!label) return null;
+  return (
+    <span className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-bg-weak-50 px-1.5 py-0.5 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200", className)} title={`Meeting ${label}`}>
+      <RiCalendarEventLine className="size-3.5 shrink-0" aria-hidden="true" />Meeting {label}
+    </span>
+  );
+}
+
+function asMeetingAction(value: unknown): CrmDraftMeetingAction | null {
+  const item = asObject(value);
+  return item.action && item.timeZone ? item as unknown as CrmDraftMeetingAction : null;
+}
+
+/** What sending this draft will do on the calendar; a pending one can be dropped from the draft. */
+export function DraftMeetingChip({ draft, busy, onMutate }: { draft: Record<string, unknown>; busy?: boolean; onMutate: RowMutation }) {
+  const meeting = asMeetingAction(draft.meetingAction);
+  if (!meeting) return null;
+  const done = meeting.status === "done";
+  const text = done
+    ? "Booked on Cal.com"
+    : `Sending this ${describeMeetingAction(meeting).replace(/^./, (char) => char.toLowerCase())}${meeting.action === "book" && meeting.attendeeEmail ? ` · invite to ${meeting.attendeeEmail}` : ""}`;
+  const draftId = String(draft.id ?? "");
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-bg-weak-50 px-2.5 py-1.5 text-paragraph-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">
+      <RiCalendarEventLine className="size-4 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 break-words">{text}</span>
+      {meeting.status === "pending" && draftId && (
+        <button type="button" disabled={busy} className="text-label-xs text-text-soft-400 underline-offset-2 hover:text-text-strong-950 hover:underline disabled:opacity-50" onClick={() => void onMutate(`/drafts/${draftId}`, { meetingAction: null, revision: Number(draft.revision ?? 1) }, "PATCH", "Meeting removed from this draft")}>Don&apos;t book</button>
+      )}
+    </div>
+  );
+}
+
 export type MeetingOutcome = "showed" | "no_show";
 
 /** The two answers to "Did they show up?"; the caller posts them and refreshes. */
@@ -679,6 +726,7 @@ export function InlineDraftEditor({ action, onMutate, onClose, busy }: { action:
       <div className="flex min-w-0 flex-col gap-3">
         {dnc && <Warning tone="danger" title="Sending is blocked" detail="This person is marked as Do Not Contact." />}
         {stale && !dnc && <Warning tone="warning" title="This draft may be out of date" detail="A newer reply changed the conversation. Regenerate, or open the record to review before sending." />}
+        <DraftMeetingChip draft={draft} busy={busy} onMutate={onMutate} />
         {channel === "email" && <DraftRecipients draft={draft} personEmail={typeof person.email === "string" ? person.email : null} />}
         {channel === "email" && <input aria-label="Subject" className={fieldClass} value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Email subject" disabled={busy} />}
         <textarea

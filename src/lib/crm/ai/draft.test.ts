@@ -339,3 +339,37 @@ describe("CRM draft booking link", () => {
     assert.match(withLink, /Never write a booking URL yourself/);
   });
 });
+
+describe("CRM draft calendar", () => {
+  const calendar = {
+    timeZone: "Asia/Kolkata",
+    meetingMinutes: 30,
+    bookingEmail: "lead@example.com",
+    openMeeting: null,
+    freeTimes: [{ date: "2026-12-02", weekday: "Wednesday", free: ["10:00–11:30"] }],
+  };
+
+  test("with a calendar the snapshot carries it, the schema asks for meeting, and the prompt explains booking", () => {
+    const prompt = buildDraftPrompt(fixture({ calendar, bookingLink: true }));
+    assert.deepEqual(prompt.snapshot.calendar, calendar);
+    assert.deepEqual((prompt.jsonSchema.required as string[]).at(-1), "meeting");
+    assert.match(prompt.systemPrompt, /calendar is the team's real calendar/);
+    assert.doesNotMatch(prompt.systemPrompt, /You cannot see anyone's calendar/);
+  });
+
+  test("without one nothing changes", () => {
+    const prompt = buildDraftPrompt(fixture());
+    assert.equal(prompt.snapshot.calendar, undefined);
+    assert.deepEqual(prompt.jsonSchema, draftJsonSchema("email"));
+    assert.match(prompt.systemPrompt, /You cannot see anyone's calendar/);
+  });
+
+  test("meeting is validated when given and absent when null", () => {
+    const base = { subject: null, bodyText: "Booked.", bodyHtml: null };
+    assert.deepEqual(validateDraftOutput({ ...base, meeting: { action: "book", start: "2026-12-02 10:00" } }, "linkedin").meeting, { action: "book", start: "2026-12-02 10:00" });
+    assert.deepEqual(validateDraftOutput({ ...base, meeting: { action: "cancel", start: null } }, "whatsapp").meeting, { action: "cancel", start: null });
+    assert.equal(Object.hasOwn(validateDraftOutput({ ...base, meeting: null }, "linkedin"), "meeting"), false);
+    assert.throws(() => validateDraftOutput({ ...base, meeting: { action: "book", start: null } }, "linkedin"), /meeting.start/);
+    assert.throws(() => validateDraftOutput({ ...base, meeting: { action: "hold", start: "2026-12-02 10:00" } }, "linkedin"), /meeting.action/);
+  });
+});
