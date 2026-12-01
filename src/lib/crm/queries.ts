@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import { inboxContacts, inboxMessages } from "@/lib/inbox/schema";
 import { companies, people } from "@/lib/leads/schema";
 import { linkedInAccounts, leads as linkedinLeads, messages as linkedinMessages } from "@/lib/linkedin/schema";
-import { outreachEmails, outreachLeads } from "@/lib/outreach/schema";
+import { mailboxes, outreachEmails, outreachLeads } from "@/lib/outreach/schema";
 import { whatsappAccounts } from "@/lib/whatsapp/schema";
 import {
   crmClassifications,
@@ -652,9 +652,16 @@ export async function getCrmRecordWorkspace(recordId: string) {
       .innerJoin(crmDrafts, eq(crmDrafts.id, crmSendAttempts.draftId))
       .where(eq(crmDrafts.crmRecordId, recordId)).orderBy(desc(crmSendAttempts.createdAt))
       .then((rows) => rows.map((row) => row.attempt)),
-    db.select({ message: linkedinMessages })
+    // The account each message went through, so the thread shows the sender's
+    // own picture, and the lead's picture as LinkedIn last showed it.
+    db.select({
+      message: linkedinMessages,
+      account: { name: linkedInAccounts.name, username: linkedInAccounts.username, profilePictureUrl: linkedInAccounts.profilePictureUrl },
+      leadPictureUrl: linkedinLeads.profilePictureUrl,
+    })
       .from(linkedinMessages)
       .innerJoin(linkedinLeads, eq(linkedinLeads.id, linkedinMessages.leadId))
+      .leftJoin(linkedInAccounts, and(eq(linkedInAccounts.id, linkedinLeads.linkedinAccountId), inOrg(linkedInAccounts)))
       .where(and(
         inOrg(linkedinLeads),
         eq(linkedinLeads.personId, personIdOfRecord),
@@ -723,10 +730,34 @@ export async function getCrmRecordWorkspace(recordId: string) {
       .from(whatsappAccounts).where(and(inOrg(whatsappAccounts), inArray(whatsappAccounts.unipileAccountId, whatsappRefs)))
     : [];
   const whatsappAccountByRef = new Map(whatsappAccountRows.map((account) => [account.unipileAccountId, account]));
+  // Mailboxes by address and id, so an email names the sender by its display
+  // name rather than "You". Campaign sends carry the mailbox id; CRM and
+  // inbox mail carry the address.
+  const mailboxEmails = [...new Set([
+    ...conversations.filter((conversation) => conversation.channel === "email").map((conversation) => conversation.accountRef),
+    ...inboxHistory.filter((row) => row.direction === "outbound" && row.fromEmail).map((row) => row.fromEmail!),
+  ].map((email) => email.toLowerCase()))];
+  const mailboxIds = [...new Set(emailOutreach.map((row) => row.mailboxId).filter((id): id is string => Boolean(id)))];
+  const mailboxRows = mailboxEmails.length || mailboxIds.length
+    ? await db.select({ id: mailboxes.id, emailAddress: mailboxes.emailAddress, displayName: mailboxes.displayName })
+      .from(mailboxes)
+      .where(and(inOrg(mailboxes), or(
+        mailboxEmails.length ? inArray(sql`lower(${mailboxes.emailAddress})`, mailboxEmails) : sql`false`,
+        mailboxIds.length ? inArray(mailboxes.id, mailboxIds) : sql`false`,
+      )))
+    : [];
+  const mailboxByEmail = new Map(mailboxRows.map((mailbox) => [mailbox.emailAddress.toLowerCase(), mailbox]));
+  const mailboxById = new Map(mailboxRows.map((mailbox) => [mailbox.id, mailbox]));
+  const mailboxSender = (mailbox: { emailAddress: string; displayName: string | null } | undefined, fallback: string | null | undefined): MessageSender | null => {
+    const name = mailbox?.displayName?.trim() || mailbox?.emailAddress || fallback || null;
+    return name ? { name, avatarUrl: null } : null;
+  };
   const conversationAccount = (conversation: (typeof conversations)[number]) => {
     switch (conversation.channel) {
-      case "email":
-        return { label: conversation.accountRef, name: conversation.accountRef, avatarUrl: null };
+      case "email": {
+        const mailbox = mailboxByEmail.get(conversation.accountRef.toLowerCase());
+        return { label: conversation.accountRef, name: mailbox?.displayName?.trim() || conversation.accountRef, avatarUrl: null };
+      }
       case "linkedin": {
         const account = linkedinAccountByRef.get(conversation.accountRef);
         return {
@@ -749,6 +780,10 @@ export async function getCrmRecordWorkspace(recordId: string) {
       }
     }
   };
+  const senderByConversation = new Map(conversations.map((conversation) => {
+    const account = conversationAccount(conversation);
+    return [conversation.id, account.name ? { name: account.name, avatarUrl: account.avatarUrl } : null] as const;
+  }));
   const conversationsWithMessages = conversations.map((conversation) => {
     const account = conversationAccount(conversation);
     return {
@@ -789,6 +824,7 @@ export async function getCrmRecordWorkspace(recordId: string) {
       body: message.bodyText,
       source: "crm" as const,
       label: null as string | null,
+      sender: message.direction === "outbound" ? senderByConversation.get(message.conversationId) ?? null : null,
     })),
     ...emailOutreach.flatMap((row) => {
       if ((row.messageId && knownIds.has(row.messageId)) || knownIds.has(`outreach-email:${row.id}`)) return [];
@@ -807,6 +843,7 @@ export async function getCrmRecordWorkspace(recordId: string) {
         createdAt: row.sentAt!,
         source: "outreach" as const,
         label: `Campaign step ${row.stepNumber}`,
+        sender: mailboxSender(row.mailboxId ? mailboxById.get(row.mailboxId) : undefined, null),
       }];
     }),
     ...inboxHistory.flatMap((row) => {
@@ -829,11 +866,12 @@ export async function getCrmRecordWorkspace(recordId: string) {
         createdAt: row.createdAt ?? row.sentAt ?? new Date(0),
         source: "inbox" as const,
         label: "Inbox",
+        sender: row.direction === "outbound" ? mailboxSender(row.fromEmail ? mailboxByEmail.get(row.fromEmail.toLowerCase()) : undefined, row.fromEmail) : null,
       }];
     }),
     ...linkedinHistory
       .filter(({ message }) => !message.linkedinMessageId || !storedProviderMessageIds.has(message.linkedinMessageId))
-      .map(({ message }) => ({
+      .map(({ message, account }) => ({
         id: `linkedin-message:${message.id}`,
         conversationId: null,
         personId: header.record.personId,
@@ -848,11 +886,21 @@ export async function getCrmRecordWorkspace(recordId: string) {
         createdAt: message.createdAt,
         source: "linkedin" as const,
         label: LINKEDIN_TYPE_LABELS[message.type] ?? null,
+        sender: LINKEDIN_OUTBOUND_TYPES.has(message.type) && account && (account.name || account.username)
+          ? { name: account.name || account.username, avatarUrl: account.profilePictureUrl ?? null } satisfies MessageSender
+          : null,
       })),
   ].sort((a, b) => new Date(a.sentAt ?? a.createdAt).getTime() - new Date(b.sentAt ?? b.createdAt).getTime());
+  // The lead's picture: the Person's own, else the newest one a LinkedIn
+  // enrollment of theirs recorded (people rarely carry one themselves).
+  const leadAvatarUrl = header.person?.profilePictureUrl
+    ?? [...linkedinHistory].reverse().find((row) => row.leadPictureUrl)?.leadPictureUrl
+    ?? null;
   return {
     ...header.record,
     person: { ...header.person, company: header.company?.name ?? null },
+    /** The lead's picture for the thread and header, see above. */
+    leadAvatarUrl,
     company: header.company,
     subcategory: header.subcategory?.name ?? null,
     dnc: header.policy?.doNotContact ?? false,
@@ -890,6 +938,9 @@ export async function getCrmRecordWorkspace(recordId: string) {
     lastCall,
   };
 }
+
+/** Who an outbound message went out as: the sending account's name and picture. */
+export type MessageSender = { name: string; avatarUrl: string | null };
 
 export async function getCrmOverview() {
   const [states, categories, subcategories, channels, total, actionRequired, queue] = await Promise.all([

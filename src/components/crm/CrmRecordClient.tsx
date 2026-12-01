@@ -215,7 +215,7 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
   const currentStepRow = stepRuns.find((row) => Number(asObject(row.step).position) === Number(activeRun.currentStepPosition));
   const currentStep = asObject(currentStepRow?.step);
   const name = displayName({ ...data, person });
-  const avatarUrl = person.profilePictureUrl ? String(person.profilePictureUrl) : null;
+  const avatarUrl = person.profilePictureUrl ? String(person.profilePictureUrl) : data.leadAvatarUrl ? String(data.leadAvatarUrl) : null;
   const followUp = asObject(data.followUp);
   const lastInbound = data.lastInboundAt ? relativeDate(data.lastInboundAt).replace(" overdue", " ago") : "No reply yet";
   // A call-only record (calls/crmFollowUp.ts): nobody has written, so there is
@@ -667,13 +667,22 @@ function ConversationPanel({ conversations, messages, name, avatarUrl }: { conve
             const subject = text(message.subject);
             const body = text(message.body ?? message.bodyText, "Message content unavailable");
             const label = text(message.label);
+            // Outbound shows the account it went out through (LinkedIn
+            // profile, mailbox, number); older rows without one stay "You".
+            const sender = asObject(message.sender);
+            const senderName = text(sender.name);
+            const senderAvatar = text(sender.avatarUrl) || null;
+            const who = inbound ? name : senderName || "You";
             return (
               <article key={String(message.id ?? index)} className={cn("flex gap-3", !inbound && "flex-row-reverse")}>
                 {inbound
                   ? <ContactAvatar src={avatarUrl} fallback={initials(name)} className="mt-1 size-8 bg-bg-white-0 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200" />
-                  : <span className="mt-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-alpha-10 text-label-xs text-primary-base">You</span>}
+                  : senderName
+                    ? <ContactAvatar src={senderAvatar} fallback={initials(senderName)} className="mt-1 size-8 bg-primary-alpha-10 text-label-xs text-primary-base" />
+                    : <span className="mt-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-alpha-10 text-label-xs text-primary-base">You</span>}
                 <div className={cn("min-w-0 max-w-[min(88%,48rem)]", !inbound && "text-right")}>
                   <div className={cn("mb-1.5 flex flex-wrap items-center gap-2 text-paragraph-xs text-text-soft-400", !inbound && "justify-end")}>
+                    <span className="text-label-xs text-text-sub-600">{who}</span>
                     <span className="inline-flex items-center gap-1" style={{ color: channelColor(message.channel) }}>{channelIcon(message.channel, "size-3.5")}<span className="text-text-soft-400">{channelLabel(message.channel)}</span></span>
                     {label && <span className="rounded bg-bg-weak-50 px-1.5 py-0.5 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200">{label}</span>}
                     <time title={formatDate(message.sentAt ?? message.createdAt)}>{formatDate(message.sentAt ?? message.createdAt)}</time>
