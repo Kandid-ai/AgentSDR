@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { mailboxes } from "@/lib/outreach/schema";
 import { registerWatch } from "@/lib/outreach/gmail";
+import { syncMailboxInbox } from "@/lib/outreach/gmailSync";
 import { getPlatformCredentials } from "@/lib/platform/credentials";
 import { inOrg, runInOrganization } from "@/lib/tenancy/scope";
 
@@ -17,6 +18,11 @@ export type MailboxWatchResult = {
  * or only those of `organizationIds`. Watches expire after ~7 days, so this
  * runs daily: in each organization's daily rollover, or from
  * /api/outreach/mailboxes/watch.
+ *
+ * Renewal never moves a mailbox's sync cursor (`lastHistoryId`) except to
+ * start one: jumping it to "now" every night skipped every reply a failed or
+ * missed push had not fetched yet. Instead each renewed mailbox is synced from
+ * its cursor, which catches up whatever pushes missed during the day.
  *
  * No session: the connected mailboxes are grouped by organization and each
  * organization's watches are renewed in its own scope. Google is connected per
@@ -50,10 +56,19 @@ export async function renewMailboxWatches(options: { organizationIds?: string[] 
       for (const mailbox of organizationMailboxes) {
         const result = await registerWatch(mailbox.emailAddress, topic);
         if (result.ok) {
-          await db
-            .update(mailboxes)
-            .set({ lastHistoryId: result.historyId ?? mailbox.lastHistoryId })
-            .where(and(inOrg(mailboxes), eq(mailboxes.id, mailbox.id)));
+          if (!mailbox.lastHistoryId && result.historyId) {
+            await db
+              .update(mailboxes)
+              .set({ lastHistoryId: result.historyId })
+              .where(and(inOrg(mailboxes), eq(mailboxes.id, mailbox.id)));
+          } else {
+            try {
+              await syncMailboxInbox(mailbox.id);
+            } catch (err) {
+              // Recorded on the mailbox (lastError) by the sync; the cursor stays for the next try.
+              console.error(`[outreach/watch] catch-up sync of ${mailbox.emailAddress} failed:`, err);
+            }
+          }
           results.push({ emailAddress: mailbox.emailAddress, ok: true });
         } else {
           results.push({ emailAddress: mailbox.emailAddress, ok: false, error: result.error });

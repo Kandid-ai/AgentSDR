@@ -1,9 +1,14 @@
 /**
  * Syncs one mailbox's new inbound mail and feeds each message through the
- * reply bridge. Called either from the Pub/Sub push webhook (real-time,
- * pushHistoryId supplied) or as a periodic catch-up sweep.
+ * reply bridge. Called from the Pub/Sub push webhook (real-time) and once a
+ * day after the watch renewal as a catch-up sweep (mailboxWatch.ts).
+ *
+ * The cursor only moves past messages that were ingested, skipped, or given
+ * up on: a message that fails is retried on the next sync, and after
+ * MAX_INGEST_ATTEMPTS failures it is left in the inbound log (with its error)
+ * instead of holding back every reply that arrives after it.
  */
-import { and, eq } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { mailboxes } from "./schema";
 import { inboundEvents } from "@/lib/inbox/schema";
@@ -13,11 +18,29 @@ import { ingestGmailReply } from "./replyBridge";
 import { createStepLogger } from "@/lib/debugLog";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 
+/** Failed ingests of one message before the sync stops waiting for it. */
+export const MAX_INGEST_ATTEMPTS = 3;
+
 type SyncMailboxOptions = {
   fetch?: typeof fetchNewInboundMessages;
   ingest?: typeof ingestGmailReply;
   testConnection?: typeof testMailboxConnection;
+  /** How many failed ingests of this message are logged, this one included. */
+  failedAttempts?: (gmailMessageId: string) => Promise<number>;
 };
+
+async function failedAttemptsInDb(gmailMessageId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(inboundEvents)
+    .where(and(
+      inOrg(inboundEvents),
+      eq(inboundEvents.source, "gmail"),
+      eq(inboundEvents.processed, false),
+      sql`${inboundEvents.payload} ->> 'gmailMessageId' = ${gmailMessageId}`,
+    ));
+  return Number(row?.n ?? 0);
+}
 
 /**
  * Runs inside the mailbox's organization scope — the Pub/Sub webhook resolves
@@ -64,6 +87,7 @@ export async function syncMailboxInbox(mailboxId: string, options: SyncMailboxOp
 
   let synced = 0;
   const failures: string[] = [];
+  const givenUp: string[] = [];
   for (const msg of messages) {
     const log = createStepLogger();
     log.info(`Gmail inbound message ${msg.gmailMessageId} — processing`);
@@ -96,7 +120,13 @@ export async function syncMailboxInbox(mailboxId: string, options: SyncMailboxOp
         processed: false,
         error: message,
       });
-      failures.push(`${msg.gmailMessageId}: ${message}`);
+      const attempts = await (options.failedAttempts ?? failedAttemptsInDb)(msg.gmailMessageId);
+      if (attempts >= MAX_INGEST_ATTEMPTS) {
+        console.error(`[outreach/gmailSync] gave up on message ${msg.gmailMessageId} after ${attempts} failed attempts: ${message}`);
+        givenUp.push(`${msg.gmailMessageId}: ${message}`);
+      } else {
+        failures.push(`${msg.gmailMessageId}: ${message}`);
+      }
     }
   }
 
@@ -107,7 +137,10 @@ export async function syncMailboxInbox(mailboxId: string, options: SyncMailboxOp
   }
 
   if (newHistoryId && newHistoryId !== mailbox.lastHistoryId) {
-    await db.update(mailboxes).set({ lastHistoryId: newHistoryId, lastError: null }).where(and(inOrg(mailboxes), eq(mailboxes.id, mailboxId)));
+    const lastError = givenUp.length > 0
+      ? `skipped ${givenUp.length} message(s) after ${MAX_INGEST_ATTEMPTS} failed attempts (see inbound log): ${givenUp.join("; ")}`
+      : null;
+    await db.update(mailboxes).set({ lastHistoryId: newHistoryId, lastError }).where(and(inOrg(mailboxes), eq(mailboxes.id, mailboxId)));
   }
 
   return { synced };

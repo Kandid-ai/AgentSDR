@@ -17,8 +17,11 @@
  * tick can't kill the loop or crash the process.
  */
 import { runSchedulerTick } from "./scheduler";
+import { reconcileUnsettledSends } from "./sendReconcile";
 
 const TICK_INTERVAL_MS = Number(process.env.OUTREACH_TICK_INTERVAL_MS ?? 60_000);
+/** Every this many ticks (~15 min), settle sends left without a result (sendReconcile.ts). */
+const RECONCILE_EVERY_TICKS = 15;
 
 let started = false;
 let tickRunning = false;
@@ -37,6 +40,10 @@ async function safeTick() {
     // instead of every tick, so logs stay readable but liveness is still visible.
     if (tickCount % 10 === 0 || result.sent > 0 || result.failed > 0) {
       console.log(`[outreach/internalScheduler] tick #${tickCount}:`, result);
+    }
+    if (tickCount % RECONCILE_EVERY_TICKS === 1) {
+      const settled = await reconcileUnsettledSends();
+      if (settled.checked > 0) console.log("[outreach/internalScheduler] unsettled sends:", settled);
     }
   } catch (err) {
     console.error("[outreach/internalScheduler] tick threw:", err);

@@ -36,6 +36,7 @@ const STATUS_COLOR: Record<OutreachLeadStatus, React.ComponentProps<typeof Badge
   reply_received: "green",
   bounced: "red",
   suppressed: "orange",
+  failed: "red",
 };
 const STATUS_LABEL: Record<OutreachLeadStatus, string> = {
   pending: "Pending",
@@ -46,6 +47,7 @@ const STATUS_LABEL: Record<OutreachLeadStatus, string> = {
   reply_received: "Replied",
   bounced: "Bounced",
   suppressed: "Suppressed",
+  failed: "Failed to send",
 };
 
 type TimelineEvent = {

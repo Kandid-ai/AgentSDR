@@ -10,7 +10,7 @@
  * it until the next daily build. Meant to be invoked repeatedly by an
  * external cron via /api/outreach/tick.
  */
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, lt, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { companies, people } from "@/lib/leads/schema";
 import { personVariables } from "@/lib/leads/variables";
@@ -28,6 +28,8 @@ import { isEmailDoNotContact, isPersonDoNotContact } from "@/lib/crm/policies";
 import { mailboxHasAutoFollowUpWaiting } from "@/lib/crm/autoFollowUps";
 import { inOrg, currentOrganizationId, runInOrganization } from "@/lib/tenancy/scope";
 import { leadsInOrg } from "./orgScope";
+import { advanceLeadAfterSend, failLead } from "./leadProgress";
+import { classifySendError, MAILBOX_FAILURE_BACKOFF_MS, MAX_SEND_ATTEMPTS } from "./sendErrors";
 
 /** When this mailbox may send again: a random gap from the organization's sending rules. */
 async function randomNextSendDelay(): Promise<Date> {
@@ -262,21 +264,28 @@ async function sendNextStep(
 
   // The unique (lead, step) index is the durable provider-call claim. If a
   // worker crashes after Gmail accepts the message but before local state is
-  // advanced, a later queue rebuild must not call Gmail for the same step.
-  const [emailRow] = await db
+  // advanced, a later queue rebuild must not call Gmail for the same step:
+  // the row stays `scheduled` and sendReconcile.ts settles it from Sent.
+  const claim = { mailboxId: mailbox.id, subject, body, inReplyTo, references };
+  let [emailRow] = await db
     .insert(outreachEmails)
-    .values({
-      leadId: lead.id,
-      mailboxId: mailbox.id,
-      stepNumber: step.stepNumber,
-      subject,
-      body,
-      status: "scheduled",
-      inReplyTo,
-      references,
-    })
+    .values({ leadId: lead.id, stepNumber: step.stepNumber, status: "scheduled", ...claim })
     .onConflictDoNothing({ target: [outreachEmails.leadId, outreachEmails.stepNumber] })
     .returning();
+  if (!emailRow) {
+    // An earlier attempt that certainly never reached Gmail may be retaken,
+    // atomically, while it has attempts left.
+    [emailRow] = await db
+      .update(outreachEmails)
+      .set({ ...claim, status: "scheduled", error: null, attempts: sql`${outreachEmails.attempts} + 1`, createdAt: now })
+      .where(and(
+        eq(outreachEmails.leadId, lead.id),
+        eq(outreachEmails.stepNumber, step.stepNumber),
+        eq(outreachEmails.status, "failed"),
+        lt(outreachEmails.attempts, MAX_SEND_ATTEMPTS),
+      ))
+      .returning();
+  }
   if (!emailRow) {
     result.skippedAlreadyClaimed += 1;
     return;
@@ -316,8 +325,9 @@ async function sendNextStep(
   const cc = await copies(lead.ccEmails);
   const bcc = await copies(lead.bccEmails);
 
+  let sendResult: Awaited<ReturnType<SendFunction>>;
   try {
-    const sendResult = await send({
+    sendResult = await send({
       from: mailbox.emailAddress,
       fromName: mailbox.displayName,
       to: [lead.email],
@@ -333,45 +343,96 @@ async function sendNextStep(
       references,
       threadId: gmailThreadId,
       unsubscribeUrl: unsubscribePostUrl(lead.email),
+      sendId: emailRow.id,
     });
-
-    const nextStep = campaign.sequence[lead.currentStep + 1];
-    const nextSendAt = nextStep ? new Date(now.getTime() + nextStep.waitDays * 24 * 60 * 60 * 1000) : null;
-
-    await db
-      .update(outreachEmails)
-      .set({
-        status: "sent",
-        sentAt: now,
-        gmailMessageId: sendResult.id,
-        messageId: sendResult.messageId,
-        threadId: sendResult.threadId,
-      })
-      .where(eq(outreachEmails.id, emailRow.id));
-
-    await db
-      .update(outreachLeads)
-      .set({
-        mailboxId: mailbox.id,
-        currentStep: lead.currentStep + 1,
-        sequenceStatus: nextStep ? (lead.currentStep === 0 ? "initial_sent" : "in_follow_up") : "sequence_completed",
-        nextSendAt,
-        updatedAt: now,
-      })
-      .where(and(leadsInOrg(), eq(outreachLeads.id, lead.id)));
-
-    await db
-      .update(mailboxes)
-      .set({ todayEmailsSent: mailbox.todayEmailsSent + 1, nextEmailTime: await randomNextSendDelay() })
-      .where(and(inOrg(mailboxes), eq(mailboxes.id, mailbox.id)));
-
-    result.sent += 1;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    // A transport error can occur after Gmail accepted the message. Keep the
-    // unique claim even when status is failed; retries require explicit
-    // provider reconciliation instead of risking a duplicate delivery.
-    await db.update(outreachEmails).set({ status: "failed", error: message }).where(eq(outreachEmails.id, emailRow.id));
+    await recordSendFailure(err, emailRow, lead, mailbox, now);
     result.failed += 1;
+    return;
   }
+
+  // The message is out. A failure from here leaves the row `scheduled`, which
+  // the reconciler finds in Sent and settles; it is never marked failed.
+  await db
+    .update(outreachEmails)
+    .set({
+      status: "sent",
+      sentAt: now,
+      error: null,
+      gmailMessageId: sendResult.id,
+      messageId: sendResult.messageId,
+      threadId: sendResult.threadId,
+    })
+    .where(eq(outreachEmails.id, emailRow.id));
+
+  await advanceLeadAfterSend(lead, campaign.sequence, mailbox.id, now);
+
+  // In SQL: a CRM follow-up sent from this mailbox meanwhile counts too.
+  await db
+    .update(mailboxes)
+    .set({ todayEmailsSent: sql`${mailboxes.todayEmailsSent} + 1`, nextEmailTime: await randomNextSendDelay() })
+    .where(and(inOrg(mailboxes), eq(mailboxes.id, mailbox.id)));
+
+  result.sent += 1;
+}
+
+/**
+ * What a failed send does to the claim, the lead and the mailbox, by what the
+ * failure means (sendErrors.ts). No path leaves the lead stuck: it is retried,
+ * settled by the reconciler, or failed.
+ */
+async function recordSendFailure(
+  err: unknown,
+  emailRow: typeof outreachEmails.$inferSelect,
+  lead: { id: string; currentStep: number },
+  mailbox: typeof mailboxes.$inferSelect,
+  now: Date,
+) {
+  const failure = classifySendError(err);
+  console.error(`[outreach/scheduler] send from ${mailbox.emailAddress} failed (${failure.kind}, attempt ${emailRow.attempts}): ${failure.message}`);
+
+  if (failure.kind === "uncertain") {
+    // Gmail may have it: keep the claim `scheduled` and let the reconciler
+    // look in Sent before anything is sent again.
+    await db.update(outreachEmails)
+      .set({ error: `Delivery uncertain, checking Sent: ${failure.message}` })
+      .where(eq(outreachEmails.id, emailRow.id));
+    await db.update(mailboxes)
+      .set({ nextEmailTime: await randomNextSendDelay() })
+      .where(and(inOrg(mailboxes), eq(mailboxes.id, mailbox.id)));
+    return;
+  }
+
+  if (failure.kind === "mailbox") {
+    // The mailbox cannot send at all: not the lead's attempt. The lead waits
+    // for the next queue build; the mailbox rests and says why.
+    await db.update(outreachEmails)
+      .set({ status: "failed", error: failure.message, attempts: sql`greatest(${outreachEmails.attempts} - 1, 0)` })
+      .where(eq(outreachEmails.id, emailRow.id));
+    await db.update(mailboxes)
+      .set({ lastError: `send failed: ${failure.message}`, nextEmailTime: new Date(now.getTime() + MAILBOX_FAILURE_BACKOFF_MS) })
+      .where(and(inOrg(mailboxes), eq(mailboxes.id, mailbox.id)));
+    return;
+  }
+
+  // Certainly not sent: try again later, up to MAX_SEND_ATTEMPTS.
+  const exhausted = emailRow.attempts >= MAX_SEND_ATTEMPTS;
+  await db.update(outreachEmails)
+    .set({ status: "failed", error: exhausted ? `${failure.message} (gave up after ${emailRow.attempts} attempts)` : failure.message })
+    .where(eq(outreachEmails.id, emailRow.id));
+  if (exhausted) {
+    await failLead(lead.id, lead.currentStep);
+  } else {
+    // Back of this mailbox's queue for today; the next daily build would pick
+    // it up anyway.
+    await db.execute(sql`
+      insert into outreach_mailbox_queue (mailbox_id, lead_id, position)
+      select ${mailbox.id}, ${lead.id}, coalesce(max(position), -1) + 1
+      from outreach_mailbox_queue where mailbox_id = ${mailbox.id}
+      on conflict (lead_id) do nothing
+    `);
+  }
+  await db.update(mailboxes)
+    .set({ nextEmailTime: await randomNextSendDelay() })
+    .where(and(inOrg(mailboxes), eq(mailboxes.id, mailbox.id)));
 }

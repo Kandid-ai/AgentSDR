@@ -158,7 +158,9 @@ export type OutreachLeadStatus =
   | "sequence_completed"
   | "reply_received"
   | "bounced"
-  | "suppressed";
+  | "suppressed"
+  /** A step could not be sent after MAX_SEND_ATTEMPTS, or its delivery could not be confirmed (sendErrors.ts). */
+  | "failed";
 
 /**
  * A CSV-imported lead assigned to a campaign's sequence. mailboxId is
@@ -233,5 +235,12 @@ export const outreachEmails = pgTable("outreach_emails", {
   inReplyTo: text("in_reply_to"),
   references: text("references").array(),
   error: text("error"),
+  /**
+   * Times this step was tried (scripts/add-outreach-email-attempts.ts). A
+   * `failed` row of a lead still on that step is tried again while below
+   * MAX_SEND_ATTEMPTS (sendErrors.ts); a mailbox-side refusal does not count.
+   */
+  attempts: integer("attempts").notNull().default(1),
+  /** When this attempt was claimed; the reconciler settles a `scheduled` row left behind. */
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
 }, (t) => [uniqueIndex("outreach_emails_lead_step_uq").on(t.leadId, t.stepNumber)]);

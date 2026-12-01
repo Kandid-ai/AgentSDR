@@ -304,6 +304,18 @@ async function senderOwnsThreadInDb(mailboxAddress: string, threadId: string, se
   return Boolean(lead);
 }
 
+/** Stands in for the text of a reply that has none (only attachments or images, an empty auto-reply). */
+export const EMPTY_REPLY_TEXT = "(This reply has no text. It may hold only attachments or images; open it in Gmail to see it.)";
+
+/**
+ * The text the CRM stores for a reply. A reply without text is still a reply:
+ * it must stop outreach and reach the CRM. Refusing it used to fail the sync
+ * on every push and hold back every later reply in that mailbox.
+ */
+export function crmReplyText(bodyText: string | null | undefined): string {
+  return bodyText?.trim() ? bodyText : EMPTY_REPLY_TEXT;
+}
+
 type StopSenderOutreach = (senderEmail: string, conversationPersonId: string) => Promise<boolean>;
 
 /** Stops the sender's own outreach when they are a Person other than the thread's; true when they were. */
@@ -336,7 +348,6 @@ async function attachToThreadConversation(
   if (!leadEmail) throw new Error("CRM conversation has no lead email to file the reply under");
   const inbox = await storeInMasterInbox(mailboxAddress, msg, bodyText, durableMessageKey, { email: leadEmail });
   log.info(inbox.created ? "Message stored in Master Inbox" : "Message already exists in Master Inbox");
-  if (!bodyText?.trim()) throw new Error("CRM cannot ingest an empty Gmail reply");
   const result = await ingest({
     personId: conversation.personId,
     channel: "email",
@@ -346,7 +357,7 @@ async function attachToThreadConversation(
     idempotencyKey: durableMessageKey,
     providerMessageId: msg.messageId ?? msg.gmailMessageId,
     subject: msg.subject,
-    bodyText,
+    bodyText: crmReplyText(bodyText),
     raw: msg as unknown as Record<string, unknown>,
     sentAt: msg.internalDate ?? new Date(),
     actorRef: "gmail",
@@ -482,7 +493,6 @@ export async function ingestGmailReply(
     log.warn(`${email} has no canonical Person/outreach identity — quarantined for review`);
     return { leadId: null, skipped: true as const };
   }
-  if (!bodyText?.trim()) throw new Error("CRM cannot ingest an empty Gmail reply");
   const person = await withLeadTransaction((tx) => upsertPerson(tx, {
     email,
     firstName: first,
@@ -499,7 +509,7 @@ export async function ingestGmailReply(
     idempotencyKey: durableMessageKey,
     providerMessageId: msg.messageId ?? msg.gmailMessageId,
     subject: msg.subject,
-    bodyText,
+    bodyText: crmReplyText(bodyText),
     raw: msg as unknown as Record<string, unknown>,
     sentAt: repliedAt,
     actorRef: "gmail",

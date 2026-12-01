@@ -12,6 +12,10 @@ import { requirePlatformCredentials } from "@/lib/platform/credentials";
 import { googleServiceAccount } from "@/lib/platform/clients";
 import type { EmailAddress } from "@/lib/email/recipients";
 import { parseAddressHeader } from "./addressHeader";
+import { EmailSendError } from "./sendErrors";
+
+/** Our own header on every campaign send: the outreach_emails row id, so the reconciler can find exactly that message in Sent. */
+export const SEND_ID_HEADER = "X-AgentSDR-Send-Id";
 
 async function jwtFor(subject: string, scopes: string[]) {
   const key = googleServiceAccount(await requirePlatformCredentials("google"));
@@ -72,6 +76,8 @@ export type SendEmailParams = {
    *  weight when scoring spam, and what renders their native "Unsubscribe"
    *  button next to the sender name. */
   unsubscribeUrl?: string;
+  /** The outreach_emails row this send settles; written as SEND_ID_HEADER. */
+  sendId?: string;
 };
 
 /**
@@ -84,7 +90,7 @@ export type SendEmailParams = {
  * the delivered copies.
  */
 export async function buildRawEmailMessage(params: SendEmailParams): Promise<Buffer> {
-  const { from, to, subject, text, html, inReplyTo, references, cc, bcc, unsubscribeUrl, fromName } = params;
+  const { from, to, subject, text, html, inReplyTo, references, cc, bcc, unsubscribeUrl, fromName, sendId } = params;
 
   const mail = new MailComposer({
     // RFC 5322 display name. Quoted and with embedded quotes/backslashes
@@ -97,6 +103,7 @@ export async function buildRawEmailMessage(params: SendEmailParams): Promise<Buf
     text,
     html: html ?? text,
     headers: {
+      ...(sendId ? { [SEND_ID_HEADER]: sendId } : {}),
       ...(inReplyTo ? { "In-Reply-To": inReplyTo } : {}),
       ...(references && references.length ? { References: references.join(" ") } : {}),
       ...(unsubscribeUrl
@@ -136,37 +143,111 @@ export async function buildRawEmailMessage(params: SendEmailParams): Promise<Buf
 export async function sendEmail(params: SendEmailParams): Promise<SendEmailResult> {
   const { from, threadId } = params;
 
-  const auth = await jwtFor(from, ["https://www.googleapis.com/auth/gmail.send"]);
+  // Each phase fails differently for the caller (sendErrors.ts): before the
+  // send request nothing can have reached Gmail; during it, maybe.
+  let encoded: string;
+  try {
+    const mimeMessage = await buildRawEmailMessage(params);
+    encoded = encode(mimeMessage.toString()).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  } catch (err) {
+    throw new EmailSendError("prepare", err);
+  }
+
+  let auth: Awaited<ReturnType<typeof jwtFor>>;
+  try {
+    auth = await jwtFor(from, ["https://www.googleapis.com/auth/gmail.send"]);
+    // Sign in now rather than inside the send request, so a token failure
+    // (DNS, delegation refused) is known to have sent nothing.
+    await auth.authorize();
+  } catch (err) {
+    throw new EmailSendError("auth", err);
+  }
   const gmail = google.gmail({ version: "v1", auth });
 
-  const mimeMessage = await buildRawEmailMessage(params);
-
-  const encoded = encode(mimeMessage.toString()).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
-  const res = await gmail.users.messages.send({
-    userId: "me",
-    requestBody: { raw: encoded, ...(threadId ? { threadId } : {}) },
-  });
+  let res: { data: { id?: string | null; threadId?: string | null } };
+  try {
+    res = await gmail.users.messages.send({
+      userId: "me",
+      requestBody: { raw: encoded, ...(threadId ? { threadId } : {}) },
+    });
+  } catch (err) {
+    throw new EmailSendError("send", err);
+  }
 
   // Gmail doesn't return the RFC822 Message-Id header on send; fetch it
   // right after so later replies in this thread can set In-Reply-To/References.
+  // The message is out: nothing here may throw.
   await new Promise((resolve) => setTimeout(resolve, 3000));
-  const authReader = await jwtFor(from, ["https://www.googleapis.com/auth/gmail.readonly"]);
-  const gmailReader = google.gmail({ version: "v1", auth: authReader });
   let messageId: string | null = null;
   try {
+    const authReader = await jwtFor(from, ["https://www.googleapis.com/auth/gmail.readonly"]);
+    const gmailReader = google.gmail({ version: "v1", auth: authReader });
     const meta = await gmailReader.users.messages.get({
       userId: "me",
       id: res.data.id ?? "",
       format: "metadata",
       metadataHeaders: ["Message-Id"],
     });
-    messageId = meta.data.payload?.headers?.find((h) => h.name === "Message-Id")?.value ?? null;
+    messageId = meta.data.payload?.headers?.find((h) => h.name?.toLowerCase() === "message-id")?.value ?? null;
   } catch (err) {
     console.error("[outreach/gmail] failed to fetch Message-Id after send:", err);
   }
 
   return { id: res.data.id ?? null, messageId, threadId: res.data.threadId ?? null };
+}
+
+export type SentMessage = {
+  id: string;
+  threadId: string | null;
+  messageId: string | null;
+  sentAt: Date | null;
+};
+
+function normalizedSubject(subject: string | null | undefined): string {
+  return (subject ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/**
+ * Looks in `from`'s Sent folder for the campaign email an unsettled
+ * outreach_emails row stands for (sendReconcile.ts). A message carrying
+ * SEND_ID_HEADER matches by that id alone; one without it (sent before the
+ * header existed) matches by recipient, subject and time. Throws when Gmail
+ * cannot be asked; null means it was asked and the message is not there.
+ */
+export async function findSentMessage(
+  from: string,
+  search: { to: string; subject: string | null; sendId: string; after: Date },
+): Promise<SentMessage | null> {
+  const auth = await jwtFor(from, ["https://www.googleapis.com/auth/gmail.readonly"]);
+  const gmail = google.gmail({ version: "v1", auth });
+  // Two minutes of slack for clock skew between this server and Gmail.
+  const earliest = search.after.getTime() - 2 * 60 * 1000;
+  const list = await gmail.users.messages.list({
+    userId: "me",
+    q: `in:sent to:"${search.to.replace(/"/g, "")}" after:${Math.floor(earliest / 1000)}`,
+    maxResults: 20,
+  });
+  const wanted = normalizedSubject(search.subject);
+  for (const { id } of list.data.messages ?? []) {
+    if (!id) continue;
+    const meta = await gmail.users.messages.get({
+      userId: "me",
+      id,
+      format: "metadata",
+      metadataHeaders: ["Subject", "Message-Id", SEND_ID_HEADER],
+    });
+    const headers = meta.data.payload?.headers ?? [];
+    const header = (name: string) => headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value ?? null;
+    const sentAt = meta.data.internalDate ? new Date(Number(meta.data.internalDate)) : null;
+    const sendId = header(SEND_ID_HEADER);
+    const matches = sendId
+      ? sendId === search.sendId
+      : Boolean(wanted) && normalizedSubject(header("Subject")) === wanted && sentAt !== null && sentAt.getTime() >= earliest;
+    if (matches) {
+      return { id, threadId: meta.data.threadId ?? null, messageId: header("Message-Id"), sentAt };
+    }
+  }
+  return null;
 }
 
 export type WatchResult = { ok: true; expiration: string | null; historyId: string | null } | { ok: false; error: string };
@@ -210,22 +291,25 @@ export type InboundMessage = {
   internalDate: Date | null;
 };
 
-/** Best-effort plain-text body from a Gmail message payload (prefers text/plain, falls back to stripped text/html). */
-function extractBodyText(payload: import("googleapis").gmail_v1.Schema$MessagePart | undefined): string | null {
+/**
+ * Best-effort body from a Gmail message payload: the first text/plain part
+ * with any text in it, else the first text/html part (replyBridge turns HTML
+ * into text). A blank text/plain part does not count: Outlook auto-replies
+ * carry an empty one ("\r\n") beside the HTML that holds the message.
+ */
+export function extractBodyText(payload: import("googleapis").gmail_v1.Schema$MessagePart | undefined): string | null {
+  return findPart(payload, "text/plain") ?? findPart(payload, "text/html");
+}
+
+function findPart(payload: import("googleapis").gmail_v1.Schema$MessagePart | undefined, mimeType: string): string | null {
   if (!payload) return null;
-  if (payload.mimeType === "text/plain" && payload.body?.data) {
-    return Buffer.from(payload.body.data, "base64").toString("utf-8");
+  if (payload.mimeType === mimeType && payload.body?.data) {
+    const text = Buffer.from(payload.body.data, "base64").toString("utf-8");
+    if (text.trim()) return text;
   }
-  if (payload.parts) {
-    const plain = payload.parts.find((p) => p.mimeType === "text/plain");
-    if (plain?.body?.data) return Buffer.from(plain.body.data, "base64").toString("utf-8");
-    for (const part of payload.parts) {
-      const nested = extractBodyText(part);
-      if (nested) return nested;
-    }
-  }
-  if (payload.mimeType === "text/html" && payload.body?.data) {
-    return Buffer.from(payload.body.data, "base64").toString("utf-8");
+  for (const part of payload.parts ?? []) {
+    const found = findPart(part, mimeType);
+    if (found) return found;
   }
   return null;
 }
@@ -274,10 +358,22 @@ export async function fetchNewInboundMessages(
 
   const messages: InboundMessage[] = [];
   for (const id of messageIds) {
-    // Fail the whole batch if even one message cannot be fetched. Returning a
-    // newer history cursor with a missing message would make that loss
-    // permanent; throwing keeps the old cursor available for retry.
-    const msg = await gmail.users.messages.get({ userId: "me", id, format: "full" });
+    // Fail the whole batch if a message cannot be fetched: returning a newer
+    // history cursor with a missing message would make that loss permanent,
+    // and throwing keeps the old cursor available for retry. The exception is
+    // a message deleted since history listed it (404): there is nothing left
+    // to fetch, and letting the 404 escape would read as an expired cursor
+    // and skip every other message in the batch.
+    let msg;
+    try {
+      msg = await gmail.users.messages.get({ userId: "me", id, format: "full" });
+    } catch (err) {
+      if (isStaleHistoryCursorError(err)) {
+        console.warn(`[outreach/gmail] message ${id} was deleted before it could be read; skipped`);
+        continue;
+      }
+      throw err;
+    }
     const headers = msg.data.payload?.headers ?? [];
     const header = (name: string) => headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value ?? null;
     const from = parseAddressHeader(header("From"))[0];

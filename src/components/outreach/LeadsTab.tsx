@@ -27,6 +27,7 @@ const STATUS_COLOR: Record<OutreachLeadStatus, React.ComponentProps<typeof Badge
   reply_received: "green",
   bounced: "red",
   suppressed: "orange",
+  failed: "red",
 };
 const STATUS_LABEL: Record<OutreachLeadStatus, string> = {
   pending: "Pending",
@@ -37,6 +38,7 @@ const STATUS_LABEL: Record<OutreachLeadStatus, string> = {
   reply_received: "Replied",
   bounced: "Bounced",
   suppressed: "Suppressed",
+  failed: "Failed to send",
 };
 
 const FILTERS: { id: string; label: string }[] = [
@@ -47,6 +49,7 @@ const FILTERS: { id: string; label: string }[] = [
   { id: "completed", label: "Completed" },
   { id: "bounced", label: "Bounced" },
   { id: "suppressed", label: "Suppressed" },
+  { id: "failed", label: "Failed" },
 ];
 
 /** Avatar tint is derived from the email so a lead keeps the same colour. */

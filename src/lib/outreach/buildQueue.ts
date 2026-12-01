@@ -120,6 +120,9 @@ async function buildOrganizationQueues(): Promise<BuildQueueResult> {
     });
   }
   const mailboxIds = connectedMailboxes.map((m) => m.id);
+  // A lead whose last send is still unsettled (sendReconcile.ts looks for it
+  // in Sent) would only hit its claim and waste the slot.
+  const noUnsettledSend = sql`not exists (select 1 from outreach_emails e where e.lead_id = ${outreachLeads.id} and e.status = 'scheduled')`;
 
   // Leads mid-sequence, due now, pinned to a connected mailbox: most-overdue
   // and deepest-into-sequence first within each priority.
@@ -133,6 +136,7 @@ async function buildOrganizationQueues(): Promise<BuildQueueResult> {
         inArray(outreachLeads.campaignId, activeCampaignIds),
         or(eq(outreachLeads.sequenceStatus, "initial_sent"), eq(outreachLeads.sequenceStatus, "in_follow_up")),
         lte(outreachLeads.nextSendAt, now),
+        noUnsettledSend,
       ),
     )
     .orderBy(asc(outreachLeads.nextSendAt), desc(outreachLeads.currentStep));
@@ -155,6 +159,7 @@ async function buildOrganizationQueues(): Promise<BuildQueueResult> {
           leadsInOrg(),
           eq(outreachLeads.campaignId, campaign.id),
           eq(outreachLeads.sequenceStatus, "pending"),
+          noUnsettledSend,
         ),
       )
       .orderBy(asc(outreachLeads.createdAt))

@@ -54,7 +54,8 @@ export async function listCampaignsWithStats() {
   // every lead has had step 1 of 4 — which is most of a campaign's lifetime.
   //
   // The denominator is the sends the campaign will ever make: leadCount * steps,
-  // less the steps that leads who exited early (replied, bounced, suppressed)
+  // less the steps that leads who exited early (replied, bounced, suppressed,
+  // failed)
   // will never receive. currentStep is how many steps that lead has had, so
   // steps - currentStep is what its exit removed from the workload.
   const exited = await db
@@ -65,7 +66,7 @@ export async function listCampaignsWithStats() {
     })
     .from(outreachLeads)
     .where(
-      and(leadsInOrg(), inArray(outreachLeads.sequenceStatus, ["reply_received", "bounced", "suppressed"])),
+      and(leadsInOrg(), inArray(outreachLeads.sequenceStatus, ["reply_received", "bounced", "suppressed", "failed"])),
     )
     .groupBy(outreachLeads.campaignId);
   const exitedByCampaign = new Map(exited.map((r) => [r.campaignId, r]));
@@ -251,6 +252,7 @@ const LEAD_STATUS_FILTERS: Record<string, OutreachLeadStatus[]> = {
   completed: ["sequence_completed"],
   bounced: ["bounced"],
   suppressed: ["suppressed"],
+  failed: ["failed"],
 };
 
 /**
@@ -421,13 +423,14 @@ export async function getCampaignStats(campaignId: string) {
     completed: leads.filter((l) => l.sequenceStatus === "sequence_completed").length,
     bounced: leads.filter((l) => l.sequenceStatus === "bounced").length,
     suppressed: leads.filter((l) => l.sequenceStatus === "suppressed").length,
+    failed: leads.filter((l) => l.sequenceStatus === "failed").length,
     emailsSent,
     emailsScheduled,
     emailsFailed,
     /** Sent + scheduled + failed — the denominator for "N of M sends processed". */
     emailsTotal: emailsSent + emailsScheduled + emailsFailed,
     /** Leads that have been emailed at least once. */
-    contacted: leads.filter((l) => l.sequenceStatus !== "pending").length,
+    contacted: leads.filter((l) => l.sequenceStatus !== "pending" && !(l.sequenceStatus === "failed" && l.currentStep === 0)).length,
   };
 }
 
