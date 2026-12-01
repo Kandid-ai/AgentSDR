@@ -90,3 +90,6 @@ service-account*.json
 
 # Real copies of scripts/examples/* (mailboxes, sender knowledge, test person)
 /scripts/local/
+
+# Bundled demo seed (scripts/db/build-demo-seed.ts; built into the Docker image)
+/demo-seed/

@@ -6,6 +6,10 @@
  *   DEMO_INTEGRATION_CREDENTIALS_KEY=… DEMO_BETTER_AUTH_SECRET=… \
  *   bun run db:rebuild:demo [--yes]
  *
+ * A demo running the Docker image no longer needs this: its entrypoint
+ * rebuilds the demo by itself when the schema or seed changed
+ * (scripts/db/demo-sync.ts). This stays for demos run any other way.
+ *
  * Why: deploys bring the demo's code up to date, but its database keeps the
  * schema it was seeded with — no migrations run there. After a schema change
  * the newer pages answer 500 on the demo until it is rebuilt (25 Nov 2026:

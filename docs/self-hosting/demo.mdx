@@ -38,30 +38,41 @@ The LinkedIn, WhatsApp, email and R2 integrations are stored with placeholder cr
 
     Leave every integration and AI key unset. Do not set up an external cron or Dokploy schedule jobs for this deployment.
   </Step>
-  <Step title="Create the schema and seed it">
-    The seed is not in the Docker image, so it runs from a checkout of the repository on your machine. Give the demo database a temporary **External Port** (on Dokploy: the database's page), then, with the deployment's own values:
-
-    ```sh
-    export DATABASE_URL=postgres://USER:PASSWORD@SERVER_IP:EXTERNAL_PORT/DATABASE
-    export DATABASE_SSL=disable
-    export INTEGRATION_CREDENTIALS_KEY=SAME_AS_THE_DEPLOYMENT
-    export BETTER_AUTH_SECRET=SAME_AS_THE_DEPLOYMENT
-    bun run db:setup
-    DEMO_MODE=true bun run db:seed:demo
-    ```
-
-    If the deployment has already started, it created the schema itself; then `bun run db:setup` refuses (the database has tables) and you can skip it. Variables you export win over the repository's `.env.local`. The key must match the deployment's, because the seed encrypts the placeholder integrations with it. `DEMO_MODE=true` lets the seed write to a database that is not on localhost; it prints the host it writes to, and refuses a database that already holds a real organization. The seed takes a few seconds. Remove the external port afterwards.
+  <Step title="Deploy">
+    Deploy as usual. On its first start the image sees an empty database and builds the demo in it before the app starts: the schema, then Northwind, with the deployment's own keys. It takes a few seconds on the same network as the database.
   </Step>
   <Step title="Open it">
     Open the deployment's address. You land on Analytics, signed in, with the banner at the top.
   </Step>
 </Steps>
 
-To start over, drop and recreate the database, then run both commands again. Deploys of new code keep the data, and they keep its **schema** too: no migration runs on the demo's database, so after a release that changes the schema, the newer pages answer with server errors until the demo is rebuilt.
+## Staying current
 
-## Rebuild after a schema change
+No migrations run on a demo's database. Instead, the image carries a fingerprint of its schema and demo seed, and the database keeps the fingerprint it was built from (the comment on schema `public`). When a deploy changes either, the next start rebuilds the demo before the app starts (`scripts/db/demo-sync.ts`, run by the image's entrypoint when `DEMO_MODE=true`):
 
-`bun run db:rebuild:demo` does the rebuild in one step. It builds a fresh demo in a throwaway database on a Postgres near you (seeding over the internet row by row is slow), then swaps it into the demo's database in a single transaction, after backing that up to `demo-backup-<time>.dump`. It refuses a database holding any organization that is not a seeded demo one, and without `--yes` it stops after the build.
+- It builds the new demo in a separate schema while the running app keeps serving the old one, then swaps it in with one transaction. Visitors are signed out by the swap and straight back in.
+- If the build fails, the old data stays and the app starts on it; the next start tries again. On an empty database a failure stops the start instead.
+- It never touches a database that holds an organization that is not a seeded demo one.
+- Changes to app code the seed merely calls do not count, so most deploys start in well under a second.
+
+To start over, restart the deployment after dropping and recreating the database.
+
+### Without the Docker image
+
+A demo run some other way has no entrypoint to do this. Seed it from a checkout, with the deployment's own values and a temporary external port on its database:
+
+```sh
+export DATABASE_URL=postgres://USER:PASSWORD@SERVER_IP:EXTERNAL_PORT/DATABASE
+export DATABASE_SSL=disable
+export INTEGRATION_CREDENTIALS_KEY=SAME_AS_THE_DEPLOYMENT
+export BETTER_AUTH_SECRET=SAME_AS_THE_DEPLOYMENT
+bun run db:setup
+DEMO_MODE=true bun run db:seed:demo
+```
+
+The key must match the deployment's, because the seed encrypts the placeholder integrations with it. `DEMO_MODE=true` lets the seed write to a database that is not on localhost; it refuses one that already holds a real organization.
+
+After a schema change, `bun run db:rebuild:demo` rebuilds it in one step: it builds a fresh demo in a throwaway database on a Postgres near you (seeding over the internet row by row is slow), then swaps it into the demo's database in a single transaction, after backing that up to `demo-backup-<time>.dump`. Without `--yes` it stops after the build.
 
 ```sh
 export DEMO_DATABASE_URL=postgres://USER:PASSWORD@SERVER_IP:EXTERNAL_PORT/DATABASE?sslmode=disable
@@ -71,7 +82,7 @@ export DEMO_BETTER_AUTH_SECRET=SAME_AS_THE_DEPLOYMENT
 bun run db:rebuild:demo --yes
 ```
 
-The keys go under `DEMO_` names so the repository's `.env.local` can never supply its own. Visitors are signed out by the swap and signed straight back in. Remove the external port afterwards.
+The keys go under `DEMO_` names so the repository's `.env.local` can never supply its own. Remove the external port afterwards.
 
 ## Try it locally
 

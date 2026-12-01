@@ -10,6 +10,10 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN bun run build
+# The demo seed as one file, for a public demo (DEMO_MODE=true) to rebuild its
+# own database when the schema or seed changes (scripts/db/demo-sync.ts).
+# Never fails the build: without the bundle a demo just keeps its data.
+RUN bun scripts/db/build-demo-seed.ts demo-seed || (echo "demo seed not bundled" && mkdir -p demo-seed)
 
 # Stage 3: Lean production image
 FROM oven/bun:1-alpine AS runner
@@ -41,6 +45,10 @@ COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/db ./db
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/db/setup.ts ./scripts/db/setup.ts
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/create-scheduled-job-runs.ts ./scripts/create-scheduled-job-runs.ts
+# A public demo's self-rebuild: the entrypoint runs demo-sync.ts when
+# DEMO_MODE=true; it runs the bundled seed only when the fingerprint changed.
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/db/demo-sync.ts ./scripts/db/demo-sync.ts
+COPY --from=builder --chown=nextjs:nodejs /app/demo-seed ./demo-seed
 
 # Entrypoint: maps APP_URL, builds DATABASE_URL for the bundled database,
 # refuses placeholder secrets on a public address and creates the schema in an

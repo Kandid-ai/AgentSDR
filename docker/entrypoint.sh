@@ -1,7 +1,8 @@
 #!/bin/sh
 # Image entrypoint: fills in what docker-compose.yml leaves implicit, refuses
 # placeholder secrets on a public address, creates the schema in an empty
-# database, then runs the real command.
+# database (and, for a public demo, rebuilds its data when the schema or
+# seed changed), then runs the real command.
 set -eu
 
 # Public origin: APP_URL is the one setting; the specific names win if set.
@@ -51,6 +52,17 @@ if [ "${1:-}" = "bun" ] && [ "${2:-}" = "server.js" ]; then
         echo "agentsdr: database setup failed (see above); not starting. Check DATABASE_URL, or set AGENTSDR_SKIP_DB_SETUP=true to skip this step." >&2
         exit 1
       fi
+      # A public demo rebuilds its fictional data when this image's schema or
+      # seed differs from what built the database (no migrations run there).
+      # It swaps the new data in at once and keeps the old on a failure.
+      case "${DEMO_MODE:-}" in
+        1|true|TRUE|True|yes|on)
+          if ! bun scripts/db/demo-sync.ts; then
+            echo "agentsdr: the demo database could not be built (see above); not starting." >&2
+            exit 1
+          fi
+          ;;
+      esac
       ;;
   esac
 fi

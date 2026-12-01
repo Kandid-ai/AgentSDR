@@ -27,6 +27,8 @@
     "db:setup": "bun scripts/db/setup.ts",
     "db:seed:demo": "bun --conditions=react-server scripts/db/seed-demo.ts",
     "db:rebuild:demo": "bun scripts/db/rebuild-demo.ts",
+    "db:demo:bundle": "bun scripts/db/build-demo-seed.ts",
+    "db:demo:sync": "bun scripts/db/demo-sync.ts",
     "db:schema:dump": "bun scripts/db/dump-schema.ts",
     "db:check": "bun scripts/check-organization-scope.ts --contract",
     "preflight:people": "bun --conditions=react-server scripts/preflight-people-migration.ts",

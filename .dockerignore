@@ -26,5 +26,13 @@ extensions/*/release
 scripts
 !scripts/db/setup.ts
 !scripts/create-scheduled-job-runs.ts
+# The demo seed, bundled into the image for a public demo's self-rebuild.
+!scripts/db/seed-demo.ts
+!scripts/db/demo
+!scripts/db/build-demo-seed.ts
+!scripts/db/demo-sync.ts
 
 README.md
+
+# Built in the image (scripts/db/build-demo-seed.ts), never copied from a checkout.
+demo-seed
