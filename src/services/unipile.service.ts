@@ -1,7 +1,7 @@
 import { UnipileClient } from "unipile-node-sdk";
 import axios from "axios";
 import { requirePlatformCredentials } from "@/lib/platform/credentials";
-import { serializeError } from "@/lib/linkedin/serializeError";
+import { httpStatusOf, serializeError } from "@/lib/linkedin/serializeError";
 import { inferLinkedinApi, linkedinLookupIdentifier, normalizeEmail, normalizeLinkedinSlug, type LinkedinApiHint } from "@/lib/leads/identity";
 
 let _client: { key: string; client: UnipileClient } | null = null;
@@ -255,6 +255,36 @@ export const getChatIdForUser = async (
     );
     return null;
   }
+};
+
+/**
+ * The chat this account has with the person, or null when there is none.
+ * Unlike getChatIdForUser, a failed lookup throws: callers deciding whether a
+ * message was delivered must not read "Unipile was down" as "no chat". Unipile
+ * answers 404 ("Attendee not found") for someone this account has never
+ * messaged, which does mean no chat.
+ */
+export const findChatIdWithAttendee = async (
+  attendeeProviderId: string,
+  accountId: string
+): Promise<string | null> => {
+  try {
+    const res = await (await getUnipileClient()).messaging.getAllChatsFromAttendee({
+      attendee_id: attendeeProviderId,
+      account_id: accountId,
+      limit: 1,
+    });
+    return (res.items?.[0] as { id?: string })?.id ?? null;
+  } catch (err) {
+    if (httpStatusOf(err) === 404) return null;
+    throw err;
+  }
+};
+
+/** The latest messages of a chat, newest first (errors throw). */
+export const listChatMessages = async (chatId: string, limit = 50): Promise<unknown[]> => {
+  const res = await (await getUnipileClient()).messaging.getAllMessagesFromChat({ chat_id: chatId, limit });
+  return (res.items ?? []) as unknown[];
 };
 
 /** Start a LinkedIn chat with a 1st-degree connection when no chat_id exists yet. */

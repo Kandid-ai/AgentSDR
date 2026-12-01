@@ -1,5 +1,5 @@
 import { isPlatformConnected } from "@/lib/platform/credentials";
-import { and, asc, eq, inArray, isNotNull, lt, lte, ne, or, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, lt, lte, ne, notExists, or, isNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { companies, people } from "@/lib/leads/schema";
 import { personVariables } from "@/lib/leads/variables";
@@ -140,6 +140,25 @@ const completeExhaustedLeads = async (account: LinkedInAccount, stage: FollowUpS
 };
 
 /**
+ * This lead's claim for `type` that has no provider id: an attempt whose
+ * outcome is unknown. Correlated on the outer Lead row. Such a lead is left
+ * out of the batch until reconcileUncertainSends settles the claim; before,
+ * the oldest of them filled every batch and the leads behind never got a
+ * follow-up.
+ */
+const uncertainClaim = (type: MessageType) =>
+  db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(
+      inOrg(messages),
+      eq(messages.leadId, leadsTable.id),
+      eq(messages.type, type),
+      isNull(messages.linkedinMessageId),
+      isNull(messages.duplicateOfMessageId),
+    ));
+
+/**
  * The leads due `stage` from this account, in order: campaign priority first
  * (urgent … low), then the longest-waiting (oldest cutoff), so an account
  * reaches a lower-priority campaign's follow-ups only when every higher one
@@ -188,7 +207,10 @@ export async function selectFollowUpCandidates(accountId: string, stage: FollowU
           isNotNull(messageExpr),
           ne(messageExpr, ""),
           isNotNull(connections.chatId),
-          lt(leadsTable.inviteRetryCount, MAX_LEAD_RETRIES)
+          lt(leadsTable.inviteRetryCount, MAX_LEAD_RETRIES),
+          // An earlier attempt at this stage whose outcome is unknown waits
+          // for reconcileUncertainSends; it must not take a slot meanwhile.
+          notExists(uncertainClaim(stage.messageType))
         )
       )
       .orderBy(campaignPriorityRankSql(campaigns.priority), asc(cutoffCol))
@@ -341,7 +363,9 @@ export async function selectMissedAcceptanceCandidates(accountId: string, limit:
           inOrg(leadsTable),
           eq(leadsTable.linkedinAccountId, accountId),
           eq(leadsTable.status, "REQUEST_SENT"),
-          eq(campaigns.status, "ACTIVE")
+          eq(campaigns.status, "ACTIVE"),
+          lt(leadsTable.inviteRetryCount, MAX_LEAD_RETRIES),
+          notExists(uncertainClaim("ACCEPTANCE"))
         )
       )
       .orderBy(campaignPriorityRankSql(campaigns.priority), asc(connections.createdAt), asc(leadsTable.createdAt))

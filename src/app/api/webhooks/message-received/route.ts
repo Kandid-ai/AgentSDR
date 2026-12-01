@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { campaigns, connections, leads, linkedInAccounts, webhookEvents } from "@/lib/linkedin/schema";
 import type { LeadStatus } from "@/lib/linkedin/schema";
 import { saveInboundMessage } from "@/lib/linkedin/messages/inboundMessage";
+import { inboundMessageSentAt, inboundMessageText } from "@/lib/linkedin/messages/inboundText";
 import { processLeadAcceptance } from "@/lib/linkedin/acceptanceMessage";
 import { isMigrationControlPaused } from "@/lib/migration/controls";
 import { serializeError } from "@/lib/linkedin/serializeError";
@@ -19,11 +20,14 @@ import {
 import { currentOrganizationId, inOrg, maybeCurrentOrganizationId, runInOrganization } from "@/lib/tenancy/scope";
 import { checkUnipileWebhookSecret, gateUnipileWebhook, organizationIdForLinkedinAccount } from "@/lib/linkedin/organizations.server";
 
-const REPLY_STATUSES: LeadStatus[] = [
+/** Statuses of a lead we are (or were) in a conversation with, preferred when one person matches several leads. */
+const CONVERSATION_STATUSES: LeadStatus[] = [
+  "REQUEST_SENT",
   "ACCEPT_MESSAGE_SENT",
   "FOLLOW_UP_1_SENT",
   "FOLLOW_UP_2_SENT",
   "FOLLOW_UP_3_SENT",
+  "REPLIED",
   "COMPLETED",
 ];
 
@@ -125,7 +129,10 @@ async function handle(req: NextRequest, body: WebhookBody) {
 
     const accountLinkedinId: string | undefined = body.account_id;
     const senderProviderId: string | undefined = body.sender?.attendee_provider_id;
-    const messageText: string = body.message ?? "";
+    // Attachment-only replies (a CV, a photo) carry no text; name them so the
+    // reply still reaches the inbox and the CRM instead of failing forever.
+    const messageText: string = inboundMessageText(body.message, body.attachments);
+    const messageSentAt: Date = inboundMessageSentAt(body.timestamp) ?? new Date();
     const chatId: string | undefined = body.chat_id;
     const incomingMessageId: string | undefined = body.message_id ?? body.id;
 
@@ -174,6 +181,14 @@ async function handle(req: NextRequest, body: WebhookBody) {
       return response;
     }
 
+    // Nothing to read (no text, no attachment). Retrying cannot change that.
+    // Our own echoes go on: an acceptance echo needs no text.
+    if (!messageText && !isSender) {
+      log.info(`Message has no text and no attachment — nothing to ingest`);
+      await finish("skipped");
+      return response;
+    }
+
     // When someone accepts a connection request, Unipile echoes back our invitation message
     // as a message_received with is_sender=true. That echo IS the acceptance signal we rely on —
     // do NOT skip it here. We only skip is_sender messages that are NOT acceptance echoes
@@ -209,13 +224,15 @@ async function handle(req: NextRequest, body: WebhookBody) {
         isNull(leads.supersededByLeadId),
       ))
       .orderBy(desc(leads.requestSentAt), desc(leads.createdAt))
-      .limit(2);
+      .limit(10);
+    // One person can be a lead in several campaigns of this account (one
+    // finished, one new). Dropping the message then lost the reply; take the
+    // lead the conversation belongs to: a live one first, then the latest.
+    // The CRM stops every active lead of the Person either way.
+    const leadRow = leadRows.find((row) => CONVERSATION_STATUSES.includes(row.lead.status)) ?? leadRows[0];
     if (leadRows.length > 1) {
-      log.error(`Ambiguous provider/account match across ${leadRows.length} Leads — inbound message was not assigned to a campaign`);
-      await finish("error");
-      return response;
+      log.warn(`${leadRows.length} Leads match this provider/account — using ${leadRow.lead.id} (${leadRow.lead.status})`);
     }
-    const [leadRow] = leadRows;
     const lead = leadRow
       ? { ...leadRow.lead, invitationMessage: leadRow.campaignInvitationMessage ?? leadRow.lead.invitationMessage, acceptanceMessage: leadRow.campaignAcceptanceMessage ?? leadRow.lead.acceptanceMessage, ...personProfile(leadRow.person, leadRow.company), campaign: leadRow.campaignType ? { type: leadRow.campaignType, status: leadRow.campaignStatus } : null }
       : undefined;
@@ -343,7 +360,7 @@ async function handle(req: NextRequest, body: WebhookBody) {
                 chatId,
                 accountId: account.linkedinId,
                 accountUsername: account.username,
-                sentAt: new Date(),
+                sentAt: messageSentAt,
               },
         });
         await db.update(leads).set({ status: "REPLIED" }).where(and(inOrg(leads), eq(leads.id, lead.id)));
@@ -353,11 +370,12 @@ async function handle(req: NextRequest, body: WebhookBody) {
       return response;
     }
 
-    // ── Lead is in a post-acceptance status or ongoing REPLIED conversation ──
-    const handlesInboundReply =
-      REPLY_STATUSES.includes(lead.status) || lead.status === "REPLIED";
-
-    if (handlesInboundReply) {
+    // ── Any other status: a reply from the person ──
+    // Post-acceptance and REPLIED are the usual cases. A lead that is PENDING,
+    // FAILED or CANCELLED can still write to us (they found us first, or wrote
+    // after outreach stopped); their message used to be dropped without a
+    // trace. It is saved and reaches the CRM like any other reply.
+    {
       const isLateEcho =
         lead.status === "ACCEPT_MESSAGE_SENT" &&
         lead.invitationMessage &&
@@ -388,7 +406,7 @@ async function handle(req: NextRequest, body: WebhookBody) {
               chatId,
               accountId: account.linkedinId,
               accountUsername: account.username,
-              sentAt: new Date(),
+              sentAt: messageSentAt,
             },
       });
 

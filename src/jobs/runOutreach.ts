@@ -6,6 +6,7 @@ import { syncAllAccounts } from "../functions/syncAllAccounts";
 import { resolveProfiles } from "../functions/resolveProfiles";
 import { sendInvitations } from "../functions/sendInvitations";
 import { sendFollowUps } from "../functions/sendFollowUps";
+import { reconcileUncertainSends } from "../functions/reconcileUncertainSends";
 import { computeNextAllowedRun, formatNextAllowedRun, isAccountRunnable } from "@/lib/linkedin/nextAllowedRun";
 import { formatWorkingHoursSummary, isWithinWorkingHours, withOrganizationHours } from "@/lib/linkedin/workingHours";
 import { channelRules } from "@/lib/channels/rules.server";
@@ -91,6 +92,13 @@ const runOrganizationOutreach = async (resolutionPaused: boolean, outboundPaused
       continue;
     }
     await sendInvitations(account);
+    // Settle earlier sends whose outcome is unknown before the follow-up
+    // batches are chosen. A failure here must not cost the account its run.
+    try {
+      await reconcileUncertainSends(account);
+    } catch (err) {
+      console.error(`[runOutreach] Reconciling uncertain sends failed for @${account.username}: ${serializeError(err)}`);
+    }
     await sendFollowUps(account);
 
     const nextAllowedRun = computeNextAllowedRun(new Date(), rules.runGapMinutes);
