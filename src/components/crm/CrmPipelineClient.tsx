@@ -80,7 +80,9 @@ function useSummary(query: string, enabled: boolean) {
       });
     } catch { /* the bar shows "…" */ }
   }, [query]);
-  useEffect(() => { if (!enabled) return; setSummary((old) => ({ ...old, total: null })); void load(); }, [load, enabled]);
+  // New filters: drop the old per-stage counts too — after a pipeline switch
+  // they name the previous pipeline's stages and would draw its columns.
+  useEffect(() => { if (!enabled) return; setSummary((old) => ({ ...old, total: null, groupCounts: null })); void load(); }, [load, enabled]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   const refresh = useCallback(() => {
