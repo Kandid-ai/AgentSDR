@@ -21,6 +21,7 @@ export type PlatformJobName =
   | "linkedin-replay-webhooks"
   | "crm-auto-follow-ups"
   | "crm-due-follow-up-drafts"
+  | "meeting-sync"
   | "history-prune";
 
 export type PlatformJob = {
@@ -74,6 +75,14 @@ export const PLATFORM_JOBS: readonly PlatformJob[] = [
     schedule: everyMinutes(5),
     enabled: true,
     description: "Draft the follow-ups reps scheduled (Follow up later) once their date comes, from the rep's note",
+  },
+  {
+    // Every active Google Calendar connection in every organization
+    // (src/lib/meetings/calendarSync.ts); PAUSE_MEETING_SYNC stops it.
+    name: "meeting-sync",
+    schedule: everyMinutes(5),
+    enabled: true,
+    description: "Read connected Google Calendars: meetings with leads reach the CRM",
   },
   {
     name: "history-prune",

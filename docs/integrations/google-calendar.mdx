@@ -1,0 +1,59 @@
+---
+title: "Google Calendar"
+description: "Each person connects their own Google Calendar, read-only, so meetings with leads reach the CRM by themselves."
+icon: "calendar"
+---
+
+Once connected, a meeting on your calendar with someone outside your team becomes a **meeting on that lead**: it shows on the Meetings page and the lead's record, a new one moves the lead to **Meeting Booked**, a moved one is rescheduled and a cancelled one is cancelled (the lead goes back to **Meeting Requested**, as with a Cal.com cancellation). After it ends, Action required asks **Did they show up?**
+
+<Info>
+**What you need**
+
+- Google sign-in's OAuth client (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, see [Google sign-in](/integrations/google-sign-in)), with the Calendar API added once by an admin (below).
+- Each person: their own Google account, and one click.
+</Info>
+
+## Connect your calendar
+
+Open **Settings → Meetings & calls** and click **Connect my Google Calendar**. Google asks you to allow AgentSDR to *see* your calendars (it never changes them). You come back to the same page with your account shown as connected; the first sync starts at once and reads the last 180 days. After that it syncs every 5 minutes, or click **Sync now**.
+
+Everyone connects their own calendar. The page lists the whole team's connections (who, which account, when it last synced); only you can disconnect yours. Disconnecting revokes AgentSDR's access at Google; meetings already on leads stay.
+
+## How meetings find their lead
+
+- An address is **inside your team** when its domain is one of your members' email domains (for example `kandid.ai`). Rooms and your own address are ignored; free-mail addresses (Gmail, Yahoo, Outlook, …) are always outside.
+- A meeting with at least one outside attendee who has not declined is matched to the person with that email, else to someone at that company's domain (one who already has a CRM record first). Free-mail domains are only matched by exact email.
+- A matched person without a CRM record gets one.
+- If they booked through Cal.com, the booking and the calendar event are the same meeting: AgentSDR links them instead of counting it twice.
+- If the same meeting is on two teammates' calendars, it is still one meeting.
+- **History**: meetings that ended before you connected are kept for reference on the lead, and move nothing.
+- **Not in the CRM yet**: outside attendees AgentSDR does not know wait for **Add as lead** (person, company and record) or **Ignore**.
+
+## Setup an admin does once
+
+In the Google Cloud project of the app's OAuth client:
+
+<Steps>
+  <Step title="Enable the Google Calendar API">
+    **APIs & Services → Library**, search for *Google Calendar API*, **Enable**.
+  </Step>
+  <Step title="Add the read-only calendar scope">
+    **Google Auth platform → Data access → Add or remove scopes**, add `https://www.googleapis.com/auth/calendar.readonly`.
+  </Step>
+  <Step title="Publish the app">
+    **Audience → Publishing status: In production.** In *Testing*, Google ends each person's access after 7 days. An unverified app in production shows a warning on the consent screen and is limited to 100 users.
+  </Step>
+  <Step title="Add the redirect URIs">
+    On the OAuth client, under **Authorized redirect URIs**, add `https://<your app>/api/integrations/google-calendar/callback` (Settings → Meetings & calls shows the exact one) and, for local development, `http://localhost:3001/api/integrations/google-calendar/callback`.
+  </Step>
+  <Step title="Set the keys">
+    `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` where AgentSDR runs, then restart. Until they are set, the settings page shows these steps instead of the Connect button.
+  </Step>
+</Steps>
+
+## Troubleshooting
+
+- **"Reconnect"** on your connection: Google no longer accepts AgentSDR's access (you revoked it, changed your password, or the app was still in Testing). Click **Reconnect**.
+- **Calendar access wasn't granted**: on Google's screen, leave the calendar permission ticked.
+- **403 from Google**: the Google Calendar API is not enabled in the OAuth client's project.
+- Operators can pause the scheduled sync with `PAUSE_MEETING_SYNC=true`; **Sync now** still works.

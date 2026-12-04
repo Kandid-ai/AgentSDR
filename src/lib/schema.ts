@@ -30,6 +30,10 @@ export * from "./scheduler/schema";
 // API keys for the public API (/api/v1/*, src/lib/publicApi/).
 export * from "./publicApi/schema";
 
+// Meetings & calls: each person's Google Calendar / Fathom connection, calendar
+// events and recorded calls (src/lib/meetings/).
+export * from "./meetings/schema";
+
 // Better Auth: users, sessions, accounts, verifications, organizations,
 // members, invitations, teams, team_members.
 export * from "./auth/schema";

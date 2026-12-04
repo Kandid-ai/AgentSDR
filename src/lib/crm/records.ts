@@ -181,7 +181,8 @@ export async function getOrCreateCrmRecordForCall(
   input: {
     personId: string;
     pipelineId?: string;
-    cause: "first_call";
+    /** A call, or a meeting on a connected calendar (src/lib/meetings/matching.ts), which earns a record the same way. */
+    cause: "first_call" | "first_meeting";
     actorType: CrmEventActor;
     actorRef?: string | null;
   },

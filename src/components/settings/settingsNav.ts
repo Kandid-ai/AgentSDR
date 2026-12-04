@@ -1,6 +1,7 @@
 import {
   RiBookOpenLine,
   RiBuilding2Line,
+  RiCalendarLine,
   RiCpuLine,
   RiEqualizerLine,
   RiGroupLine,
@@ -95,6 +96,7 @@ export const SETTINGS_NAV: { label: string; items: SettingsNavItem[] }[] = [
     label: "CRM & leads",
     items: [
       { href: "/settings/lead-categories", label: "Lead categories", icon: RiPriceTag3Line },
+      { href: "/settings/meetings", label: "Meetings & calls", icon: RiCalendarLine },
       { href: "/settings/columns", label: "Lead columns", icon: RiLayoutColumnLine },
     ],
   },

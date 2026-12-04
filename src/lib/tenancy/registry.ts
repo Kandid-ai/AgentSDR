@@ -65,6 +65,11 @@ export const SCOPED_TABLES: readonly ScopedTable[] = [
   snake("channel_settings"),
   // Public API keys
   snake("api_keys"),
+  // Meetings & calls (Google Calendar, Fathom): each person's connection,
+  // the calendar events and the recorded calls read through it
+  snake("member_connections"),
+  snake("calendar_events"),
+  snake("call_recordings"),
   // Calling and WhatsApp
   snake("call_campaigns"),
   snake("call_sessions"),

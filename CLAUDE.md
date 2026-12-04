@@ -46,6 +46,8 @@ Drizzle table definitions live in domain-scoped files, not one central schema:
 - `src/lib/scheduler/schema.ts` — the in-process scheduler's slot claims
   (`scheduled_job_runs`, platform-wide; see `src/lib/scheduler/`)
 - `src/lib/publicApi/schema.ts` - API keys for the public API (`api_keys`)
+- `src/lib/meetings/schema.ts` — each person's Google Calendar / Fathom
+  connection, calendar events, recorded calls (see "Meetings and calls")
 - `src/lib/auth/schema.ts` — Better Auth: users, sessions, accounts,
   verifications, organizations, members, invitations, teams, team_members
 
@@ -439,6 +441,35 @@ not shown in the thread, no promises to send later, confirm a proposed time
 instead of sending a booking link, no repeating a follow-up's ask) are not
 tied to any stage; stage-specific behaviour belongs in the sequence step's
 instructions or the organization's draft instructions.
+
+## Meetings and calls: Google Calendar and Fathom
+
+Contract: `docs/crm/meetings-integrations-plan.md`; code in `src/lib/meetings/`,
+schema `scripts/create-meeting-integrations.ts`. Unlike platform integrations,
+these are **per person**: `member_connections` (scoped, unique per org + user
++ provider, credentials encrypted with `credential-crypto.ts`), connected on
+Settings → Meetings & calls. Google uses the app's own OAuth client
+(`GOOGLE_CLIENT_ID/SECRET`, env like sign-in; `calendar.readonly`, offline):
+`/api/integrations/google-calendar/connect` → `/callback` (signed-in, not
+public; HMAC state with `BETTER_AUTH_SECRET` + nonce cookie).
+
+`calendarSync.ts` reads `primary` (singleEvents, showDeleted, 180 days back,
+then the sync token; 410 → full sync; `invalid_grant` → status `error`) into
+`calendar_events` — platform job `meeting-sync` every 5 min (production only,
+`PAUSE_MEETING_SYNC`) and "Sync now" (`POST /api/integrations/sync`).
+`matching.ts`: an event with an outside attendee (domain not a member's;
+free-mail always outside) who has not declined matches the person by email,
+else by non-free company domain (one with a record first); found and not
+historical → the record (created as `first_meeting` if missing) gets the
+meeting through the same book / move / cancel core as Cal.com
+(`applyCalendarEventToRecordInTransaction`, `src/lib/crm/meetings.ts`).
+A Cal.com meeting within 30 min is linked, not doubled, and Cal.com keeps
+governing it; the same event on two calendars is one meeting. Historical
+(ended before connecting) only remembers the person. Unknown attendees wait
+in `review_state = 'pending'` (`/api/meetings/unmatched`, add-lead, ignore).
+Fathom (slice 2) has its tables already (`call_recordings`,
+`crm_meetings.recording_id` / `outcome_source`); `POST /api/integrations/fathom`
+answers 501 until then.
 
 ## Drizzle is the only ORM
 

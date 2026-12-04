@@ -152,7 +152,8 @@
               "integrations/langfuse",
               "integrations/enrichment-providers",
               "integrations/resend",
-              "integrations/google-sign-in"
+              "integrations/google-sign-in",
+              "integrations/google-calendar"
             ]
           },
           {

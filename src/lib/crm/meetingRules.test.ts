@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bookedDecision, bookingMovesStage, cancelledMeetingId, outcomeStageKey, type MeetingRow } from "./meetingRules";
+import { bookedDecision, bookingMovesStage, bookingNote, cancelledMeetingId, outcomeStageKey, type MeetingRow } from "./meetingRules";
 
 const NOW = new Date("2026-11-14T10:00:00Z");
 const HOUR = 3_600_000;
@@ -51,6 +51,18 @@ describe("bookedDecision", () => {
   });
 });
 
+describe("bookedDecision with Google Calendar meetings", () => {
+  test("takes over the calendar copy of this booking (within 30 minutes), synced before the webhook", () => {
+    const calendar = meeting({ id: "g1", provider: "google_calendar", providerBookingUid: null, startAt: at(24.25), endAt: at(24.75) });
+    expect(bookedDecision(event({ uid: "bk_new" }), [calendar], NOW)).toEqual({ action: "update", meetingId: "g1", startChanged: true });
+  });
+
+  test("leaves a calendar meeting at another time alone: the booking is a meeting of its own", () => {
+    const calendar = meeting({ id: "g1", provider: "google_calendar", providerBookingUid: null, startAt: at(4), endAt: at(4.5) });
+    expect(bookedDecision(event({ uid: "bk_new" }), [calendar], NOW)).toEqual({ action: "insert" });
+  });
+});
+
 describe("cancelledMeetingId", () => {
   test("by uid, while open", () => {
     expect(cancelledMeetingId({ uid: "bk_1", startAt: null }, [meeting()])).toBe("m1");
@@ -88,4 +100,11 @@ describe("bookingMovesStage", () => {
 test("an answer's stage", () => {
   expect(outcomeStageKey("showed")).toBe("meeting_done");
   expect(outcomeStageKey("no_show")).toBe("meeting_no_show");
+});
+
+test("a booking's note names where it came from", () => {
+  const at0 = new Date("2026-12-10T10:00:00Z");
+  expect(bookingNote("booked", at0)).toBe("Booked a meeting for 2026-12-10T10:00:00.000Z through the booking link (Cal.com)");
+  expect(bookingNote("booked", at0, "Google Calendar")).toBe("A meeting for 2026-12-10T10:00:00.000Z is on our calendar (Google Calendar)");
+  expect(bookingNote("cancelled", at0, "Google Calendar")).toBe("Cancelled the meeting booked for 2026-12-10T10:00:00.000Z (Google Calendar)");
 });

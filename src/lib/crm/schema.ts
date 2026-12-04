@@ -22,6 +22,7 @@ import {
 import { sql } from "drizzle-orm";
 import { people } from "@/lib/leads/schema";
 import { organizations, users } from "@/lib/auth/schema";
+import { calendarEvents, callRecordings } from "@/lib/meetings/schema";
 
 /** The four system-owned CRM category keys. */
 export type CrmCategoryKey = "customer" | "interested" | "not_interested" | "other";
@@ -1343,6 +1344,9 @@ export const crmBoardViews = pgTable(
 
 export type CrmMeetingStatus = "booked" | "cancelled";
 export type CrmMeetingOutcome = "showed" | "no_show";
+/** Where a meeting came from: a Cal.com booking, or an event on a connected Google Calendar. */
+export type CrmMeetingProvider = "calcom" | "google_calendar";
+export type CrmMeetingOutcomeSource = "person" | "fathom";
 
 /**
  * A meeting a lead booked (Cal.com, through the record's booking link or
@@ -1359,7 +1363,7 @@ export const crmMeetings = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     crmRecordId: uuid("crm_record_id").notNull().references(() => crmRecords.id, { onDelete: "restrict" }),
     personId: uuid("person_id").notNull().references(() => people.id, { onDelete: "restrict" }),
-    provider: text("provider").notNull().default("calcom").$type<"calcom">(),
+    provider: text("provider").notNull().default("calcom").$type<CrmMeetingProvider>(),
     providerBookingUid: text("provider_booking_uid"),
     status: text("status").notNull().default("booked").$type<CrmMeetingStatus>(),
     startAt: timestamp("start_at", { withTimezone: true }).notNull(),
@@ -1369,17 +1373,25 @@ export const crmMeetings = pgTable(
     outcome: text("outcome").$type<CrmMeetingOutcome>(),
     outcomeAt: timestamp("outcome_at", { withTimezone: true }),
     outcomeBy: text("outcome_by"),
+    /** Who answered "Did they show up?": a person, or a Fathom recording (scripts/create-meeting-integrations.ts). */
+    outcomeSource: text("outcome_source").$type<CrmMeetingOutcomeSource>(),
+    /** The Google Calendar event this meeting stands for (src/lib/meetings/), when one does. */
+    calendarEventId: uuid("calendar_event_id").references((): AnyPgColumn => calendarEvents.id, { onDelete: "set null" }),
+    /** The recorded call of this meeting (Fathom). */
+    recordingId: uuid("recording_id").references((): AnyPgColumn => callRecordings.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index("crm_meetings_organization_idx").on(table.organizationId),
+    uniqueIndex("crm_meetings_calendar_event_uq").on(table.calendarEventId).where(sql`${table.calendarEventId} IS NOT NULL`),
     index("crm_meetings_record_idx").on(table.crmRecordId),
     index("crm_meetings_open_end_idx").on(table.endAt).where(sql`${table.status} = 'booked' AND ${table.outcome} IS NULL`),
     uniqueIndex("crm_meetings_provider_uid_uq")
       .on(table.provider, table.providerBookingUid)
       .where(sql`${table.providerBookingUid} IS NOT NULL`),
-    check("crm_meetings_provider_chk", sql`${table.provider} IN ('calcom')`),
+    check("crm_meetings_provider_chk", sql`${table.provider} IN ('calcom', 'google_calendar')`),
+    check("crm_meetings_outcome_source_chk", sql`${table.outcomeSource} IS NULL OR ${table.outcomeSource} IN ('person', 'fathom')`),
     check("crm_meetings_status_chk", sql`${table.status} IN ('booked', 'cancelled')`),
     check("crm_meetings_outcome_chk", sql`${table.outcome} IS NULL OR ${table.outcome} IN ('showed', 'no_show')`),
     check("crm_meetings_outcome_at_chk", sql`(${table.outcome} IS NULL) = (${table.outcomeAt} IS NULL)`),

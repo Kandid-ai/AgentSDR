@@ -21,6 +21,8 @@ export function outcomeStageKey(outcome: MeetingOutcomeAnswer): string {
 
 export type MeetingRow = {
   id: string;
+  /** Where the meeting came from; absent = Cal.com. */
+  provider?: "calcom" | "google_calendar";
   providerBookingUid: string | null;
   status: "booked" | "cancelled";
   startAt: Date;
@@ -46,12 +48,18 @@ export function isOpenMeeting(meeting: Pick<MeetingRow, "status" | "outcome">): 
   return meeting.status === "booked" && meeting.outcome === null;
 }
 
+/** A Cal.com booking and a calendar event within this of each other are the same meeting (src/lib/meetings/rules.ts). */
+const SAME_MEETING_WINDOW_MS = 30 * 60 * 1000;
+
 /**
  * A booking (created or rescheduled) against the record's meetings.
  * The same booking again (a Cal.com retry) changes nothing; a booking that
  * replaces the open meeting — the uid it reschedules, or simply an open
  * meeting still ahead — moves that meeting; otherwise it is a new meeting.
  * An open meeting already over keeps its "Did they show up?" question.
+ * A meeting read from a Google Calendar is taken over only when it starts
+ * within 30 minutes of the booking (the calendar copy of this very booking,
+ * synced first); any other calendar meeting is a meeting of its own.
  */
 export function bookedDecision(event: MeetingEventTimes, meetings: readonly MeetingRow[], now: Date): BookedDecision {
   const same = event.uid ? meetings.find((meeting) => meeting.providerBookingUid === event.uid) : undefined;
@@ -65,7 +73,10 @@ export function bookedDecision(event: MeetingEventTimes, meetings: readonly Meet
   }
   const open = meetings.filter(isOpenMeeting);
   const replaced = event.rescheduleUid ? open.find((meeting) => meeting.providerBookingUid === event.rescheduleUid) : undefined;
-  const ahead = open.filter((meeting) => meeting.endAt.getTime() > now.getTime()).sort((a, b) => b.startAt.getTime() - a.startAt.getTime())[0];
+  const ahead = open
+    .filter((meeting) => meeting.endAt.getTime() > now.getTime())
+    .filter((meeting) => (meeting.provider ?? "calcom") === "calcom" || Math.abs(meeting.startAt.getTime() - event.startAt.getTime()) <= SAME_MEETING_WINDOW_MS)
+    .sort((a, b) => b.startAt.getTime() - a.startAt.getTime())[0];
   const target = replaced ?? ahead;
   if (target) return { action: "update", meetingId: target.id, startChanged: target.startAt.getTime() !== event.startAt.getTime() };
   return { action: "insert" };
@@ -107,8 +118,12 @@ export function bookingMovesStage(record: RecordStage, target: { id: string; sta
   return record.stageRank <= target.stageRank;
 }
 
+/** Where a meeting event came from, as notes and the timeline name it. */
+export type MeetingSourceName = "Cal.com" | "Google Calendar";
+
 /** The stage-move note a booking leaves; drafts read it as what happened (stageMove.ts). */
-export function bookingNote(kind: "booked" | "cancelled", startAt: Date | null): string {
-  if (kind === "cancelled") return startAt ? `Cancelled the meeting booked for ${startAt.toISOString()} (Cal.com)` : "Cancelled the meeting (Cal.com)";
+export function bookingNote(kind: "booked" | "cancelled", startAt: Date | null, via: MeetingSourceName = "Cal.com"): string {
+  if (kind === "cancelled") return startAt ? `Cancelled the meeting booked for ${startAt.toISOString()} (${via})` : `Cancelled the meeting (${via})`;
+  if (via === "Google Calendar") return startAt ? `A meeting for ${startAt.toISOString()} is on our calendar (Google Calendar)` : "A meeting is on our calendar (Google Calendar)";
   return startAt ? `Booked a meeting for ${startAt.toISOString()} through the booking link (Cal.com)` : "Booked a meeting (Cal.com)";
 }

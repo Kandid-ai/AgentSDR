@@ -111,6 +111,10 @@ const OWNED_TABLES = [
   "grid_providers",
   "channel_settings",
   "api_keys",
+  // Meetings & calls (src/lib/meetings/schema.ts)
+  "member_connections",
+  "calendar_events",
+  "call_recordings",
   "grid_rows",
   "grid_tables",
   "grid_workbooks",
