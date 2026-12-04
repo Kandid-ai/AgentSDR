@@ -6,7 +6,20 @@ import * as Button from "@/components/alignui/button";
 import * as Checkbox from "@/components/alignui/checkbox";
 import * as Popover from "@/components/alignui/popover";
 import { LIST_COLUMNS, normalizeListColumns, type ListColumnKey } from "@/lib/crm/boardViews";
+import { DEAL_FIELD_TYPE_LABELS, dealFieldColumnKey } from "@/lib/crm/dealFields";
+import { useDealFields } from "./useDealFields";
 import { cn } from "@/utils/cn";
+
+type ColumnOption = { key: ListColumnKey; label: string; detail: string };
+
+/** Every pickable column: the fixed ones, then the organization's deal fields. */
+export function useListColumnOptions(): ColumnOption[] {
+  const { fields } = useDealFields();
+  return useMemo(() => [
+    ...LIST_COLUMNS.map((column): ColumnOption => ({ key: column.key, label: column.label, detail: column.detail })),
+    ...fields.map((field): ColumnOption => ({ key: dealFieldColumnKey(field.key), label: field.name, detail: `Deal field · ${DEAL_FIELD_TYPE_LABELS[field.type]}` })),
+  ], [fields]);
+}
 
 /**
  * The list's columns as a checklist: the shown ones first, in their order,
@@ -17,10 +30,11 @@ export function ListColumnsChecklist({ value, onChange, className }: {
   onChange: (next: ListColumnKey[]) => void;
   className?: string;
 }) {
+  const options = useListColumnOptions();
   const shown = new Set(value);
   const rows = [
-    ...value.map((key) => LIST_COLUMNS.find((column) => column.key === key)).filter((column): column is (typeof LIST_COLUMNS)[number] => Boolean(column)),
-    ...LIST_COLUMNS.filter((column) => !shown.has(column.key)),
+    ...value.map((key) => options.find((column) => column.key === key)).filter((column): column is ColumnOption => Boolean(column)),
+    ...options.filter((column) => !shown.has(column.key)),
   ];
   const toggle = (key: ListColumnKey) => onChange(shown.has(key) ? value.filter((item) => item !== key) : [...value, key]);
   const shift = (key: ListColumnKey, by: -1 | 1) => {
@@ -52,12 +66,13 @@ export function ListColumnsChecklist({ value, onChange, className }: {
 
 /** A "Columns" button opening the checklist (Action required's header). */
 export function ListColumnsButton({ value, onChange }: { value: readonly ListColumnKey[]; onChange: (next: ListColumnKey[]) => void }) {
+  const total = useListColumnOptions().length;
   return <Popover.Root>
     <Popover.Trigger asChild>
       <Button.Root variant="neutral" mode="stroke" size="xsmall"><Button.Icon as={RiLayoutColumnLine} />Columns</Button.Root>
     </Popover.Trigger>
     <Popover.Content align="end" showArrow={false} sideOffset={8} className="w-64 max-w-[calc(100vw-2rem)] p-0 pb-1.5 pt-3">
-      <p className="mb-1 px-3 text-label-xs text-text-soft-400">Columns <span className="tabular-nums">· {value.length} of {LIST_COLUMNS.length}</span></p>
+      <p className="mb-1 px-3 text-label-xs text-text-soft-400">Columns <span className="tabular-nums">· {value.length} of {total}</span></p>
       <ListColumnsChecklist value={value} onChange={onChange} />
     </Popover.Content>
   </Popover.Root>;

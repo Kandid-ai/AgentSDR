@@ -27,6 +27,8 @@ import {
 import { CRM_CLOSE_OUTCOMES, CRM_CLOSE_REASON_MAX_LENGTH, CRM_CLOSE_REASONS } from "@/lib/crm/closeReasons";
 import { listPipelines } from "@/lib/crm/pipelines";
 import { createRecordTask, listOpenTasks, listTasksForRecord, updateRecordTask } from "@/lib/crm/tasks";
+import { daysInStage, formatDealFieldValue, type DealField } from "@/lib/crm/dealFields";
+import { setRecordFieldValues } from "@/lib/crm/dealFields.server";
 import { TASK_NOTES_MAX, TASK_TITLE_MAX } from "@/lib/crm/taskRules";
 import { resolveOwnerFilter } from "@/lib/crm/boardViews";
 import { getSubcategory } from "@/lib/crm/categories";
@@ -160,6 +162,7 @@ function shapeAction(row: ActionRow, detailed: boolean, baseUrl: string, view: L
     ownerUserId: row.ownerUserId,
     openTaskCount: row.openTaskCount,
     nextTask: row.nextTask,
+    ...(row.stuck !== null ? { stuck: { daysInStage: row.stuck, limitDays: row.staleAfterDays } } : {}),
     workflowState: row.record.workflowState,
     ...(view === "open" ? { pipelineStage: row.stage } : {}),
     ...(view === "closed" ? { closeOutcome: row.record.closeOutcome ?? null, closedReason: row.record.closedReason ?? null } : {}),
@@ -264,6 +267,19 @@ function ownerCondition(owner: string | undefined, caller: McpCaller) {
   return resolved;
 }
 
+/** A deal field as the tools show it: key (for crm_update_fields), name, type, the stored value and how it reads. */
+function dealFieldView(field: DealField, value: unknown) {
+  return {
+    key: field.key,
+    name: field.name,
+    type: field.type,
+    ...(field.type === "select" ? { options: field.config.options ?? [] } : {}),
+    ...(field.type === "money" ? { currency: field.config.currency ?? "INR" } : {}),
+    value: value ?? null,
+    display: formatDealFieldValue(field, value) || null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Tools
 
@@ -291,6 +307,7 @@ export const CRM_TOOL_SCOPES = {
   crm_list_tasks: "crm:read",
   crm_add_task: "crm:write",
   crm_complete_task: "crm:write",
+  crm_update_fields: "crm:write",
 } as const satisfies Record<string, ApiScope>;
 
 /** Registers the CRM tools the caller's scopes allow; the rest are not listed at all. */
@@ -314,7 +331,7 @@ function registerAllCrmTools(server: McpServer) {
         "`view`: `action_required` (default) is the queue of leads waiting on the team; `open` is every open lead, including those waiting on the lead's reply or a scheduled follow-up and those whose follow-ups have all gone out (`pipelineStage`); `closed` is closed records. For \"show me the interested leads\" or to find a person, use `open`; if `search` finds nothing there, try `closed`.",
         "Narrow with `pipeline` (a pipeline id from crm_list_stages; default every pipeline), `owner` (`me`, `unassigned` or a user id), `stage` (customer, interested, not_interested, other), `subcategoryId` (a sub-stage such as \"Demo booked\", ids from crm_list_stages), `channel` and, in the queue, `group`.",
         "Each item says what is needed or what it is waiting on (`action`), who the lead is, their latest reply, the AI's draft if there is one (id + revision, needed to edit or send it) and the record's contextVersion. Use crm_get_record for the whole conversation.",
-        "Queue groups: reply = an AI reply draft to approve; follow_up = a follow-up draft to approve or a follow-up that is due; classification = confirm the AI's reading of a reply; next_step = no sequence, decide what's next; meeting_outcome = did they show up to a meeting; referral = the lead named someone else to talk to (see `referral` on the item: a person decides in the app whether to start outreach to them); task = a task on the record is past due (see `nextTask`; crm_list_tasks / crm_complete_task); problem = a send failed or delivery is uncertain. next_step also holds records of a human-run pipeline with no open task, draft or scheduled follow-up.",
+        "Queue groups: reply = an AI reply draft to approve; follow_up = a follow-up draft to approve or a follow-up that is due; classification = confirm the AI's reading of a reply; next_step = no sequence, decide what's next; meeting_outcome = did they show up to a meeting; referral = the lead named someone else to talk to (see `referral` on the item: a person decides in the app whether to start outreach to them); task = a task on the record is past due (see `nextTask`; crm_list_tasks / crm_complete_task); stuck = the record has been in its stage longer than the stage's stuck limit and nothing is scheduled (see `stuck`, days in stage: move it, add a task with crm_add_task, or close it); problem = a send failed or delivery is uncertain. next_step also holds records of a human-run pipeline with no open task, draft or scheduled follow-up.",
       ].join("\n"),
       inputSchema: z.object({
         view: z.enum(LIST_VIEWS).default("action_required").describe("`action_required` (the queue), `open` (every open lead) or `closed`."),
@@ -390,6 +407,7 @@ function registerAllCrmTools(server: McpServer) {
       description: [
         "Everything about one CRM record (a lead's relationship): the person and company (including imported custom fields), stage, the AI's latest classification, the open draft in full, the active sequence, the conversation across email, LinkedIn and WhatsApp (newest messages last), and recent calls.",
         "Read this before drafting, editing or sending a reply. Returns `contextVersion` (for stage changes) and `draft.id` + `draft.revision` (for draft changes).",
+        "`stage.daysInStage` is how long it has been in its stage (`stuckAfterDays`: the stage's limit, if any). `dealFields` are the organization's deal fields for this record's pipeline (Store URL, Plan, Monthly value, …) with their values; change them with crm_update_fields.",
         SERVER_URL_NOTE,
       ].join("\n"),
       inputSchema: z.object({
@@ -427,7 +445,11 @@ function registerAllCrmTools(server: McpServer) {
             categoryKey: workspace.categoryKey,
             subcategoryId: workspace.subcategoryId,
             label: stageLabel(workspace.categoryKey, workspace.subcategory),
+            enteredAt: workspace.stageEnteredAt,
+            daysInStage: daysInStage(workspace.stageEnteredAt),
+            stuckAfterDays: workspace.staleAfterDays,
           },
+          dealFields: workspace.fields.map((field) => dealFieldView(field, workspace.custom[field.key])),
           activeChannel: workspace.activeChannel,
           nextActionAt: iso(workspace.nextActionAt),
           lastInboundAt: iso(workspace.lastInboundAt),
@@ -1219,6 +1241,30 @@ function registerAllCrmTools(server: McpServer) {
           ...(input.dueAt ? { dueAt: new Date(input.dueAt) } : {}),
         }, { actorRef: caller.actorRef });
         return { task };
+      }),
+  );
+
+  tools["crm_update_fields"] = server.registerTool(
+    "crm_update_fields",
+    {
+      title: "Update deal fields",
+      description: [
+        "Set or clear a record's deal fields (Store URL, Plan, Monthly value, Trial ends, …): keys and types come from crm_get_record's `dealFields`.",
+        "Values by type: text / long_text / url as text (a link without https:// gets it); number and money as numbers (money in the field's currency, e.g. 5000 for ₹5,000); date as YYYY-MM-DD; select as one of the field's `options`. null clears a value.",
+        "Only the fields of the record's pipeline can be set. Returns the record's values after the change.",
+      ].join("\n"),
+      inputSchema: z.object({
+        recordId: uuid("recordId"),
+        values: z.record(z.string().regex(/^x_[a-z0-9_]{1,60}$/, "a field key from crm_get_record's dealFields"), z.union([z.string(), z.number(), z.null()]))
+          .refine((value) => Object.keys(value).length > 0, "Name at least one field.")
+          .describe("Field key → new value (null clears)."),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async (input, ctx) =>
+      run(ctx, "crm:write", async (caller) => {
+        const result = await setRecordFieldValues(input.recordId, input.values, { actorRef: caller.actorRef });
+        return { recordId: result.recordId, values: result.custom, url: recordUrl(baseUrl, input.recordId) };
       }),
   );
 

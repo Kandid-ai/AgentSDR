@@ -63,6 +63,7 @@ export const ACTION_GROUP_LABELS = {
   follow_up: "Follow-up due",
   classification: "Confirm classification",
   task: "Task due",
+  stuck: "Stuck in stage",
   next_step: "Needs a next step",
   meeting_outcome: "Did they show up?",
   referral: "Referral to review",

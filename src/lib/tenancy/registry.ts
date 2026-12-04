@@ -51,6 +51,7 @@ export const SCOPED_TABLES: readonly ScopedTable[] = [
   snake("crm_referrals"),
   snake("crm_board_views"),
   snake("crm_record_tasks"),
+  snake("crm_record_fields"),
   // Legacy email CRM (Master Inbox)
   snake("crm_leads"),
   snake("crm_notes"),

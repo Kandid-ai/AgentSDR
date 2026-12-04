@@ -34,6 +34,19 @@ describe("crmActionGroupSql", () => {
     expect(sql.indexOf("else 'next_step'")).toBeGreaterThan(followUp);
   });
 
+  test("a record stuck past its stage's limit is its own group, after a task and before the schedule", () => {
+    const { sql } = new PgDialect().sqlToQuery(crmActionGroupSql(crmRecords));
+    expect(sql).toContain("stuck_stage.stale_after_days is not null");
+    expect(sql).toContain("stuck_record.stage_entered_at <= now() - make_interval(days => stuck_stage.stale_after_days)");
+    expect(sql).toContain("later_task.status = 'open' and later_task.due_at > now()");
+    const task = sql.indexOf("then 'task'");
+    const stuck = sql.indexOf("then 'stuck'");
+    expect(stuck).toBeGreaterThan(task);
+    expect(sql.lastIndexOf("then 'follow_up'")).toBeGreaterThan(stuck);
+    const actionable = new PgDialect().sqlToQuery(crmActionableSql(crmRecords)).sql;
+    expect(actionable).toContain('"crm_records"."id" in (select stuck_record.id');
+  });
+
   test("a human-run pipeline's record with nothing next is in the queue", () => {
     const { sql } = new PgDialect().sqlToQuery(crmActionableSql(crmRecords));
     expect(sql).toContain("human_pipeline.ai_moves_stages = false");
@@ -50,5 +63,6 @@ describe("action groups", () => {
       expect(ACTION_GROUP_LABELS[group] as string).toBe(CRM_ACTION_GROUP_LABELS[group]);
     }
     expect(CRM_ACTION_GROUP_LABELS.task).toBe("Task due");
+    expect(CRM_ACTION_GROUPS.indexOf("stuck")).toBe(CRM_ACTION_GROUPS.indexOf("task") + 1);
   });
 });

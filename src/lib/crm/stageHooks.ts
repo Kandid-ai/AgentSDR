@@ -11,6 +11,12 @@
  * active definition of the new stage is created, due now + due_after_minutes,
  * assigned to the record's owner.
  *
+ * Deal fields (dealFields.server.ts fillDealFieldsOnStageInTransaction): a
+ * date field that fills on entering this stage gets today's date when the
+ * record has none. (`stage_entered_at` itself is set by the stage write's own
+ * UPDATE — records.ts stageEnteredAtOnWrite — so it is right even for a write
+ * that never reaches this hook.)
+ *
  * Call requested (callRequested.server.ts): after its tasks exist, the AI's
  * follow-ups stop, the number in their reply is saved and written into the
  * "Call them" task with their words, and a person is emailed.
@@ -26,6 +32,7 @@ import type { CrmEventActor } from "./events";
 import type { CrmTransaction } from "./repository";
 import { crmSubcategories } from "./schema";
 import { applyStageTasksInTransaction } from "./tasks";
+import { fillDealFieldsOnStageInTransaction } from "./dealFields.server";
 
 export type RecordStageEnteredInput = {
   recordId: string;
@@ -45,6 +52,12 @@ export async function onRecordStageEnteredInTransaction(
   if (input.previousSubcategoryId === input.subcategoryId) return;
   await applyStageTasksInTransaction(tx, input.recordId);
   if (!input.subcategoryId) return;
+  await fillDealFieldsOnStageInTransaction(tx, {
+    recordId: input.recordId,
+    subcategoryId: input.subcategoryId,
+    actorType: input.actorType,
+    actorRef: input.actorRef,
+  });
   // The record's own stage (its pipeline is in scope through the record).
   const [stage] = await tx.select({ key: crmSubcategories.key }).from(crmSubcategories)
     .where(eq(crmSubcategories.id, input.subcategoryId)).limit(1);

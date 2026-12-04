@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { inOrg } from "@/lib/tenancy/scope";
 import { ensureCrmDefaults } from "./defaults";
 import { handoffTargetIssue } from "./pipelineRules";
+import { parseStaleAfterDays } from "./dealFields";
 import {
   CrmRequestError,
   crmRequestErrorResponse,
@@ -310,6 +311,8 @@ export type UpdateSubcategoryInput = {
   active?: boolean;
   /** A stage of ANOTHER active pipeline that reaching this one moves the record into; null clears it. */
   handoffSubcategoryId?: string | null;
+  /** "Flag as stuck after N days" (1–365); null = no limit. docs/crm/deal-fields-plan.md. */
+  staleAfterDays?: number | null;
 };
 
 export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryInput {
@@ -323,6 +326,7 @@ export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryIn
     "stageRank",
     "active",
     "handoffSubcategoryId",
+    "staleAfterDays",
   ]);
   const parsed: UpdateSubcategoryInput = {};
   if (value.name !== undefined) parsed.name = parseRequiredText(value.name, "name", 120);
@@ -336,6 +340,11 @@ export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryIn
   if (value.active !== undefined) parsed.active = parseBoolean(value.active, "active");
   if (value.handoffSubcategoryId !== undefined) {
     parsed.handoffSubcategoryId = value.handoffSubcategoryId === null ? null : parseUuid(value.handoffSubcategoryId, "handoffSubcategoryId");
+  }
+  if (value.staleAfterDays !== undefined) {
+    const stale = parseStaleAfterDays(value.staleAfterDays);
+    if (!stale.ok) throw new CrmConfigurationValidationError(stale.error);
+    parsed.staleAfterDays = stale.value;
   }
   if (Object.keys(parsed).length === 0) {
     throw new CrmConfigurationValidationError("At least one editable field is required");

@@ -53,6 +53,8 @@ import { RecordBody } from "./CrmSkeletons";
 import { asList, asObject, crmFetch, displayName, errorMessage, formatDate, relativeDate } from "./crm-utils";
 import { ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, FollowUpDialog, followUpSuccessMessage, DraftMeetingChip, RegenerateDraftDialog, humanize } from "./ActionRowTools";
 import { ReferralCard } from "./ReferralCard";
+import { DealFieldsCard } from "./DealFieldsCard";
+import { daysInStage, isPastStaleLimit, stageAgeLabel, type CrmRecordDealFields, type DealFieldValues } from "@/lib/crm/dealFields";
 import { RecordMeetingsCard } from "@/components/meetings/RecordMeetingsCard";
 import { CRM_CLOSE_OUTCOME_LABELS, isCrmCloseOutcome } from "@/lib/crm/closeReasons";
 import type { CrmRecordTask } from "@/lib/crm/pipelineTypes";
@@ -70,6 +72,8 @@ import { isCallFollowUpRecord } from "@/lib/crm/lastCall";
 type RecordAction = (path: string, body?: Data, method?: string, success?: string, onError?: (message: string) => void) => Promise<boolean>;
 
 type Data = Record<string, unknown>;
+/** The workspace as loaded: a record plus its deal fields (GET /api/crm/records/:id). */
+type RecordWorkspace = Data & Partial<CrmRecordDealFields>;
 type Channel = "email" | "linkedin" | "whatsapp";
 type TimelineFilter = "all" | Channel;
 
@@ -154,7 +158,7 @@ function channelIcon(channel: unknown, className = "size-4") {
  * rather than the window.
  */
 export default function CrmRecordClient({ recordId, variant = "page" }: { recordId: string; variant?: "page" | "modal" }) {
-  const [data, setData] = useState<Data>({});
+  const [data, setData] = useState<RecordWorkspace>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [workspaceRef, workspaceHeight] = useWorkspaceHeight<HTMLDivElement>(Boolean(data.id));
@@ -256,6 +260,10 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
     ? [closeOutcome ? CRM_CLOSE_OUTCOME_LABELS[closeOutcome] : "Closed", text(data.closedReason)].filter(Boolean).join(" · ")
     : null;
   const tasks = asList<CrmRecordTask>(data.tasks);
+  const dealFields = data.fields ?? [];
+  const stageName = text(data.subcategory);
+  const stageDays = stageName ? daysInStage(data.stageEnteredAt) : null;
+  const stageStuck = isPastStaleLimit(stageDays, data.staleAfterDays);
 
   const referrals = asList<Referral>(data.referrals);
   const pendingReferral = referrals.some((referral) => referral.status === "pending");
@@ -309,6 +317,10 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
         stage={<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <ClassificationSelect record={data} categories={categories} onAction={mutate} />
           {pipelineName && <PipelineName name={pipelineName} />}
+          {stageDays !== null && <span
+            className={cn("text-paragraph-xs", stageStuck ? "text-error-base" : "text-text-sub-600")}
+            title={stageStuck ? `Past this stage's stuck limit of ${data.staleAfterDays} days` : undefined}
+          >{stageAgeLabel(stageName, stageDays)}</span>}
           <MovePipelineMenu record={data} currentPipelineId={recordPipelineId || null} pipelines={pipelines} onAction={mutate} />
           <OwnerPicker record={data} members={members} onAction={mutate} />
         </div>}
@@ -343,6 +355,13 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
         <div className="order-4 space-y-5 empty:hidden">
           {!pendingReferral && referralCard}
           <RecordTasksCard recordId={recordId} tasks={tasks} onAction={mutate} />
+          <DealFieldsCard
+            recordId={recordId}
+            fields={dealFields}
+            values={data.custom ?? {}}
+            onChange={(custom: DealFieldValues) => { setData((current) => ({ ...current, custom })); }}
+            onSaved={() => announceRecordChanged(recordId)}
+          />
           <RecordMeetingsCard
             meetings={asList<Data>(data.meetings)}
             linkSentCount={Number(data.bookingLinkSentCount ?? 0)}

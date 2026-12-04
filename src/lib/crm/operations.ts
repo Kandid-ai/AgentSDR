@@ -8,6 +8,7 @@ import {
   findClassificationInOrg,
   lockCrmRecord,
   setRecordClassificationInTransaction,
+  stageEnteredAtOnWrite,
   type CrmRecord,
   transitionWorkflowInTransaction,
 } from "./records";
@@ -440,6 +441,8 @@ export async function moveRecordToPipelineInTransaction(tx: CrmTransaction, inpu
     pipelineId: target.pipeline.id,
     categoryKey,
     subcategoryId: target.subcategory.id,
+    // Another pipeline's stage: always a change.
+    stageEnteredAt: now,
     categorySource: "human",
     categoryLocked: categoryKey === "customer",
     // Only an unanswered reply needs a person now; otherwise the move itself
@@ -680,6 +683,7 @@ export async function undoClassification(input: {
     const [updated] = await tx.update(crmRecords).set({
       categoryKey: classification.previousCategoryKey,
       subcategoryId: classification.previousSubcategoryId,
+      stageEnteredAt: stageEnteredAtOnWrite(classification.previousSubcategoryId),
       categorySource: classification.previousCategoryKey ? "human" : null,
       categoryLocked: classification.previousCategoryKey === "customer",
       workflowState: "action_required",

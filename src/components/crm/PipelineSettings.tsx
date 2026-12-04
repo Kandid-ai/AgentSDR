@@ -15,6 +15,7 @@ import { cn } from "@/utils/cn";
 import type { CrmMember, CrmPipelineSummary, CrmStageTask, CrmUpdatePipelineRequest } from "@/lib/crm/pipelineTypes";
 import { asList, asObject, crmFetch, errorMessage } from "./crm-utils";
 import { memberName } from "./PipelineControls";
+import { parseStaleAfterDays, STALE_AFTER_DAYS_MAX } from "@/lib/crm/dealFields";
 
 type Data = Record<string, unknown>;
 
@@ -189,6 +190,9 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
   const [targets, setTargets] = useState<{ pipeline: CrmPipelineSummary; stages: Data[] }[] | null>(null);
   const [tasks, setTasks] = useState<CrmStageTask[] | null>(null);
   const [error, setError] = useState("");
+  const savedStale = typeof stage.staleAfterDays === "number" ? stage.staleAfterDays : null;
+  const [stale, setStale] = useState(savedStale === null ? "" : String(savedStale));
+  const [staleSaved, setStaleSaved] = useState<number | null>(savedStale);
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState("1");
@@ -217,6 +221,16 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
       await crmFetch(`/subcategories/${stageId}`, { method: "PATCH", body: JSON.stringify({ handoffSubcategoryId: value || null }) });
       await onChanged();
     } catch (cause) { setHandoff(previous); setError(errorMessage(cause)); }
+  };
+  const staleParsed = stale.trim() === "" ? ({ ok: true, value: null } as const) : parseStaleAfterDays(Number(stale));
+  const saveStale = async () => {
+    if (!staleParsed.ok || staleParsed.value === staleSaved) return;
+    setError("");
+    try {
+      await crmFetch(`/subcategories/${stageId}`, { method: "PATCH", body: JSON.stringify({ staleAfterDays: staleParsed.value }) });
+      setStaleSaved(staleParsed.value);
+      await onChanged();
+    } catch (cause) { setError(errorMessage(cause)); }
   };
   const minutes = Math.round(Number(amount) * UNIT_MINUTES[unit]);
   const canAdd = title.trim().length > 0 && amount.trim() !== "" && Number.isFinite(minutes) && minutes >= 0 && !busy;
@@ -251,6 +265,17 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
             </Select.Content>
           </Select.Root>
           <p className="text-paragraph-xs text-text-sub-600">When a lead reaches this stage it moves on to that stage of the other pipeline.</p>
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="text-label-sm text-text-strong-950">Flag as stuck after</p>
+          <div className="flex items-center gap-2">
+            <Input.Root size="xsmall" className="w-20" hasError={!staleParsed.ok}>
+              <Input.Wrapper><Input.Input type="number" min={1} max={STALE_AFTER_DAYS_MAX} step={1} value={stale} placeholder="Off" aria-label="Flag as stuck after days" onChange={(event) => setStale(event.target.value)} onBlur={() => void saveStale()} /></Input.Wrapper>
+            </Input.Root>
+            <span className="text-paragraph-sm text-text-sub-600">days</span>
+          </div>
+          <p className={cn("text-paragraph-xs", staleParsed.ok ? "text-text-sub-600" : "text-error-base")}>{staleParsed.ok ? "Past this, the record shows in Action required as \u201cStuck in this stage for N days\u201d until it moves, gets a task due later, or is closed. Empty = no limit." : staleParsed.error}</p>
         </div>
 
         <div className="space-y-2">

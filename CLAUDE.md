@@ -436,6 +436,23 @@ Contact; a due task is the Action required group `task`. Closing needs an
 outcome + reason (`closeReasons.ts`). `scripts/apply-crm-pipeline-template.ts`
 sets up Pre-demo → Onboarding → Customers for an organization.
 
+**Deal fields and days in stage** (docs/crm/deal-fields-plan.md). An
+organization's own record fields live in `crm_record_fields` (their own
+registry, NOT the lead columns one): key `x_<slug>` (immutable), type
+text / long_text / number / money / date / url / select, `pipeline_ids`
+(null = all), and for dates `fill_on_stage_id` (today on entering that stage
+when empty, `stageHooks.ts`). Values are `crm_records.custom` (jsonb), written
+only through `setRecordFieldValues` (`dealFields.server.ts`): every key must
+match the registry and every value its type (`dealFields.ts`, pure, tested).
+`crm_records.stage_entered_at` is set by every stage write's own UPDATE
+(`stageEnteredAtOnWrite`; a pipeline move sets it outright) — a new stage
+write must do the same. `crm_subcategories.stale_after_days` puts a record
+past it, with no open task due later, in the Action required group `stuck`
+("Stuck in <stage> for N days", `crmStuckSql`, after `task`). Funnel list
+columns `inStage` and `field:<key>`; MCP `crm_update_fields`.
+`scripts/add-crm-deal-fields.ts` is the migration,
+`scripts/apply-crm-deal-fields-template.ts` Kandid's fields and limits.
+
 An **out-of-office** reply needs no answer and never reaches Action required
 (`src/lib/crm/outOfOffice.ts`). Ingest still stops the person's outreach on
 arrival, but first writes down what it stopped (`outreach.paused_by_reply`

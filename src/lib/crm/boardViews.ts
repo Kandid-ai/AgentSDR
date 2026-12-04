@@ -11,6 +11,8 @@
  * "statuses" are the pipeline's needs_action / waiting / exhausted.
  */
 
+import { isDealFieldColumnKey, type DealFieldColumnKey } from "./dealFields";
+
 export const BOARD_STATUSES = ["needs_action", "waiting", "exhausted"] as const;
 export type BoardStatus = (typeof BOARD_STATUSES)[number];
 
@@ -62,19 +64,35 @@ export const LIST_COLUMNS = [
   { key: "channel", label: "Channel", detail: "Email, LinkedIn or WhatsApp" },
   { key: "nextMeeting", label: "Next meeting", detail: "When the next meeting is, with Join" },
   { key: "lastMeeting", label: "Last meeting", detail: "When the last meeting was, whether they showed up, and its recording" },
+  { key: "inStage", label: "In stage", detail: "How long the lead has been in its stage; red past the stage's stuck limit" },
 ] as const;
-export type ListColumnKey = (typeof LIST_COLUMNS)[number]["key"];
-const LIST_COLUMN_KEYS: readonly ListColumnKey[] = LIST_COLUMNS.map((column) => column.key);
+/** A fixed column (LIST_COLUMNS). */
+export type StaticListColumnKey = (typeof LIST_COLUMNS)[number]["key"];
+/**
+ * A list column: a fixed one, or `field:<key>` for one of the organization's
+ * deal fields (dealFields.ts). A field column whose field was archived or
+ * removed simply renders nothing; the key stays valid so a view keeps it.
+ */
+export type ListColumnKey = StaticListColumnKey | DealFieldColumnKey;
+const LIST_COLUMN_KEYS: readonly StaticListColumnKey[] = LIST_COLUMNS.map((column) => column.key);
+
+export function isStaticListColumnKey(key: string): key is StaticListColumnKey {
+  return oneOf(key, LIST_COLUMN_KEYS);
+}
 
 /** The Funnel list's columns until a view picks its own. */
 export const DEFAULT_LIST_COLUMNS: readonly ListColumnKey[] = ["stage", "nextStep", "nextStepDue", "reply", "draft", "status"];
 /** Action required's columns until the viewer picks their own. */
 export const DEFAULT_ACTIONS_COLUMNS: readonly ListColumnKey[] = ["stage", "nextStep", "reply", "draft"];
 
-/** A stored column list: unknown and repeated keys dropped, order kept; not a list = `fallback`. */
+/**
+ * A stored column list: unknown and repeated keys dropped, order kept; not a
+ * list = `fallback`. Deal field columns (`field:x_<slug>`) are kept by shape;
+ * whether the field still exists is the renderer's business.
+ */
 export function normalizeListColumns(value: unknown, fallback: readonly ListColumnKey[] = DEFAULT_LIST_COLUMNS): ListColumnKey[] {
   if (!Array.isArray(value)) return [...fallback];
-  return [...new Set(value.filter((key): key is ListColumnKey => oneOf(key, LIST_COLUMN_KEYS)))];
+  return [...new Set(value.filter((key): key is ListColumnKey => oneOf(key, LIST_COLUMN_KEYS) || isDealFieldColumnKey(key)))].slice(0, 60);
 }
 
 export type BoardFilters = {

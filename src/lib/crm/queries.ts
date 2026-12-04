@@ -37,7 +37,9 @@ import { FOLLOW_UP_EVENT, followUpFromEventData, isFollowUpNoteCurrent, type Fol
 import type { CrmActionGroup } from "./actionGroups";
 import { referralsWithEmailOptions } from "./referrals";
 import type { ReferralSummary } from "./referralTypes";
-import { crmActionableSql, crmActionGroupSql, fathomWaitSql } from "./actionGroups.server";
+import { crmActionableSql, crmActionGroupSql, crmStuckDaysSql, fathomWaitSql } from "./actionGroups.server";
+import { stuckLabel, type CrmActionRowDealFields, type CrmRecordDealFields } from "./dealFields";
+import { listDealFields } from "./dealFields.server";
 import { calendarEvents, callRecordings, memberConnections } from "@/lib/meetings/schema";
 import { listRecordTasks } from "./tasks";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
@@ -240,7 +242,7 @@ export async function countCrmActionGroups(
       select ${crmActionGroupSql(r)} as grp from crm_records r
        where r.organization_id = ${currentOrganizationId()} and ${crmActionableSql(r)}${pipelineCondition}${ownerCondition}
     ) grouped group by grp`)) as unknown as { grp: CrmActionGroup | null; total: number }[];
-  const counts = { reply: 0, follow_up: 0, classification: 0, task: 0, next_step: 0, meeting_outcome: 0, referral: 0, problem: 0 } satisfies Record<CrmActionGroup, number>;
+  const counts = { reply: 0, follow_up: 0, classification: 0, task: 0, stuck: 0, next_step: 0, meeting_outcome: 0, referral: 0, problem: 0 } satisfies Record<CrmActionGroup, number>;
   for (const row of rows) if (row.grp) counts[row.grp] = Number(row.total);
   return counts;
 }
@@ -442,6 +444,8 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       subcategory: crmSubcategories,
       stage: pipelineStage,
       pipeline: { id: crmPipelines.id, name: crmPipelines.name, aiMovesStages: crmPipelines.aiMovesStages },
+      // Days in the stage when the record is stuck past its stage's limit, else null.
+      stuckDays: crmStuckDaysSql({ id: crmRecords.id, stageEnteredAt: crmRecords.stageEnteredAt }),
     })
       .from(crmRecords)
       .innerJoin(people, eq(people.id, crmRecords.personId))
@@ -591,6 +595,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
     const draftStep = draft?.sequenceStepRunId ? draftStepByRunId.get(draft.sequenceStepRunId) ?? null : null;
     const aiChanged = Boolean(classification && !classification.acknowledgedAt);
     const nextTask = nextTaskByRecord.get(row.record.id) ?? null;
+    const stuckDays = row.stuckDays === null || row.stuckDays === undefined ? null : Number(row.stuckDays);
     // Same precedence as crmActionGroupSql: an error or a send to reconcile
     // first, then a meeting nobody has said they showed up to.
     const dueMeeting = row.record.workflowState !== "closed" ? dueMeetingByRecord.get(row.record.id) ?? null : null;
@@ -634,6 +639,8 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
             ? draftStep?.stepType === "follow_up" || (followUp && !draft.sequenceStepRunId) ? "Follow-up review" : "Reply review"
             : nextTask && new Date(nextTask.dueAt) <= new Date()
               ? `Task due: ${nextTask.title}`
+            : stuckDays !== null
+              ? stuckLabel(row.subcategory?.name ?? "this stage", stuckDays)
             : row.record.nextActionAt && row.record.nextActionAt <= new Date()
               // Due from WhatsApp Calling (calls/crmFollowUp.ts) — a call-only
               // record, with no reply on it: the rep calls or messages them;
@@ -657,6 +664,13 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       ownerUserId: row.record.ownerUserId,
       openTaskCount: openTaskCountByRecord.get(row.record.id) ?? 0,
       nextTask,
+      // CrmActionRowDealFields (dealFields.ts).
+      ...({
+        custom: row.record.custom ?? {},
+        stageEnteredAt: row.record.stageEnteredAt?.toISOString() ?? null,
+        staleAfterDays: row.subcategory?.staleAfterDays ?? null,
+        stuck: stuckDays,
+      } satisfies CrmActionRowDealFields),
       // NULL is genuinely "not classified yet", which is not the same thing as
       // the Other category — collapsing them is what hid 61 held records.
       category: row.record.categoryKey,
@@ -744,7 +758,7 @@ export async function getCrmRecordWorkspace(recordId: string) {
   const referralsRead = db.select().from(crmReferrals)
     .where(and(inOrg(crmReferrals), eq(crmReferrals.crmRecordId, recordId)))
     .orderBy(desc(crmReferrals.createdAt), asc(crmReferrals.id));
-  const [headers, conversations, messages, classifications, events, runs, drafts, stepRuns, citations, attempts, linkedinHistory, linkedinAccounts, emailOutreach, inboxHistory, meetings, referralRows, openTasks] = await Promise.all([
+  const [headers, conversations, messages, classifications, events, runs, drafts, stepRuns, citations, attempts, linkedinHistory, linkedinAccounts, emailOutreach, inboxHistory, meetings, referralRows, openTasks, dealFields] = await Promise.all([
     db.select({
       record: crmRecords,
       person: people,
@@ -840,6 +854,8 @@ export async function getCrmRecordWorkspace(recordId: string) {
     referralsRead,
     // The record's open tasks, the next due first (src/lib/crm/tasks.ts).
     listRecordTasks(recordId, { openOnly: true }),
+    // Deal fields (dealFields.ts); filtered to the record's pipeline below.
+    listDealFields(),
   ]);
   const header = headers[0];
   if (!header) throw new CrmNotFoundError("CRM record", recordId);
@@ -1079,6 +1095,13 @@ export async function getCrmRecordWorkspace(recordId: string) {
     pipeline: header.pipeline,
     /** Open tasks, the next due first (CrmRecordTask, pipelineTypes.ts). */
     tasks: openTasks,
+    // CrmRecordDealFields (dealFields.ts): values, days in stage and the fields this pipeline shows.
+    ...({
+      custom: header.record.custom ?? {},
+      stageEnteredAt: header.record.stageEnteredAt?.toISOString() ?? null,
+      staleAfterDays: header.subcategory?.staleAfterDays ?? null,
+      fields: dealFields.filter((field) => field.pipelineIds === null || field.pipelineIds.includes(header.record.pipelineId)),
+    } satisfies CrmRecordDealFields),
   };
 }
 

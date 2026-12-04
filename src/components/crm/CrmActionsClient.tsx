@@ -72,7 +72,9 @@ import { useRecordChanged } from "./recordEvents";
 import { publishRecordQueue, withdrawRecordQueue, type RecordQueue } from "./recordQueue";
 import { CRM_DUE_STATE_LABELS, type CrmDueState } from "@/lib/crm/stateMachine";
 import { CRM_ACTION_GROUP_LABELS, CRM_ACTION_GROUPS } from "@/lib/crm/actionGroups";
-import { DEFAULT_ACTIONS_COLUMNS, DEFAULT_LIST_COLUMNS, LIST_COLUMNS, type CardField, type ListColumnKey } from "@/lib/crm/boardViews";
+import { DEFAULT_ACTIONS_COLUMNS, DEFAULT_LIST_COLUMNS, LIST_COLUMNS, isStaticListColumnKey, type CardField, type ListColumnKey, type StaticListColumnKey } from "@/lib/crm/boardViews";
+import { daysInStage, formatDealFieldValue, formatStageDays, isDealFieldColumnKey, dealFieldKeyOfColumn, isPastStaleLimit, type DealField, type DealFieldValues } from "@/lib/crm/dealFields";
+import { useDealFields } from "./useDealFields";
 
 export type Data = Record<string, unknown>;
 export type Action = Data;
@@ -501,7 +503,7 @@ type RowsProps = {
 };
 
 /** Widths of the list's columns: fixed in rem, or flexible ones sharing what is left (with a floor). */
-const COLUMN_WIDTHS: Record<ListColumnKey, { rem: number } | { min: number }> = {
+const COLUMN_WIDTHS: Record<StaticListColumnKey, { rem: number } | { min: number }> = {
   stage: { rem: 11 },
   pipeline: { rem: 8 },
   owner: { rem: 8 },
@@ -516,20 +518,27 @@ const COLUMN_WIDTHS: Record<ListColumnKey, { rem: number } | { min: number }> = 
   channel: { rem: 7 },
   nextMeeting: { rem: 10.5 },
   lastMeeting: { rem: 10 },
+  inStage: { rem: 7.5 },
 };
-const COLUMN_LABELS = Object.fromEntries(LIST_COLUMNS.map((column) => [column.key, column.label])) as Record<ListColumnKey, string>;
+/** A deal field column's width. */
+const FIELD_COLUMN_WIDTH = { rem: 10 };
+function columnWidth(key: ListColumnKey): { rem: number } | { min: number } {
+  return isStaticListColumnKey(key) ? COLUMN_WIDTHS[key] : FIELD_COLUMN_WIDTH;
+}
+const COLUMN_LABELS = Object.fromEntries(LIST_COLUMNS.map((column) => [column.key, column.label])) as Record<StaticListColumnKey, string>;
 const LEAD_WIDTH = 15;
 
 /** The table's least width, so narrow screens scroll sideways rather than crush the columns. */
 function tableMinWidth(columns: readonly ListColumnKey[]): number {
   return columns.reduce((total, key) => {
-    const width = COLUMN_WIDTHS[key];
+    const width = columnWidth(key);
     return total + ("rem" in width ? width.rem : width.min);
   }, LEAD_WIDTH + 3 + 1);
 }
 
 export function ActionRows({ actions, categories, onActionsChange, pipeline, columns, refreshing, onMutated, empty, hasMore, onLoadMore }: RowsProps) {
   const shownColumns = columns ?? (pipeline ? DEFAULT_LIST_COLUMNS : DEFAULT_ACTIONS_COLUMNS);
+  const { fields: dealFields } = useDealFields();
   const router = useRouter();
   const [editingId, setEditingId] = useState("");
   // Read once per mount so the "follow-up overdue" arithmetic stays pure.
@@ -567,8 +576,9 @@ export function ActionRows({ actions, categories, onActionsChange, pipeline, col
           <Table.Row>
             <Table.Head scope="col" className="px-4" style={{ width: `${LEAD_WIDTH}rem` }}>Lead</Table.Head>
             {shownColumns.map((key) => {
-              const width = COLUMN_WIDTHS[key];
-              return <Table.Head key={key} scope="col" className={cn(key === "stage" || key === "reply" || key === "draft" ? "px-4" : "px-3")} style={"rem" in width ? { width: `${width.rem}rem` } : undefined}>{COLUMN_LABELS[key]}</Table.Head>;
+              const width = columnWidth(key);
+              const label = isStaticListColumnKey(key) ? COLUMN_LABELS[key] : dealFields.find((field) => field.key === dealFieldKeyOfColumn(key))?.name ?? "";
+              return <Table.Head key={key} scope="col" className={cn(key === "stage" || key === "reply" || key === "draft" ? "px-4" : "px-3")} style={"rem" in width ? { width: `${width.rem}rem` } : undefined}>{label}</Table.Head>;
             })}
             <Table.Head scope="col" className="w-12 px-2"><span className="sr-only">More actions</span></Table.Head>
           </Table.Row>
@@ -593,6 +603,7 @@ export function ActionRows({ actions, categories, onActionsChange, pipeline, col
             editing={editing}
             pipeline={pipeline}
             columns={shownColumns}
+            dealFields={dealFields}
             now={now}
             onOpen={() => router.push(id ? `/crm/records/${id}` : "/crm/actions")}
             onToggleEdit={() => setEditingId(editing ? "" : id)}
@@ -803,6 +814,9 @@ export function describeAction(action: Action, categories: Data[], pipeline: boo
     // The earliest upcoming meeting and the latest one that has happened (listCrmActions).
     nextMeeting: parseRowNextMeeting(action.nextMeeting),
     lastMeeting: parseRowLastMeeting(action.lastMeeting),
+    custom: asObject(action.custom) as DealFieldValues,
+    stageEnteredAt: typeof action.stageEnteredAt === "string" ? action.stageEnteredAt : null,
+    staleAfterDays: typeof action.staleAfterDays === "number" ? action.staleAfterDays : null,
     referral: (action.referral ?? null) as ReferralSummary | null,
     inboundAnswered: Boolean(action.inboundAnswered),
     followUpNote, latestReplyFull, latestReply, lastCall, draft, draftFull, draftReply, editable, repliedAt, hasReply, sequenceLabel, stepLabel, sendableDraft, draftState,
@@ -811,6 +825,24 @@ export function describeAction(action: Action, categories: Data[], pipeline: boo
 }
 
 type Row = ReturnType<typeof describeAction>;
+
+/** How long the lead has been in its stage; red once past the stage's stuck limit. */
+function InStageCell({ stageEnteredAt, staleAfterDays }: { stageEnteredAt: string | null; staleAfterDays: number | null }) {
+  const days = daysInStage(stageEnteredAt);
+  if (days === null) return <span className="text-paragraph-sm text-text-soft-400">—</span>;
+  const stuck = isPastStaleLimit(days, staleAfterDays);
+  return <p className={cn("truncate text-paragraph-sm tabular-nums", stuck ? "text-error-base" : "text-text-sub-600")} title={stuck ? `Stuck: limit ${staleAfterDays} days` : undefined}>{formatStageDays(days)}</p>;
+}
+
+/** One deal field's value in a list cell; nothing for an unknown or archived field. */
+function DealFieldCell({ field, value }: { field: DealField | undefined; value: unknown }) {
+  const text = field ? formatDealFieldValue(field, value) : "";
+  if (!field || !text) return <span className="text-paragraph-sm text-text-soft-400">—</span>;
+  if (field.type === "url" && typeof value === "string") {
+    return <a href={value} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} className="block truncate text-paragraph-sm text-primary-base hover:underline" title={value}>{text}</a>;
+  }
+  return <p className={cn("truncate text-paragraph-sm text-text-sub-600", field.type === "number" || field.type === "money" ? "tabular-nums" : "")} title={text}>{text}</p>;
+}
 
 /**
  * Warm the record page once the pointer has rested on a row: the route shell
@@ -968,13 +1000,14 @@ function sendDraft(row: Row, onMutate: RowMutation) {
   void onMutate(`/drafts/${String(editable.id)}/send`, { revision: Number(editable.revision ?? 1) }, "POST", "Reply queued for sending");
 }
 
-function ActionRow({ action, categories, busy, editing, pipeline, columns, now, onOpen, onToggleEdit, onMutate, onClassify, onRefresh }: {
+function ActionRow({ action, categories, busy, editing, pipeline, columns, dealFields, now, onOpen, onToggleEdit, onMutate, onClassify, onRefresh }: {
   action: Action;
   categories: Data[];
   busy: boolean;
   editing: boolean;
   pipeline?: boolean;
   columns: readonly ListColumnKey[];
+  dealFields: readonly DealField[];
   now: number;
   onOpen: () => void;
   onToggleEdit: () => void;
@@ -998,6 +1031,11 @@ function ActionRow({ action, categories, busy, editing, pipeline, columns, now, 
   const companyColumn = columns.includes("company");
 
   const cell = (key: ListColumnKey) => {
+    if (!isStaticListColumnKey(key)) {
+      const fieldKey = isDealFieldColumnKey(key) ? dealFieldKeyOfColumn(key) : "";
+      const field = dealFields.find((item) => item.key === fieldKey);
+      return <Table.Cell key={key} className="px-3 py-3"><DealFieldCell field={field} value={field ? row.custom[field.key] : undefined} /></Table.Cell>;
+    }
     switch (key) {
       // Only the controls inside stay out of the row's click (data-row-tools
       // on ClassificationCell); the cell's empty space opens the record like
@@ -1051,6 +1089,7 @@ function ActionRow({ action, categories, busy, editing, pipeline, columns, now, 
           <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
         </p> : <span className="text-paragraph-sm text-text-soft-400">—</span>}
       </Table.Cell>;
+      case "inStage": return <Table.Cell key={key} className="px-3 py-3"><InStageCell stageEnteredAt={row.stageEnteredAt} staleAfterDays={row.staleAfterDays} /></Table.Cell>;
       case "nextMeeting": return <Table.Cell key={key} className="px-3 py-3"><NextMeetingCell meeting={row.nextMeeting} /></Table.Cell>;
       case "lastMeeting": return <Table.Cell key={key} className="px-3 py-3"><LastMeetingCell meeting={row.lastMeeting} /></Table.Cell>;
       case "channel": {

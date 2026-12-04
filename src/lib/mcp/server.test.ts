@@ -62,6 +62,7 @@ describe("AgentSDR MCP server", () => {
       "crm_set_do_not_contact",
       "crm_snooze",
       "crm_update_draft",
+      "crm_update_fields",
       "crm_write_draft",
     ]);
     for (const tool of tools) {

@@ -93,6 +93,7 @@
               "crm/overview",
               "crm/action-required",
               "crm/tasks",
+              "crm/deal-fields",
               "crm/pipeline",
               "crm/sequences",
               "crm/knowledge"

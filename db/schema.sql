@@ -1753,6 +1753,31 @@ CREATE TABLE public.crm_pipelines (
 );
 
 --
+-- Name: crm_record_fields; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.crm_record_fields (
+    organization_id uuid NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    key text NOT NULL,
+    name text NOT NULL,
+    type text NOT NULL,
+    config jsonb DEFAULT '{}'::jsonb NOT NULL,
+    pipeline_ids uuid[],
+    fill_on_stage_id uuid,
+    "position" double precision DEFAULT 0 NOT NULL,
+    archived_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT crm_record_fields_config_chk CHECK ((jsonb_typeof(config) = 'object'::text)),
+    CONSTRAINT crm_record_fields_fill_on_stage_type_chk CHECK (((fill_on_stage_id IS NULL) OR (type = 'date'::text))),
+    CONSTRAINT crm_record_fields_key_chk CHECK ((key ~ '^x_[a-z0-9_]{1,60}$'::text)),
+    CONSTRAINT crm_record_fields_name_chk CHECK (((length(btrim(name)) > 0) AND (length(name) <= 80))),
+    CONSTRAINT crm_record_fields_pipelines_chk CHECK (((pipeline_ids IS NULL) OR (cardinality(pipeline_ids) > 0))),
+    CONSTRAINT crm_record_fields_type_chk CHECK ((type = ANY (ARRAY['text'::text, 'long_text'::text, 'number'::text, 'money'::text, 'date'::text, 'url'::text, 'select'::text])))
+);
+
+--
 -- Name: crm_record_sequence_overrides; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1821,6 +1846,8 @@ CREATE TABLE public.crm_records (
     booking_link_sent_count integer DEFAULT 0 NOT NULL,
     owner_user_id uuid,
     close_outcome text,
+    custom jsonb DEFAULT '{}'::jsonb NOT NULL,
+    stage_entered_at timestamp with time zone,
     CONSTRAINT crm_records_active_channel_chk CHECK (((active_channel IS NULL) OR (active_channel = ANY (ARRAY['email'::text, 'linkedin'::text, 'whatsapp'::text])))),
     CONSTRAINT crm_records_category_lock_chk CHECK (((category_locked IS FALSE) OR (NOT (category_key IS DISTINCT FROM 'customer'::text)))),
     CONSTRAINT crm_records_category_source_chk CHECK (((category_source IS NULL) OR (category_source = ANY (ARRAY['ai'::text, 'human'::text, 'integration'::text])))),
@@ -1828,6 +1855,7 @@ CREATE TABLE public.crm_records (
     CONSTRAINT crm_records_close_outcome_chk CHECK (((close_outcome IS NULL) OR (close_outcome = ANY (ARRAY['lost'::text, 'churned'::text, 'discarded'::text])))),
     CONSTRAINT crm_records_closed_reason_chk CHECK (((closed_reason IS NULL) OR (length(btrim(closed_reason)) > 0))),
     CONSTRAINT crm_records_context_version_chk CHECK ((context_version >= 0)),
+    CONSTRAINT crm_records_custom_object_chk CHECK ((jsonb_typeof(custom) = 'object'::text)),
     CONSTRAINT crm_records_subcategory_category_chk CHECK (((subcategory_id IS NULL) OR (category_key IS NOT NULL))),
     CONSTRAINT crm_records_workflow_state_chk CHECK ((workflow_state = ANY (ARRAY['unclassified'::text, 'classifying'::text, 'action_required'::text, 'waiting'::text, 'idle'::text, 'paused'::text, 'closed'::text, 'error'::text])))
 );
@@ -2096,11 +2124,13 @@ CREATE TABLE public.crm_subcategories (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     stage_rank integer,
     handoff_subcategory_id uuid,
+    stale_after_days integer,
     CONSTRAINT crm_subcategories_handoff_not_self_chk CHECK (((handoff_subcategory_id IS NULL) OR (handoff_subcategory_id <> id))),
     CONSTRAINT crm_subcategories_key_chk CHECK ((key ~ '^[a-z][a-z0-9_]*$'::text)),
     CONSTRAINT crm_subcategories_name_chk CHECK ((length(btrim(name)) > 0)),
     CONSTRAINT crm_subcategories_sort_order_chk CHECK ((sort_order >= 0)),
-    CONSTRAINT crm_subcategories_stage_rank_chk CHECK (((stage_rank IS NULL) OR (stage_rank >= 1)))
+    CONSTRAINT crm_subcategories_stage_rank_chk CHECK (((stage_rank IS NULL) OR (stage_rank >= 1))),
+    CONSTRAINT crm_subcategories_stale_after_days_chk CHECK (((stale_after_days IS NULL) OR (stale_after_days > 0)))
 );
 
 --
@@ -3561,6 +3591,13 @@ ALTER TABLE ONLY public.crm_pipelines
     ADD CONSTRAINT crm_pipelines_pkey PRIMARY KEY (id);
 
 --
+-- Name: crm_record_fields crm_record_fields_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_record_fields
+    ADD CONSTRAINT crm_record_fields_pkey PRIMARY KEY (id);
+
+--
 -- Name: crm_record_sequence_overrides crm_record_sequence_overrides_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4709,6 +4746,24 @@ CREATE INDEX crm_pipelines_org_position_idx ON public.crm_pipelines USING btree 
 --
 
 CREATE INDEX crm_pipelines_organization_idx ON public.crm_pipelines USING btree (organization_id);
+
+--
+-- Name: crm_record_fields_fill_on_stage_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_record_fields_fill_on_stage_idx ON public.crm_record_fields USING btree (fill_on_stage_id) WHERE (fill_on_stage_id IS NOT NULL);
+
+--
+-- Name: crm_record_fields_org_key_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX crm_record_fields_org_key_uq ON public.crm_record_fields USING btree (organization_id, key);
+
+--
+-- Name: crm_record_fields_org_position_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_record_fields_org_position_idx ON public.crm_record_fields USING btree (organization_id, "position");
 
 --
 -- Name: crm_record_sequence_overrides_active_uq; Type: INDEX; Schema: public; Owner: -
@@ -6300,6 +6355,20 @@ ALTER TABLE ONLY public.crm_pipelines
 
 ALTER TABLE ONLY public.crm_pipelines
     ADD CONSTRAINT crm_pipelines_organization_fk FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE RESTRICT;
+
+--
+-- Name: crm_record_fields crm_record_fields_fill_on_stage_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_record_fields
+    ADD CONSTRAINT crm_record_fields_fill_on_stage_fk FOREIGN KEY (fill_on_stage_id) REFERENCES public.crm_subcategories(id) ON DELETE SET NULL;
+
+--
+-- Name: crm_record_fields crm_record_fields_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_record_fields
+    ADD CONSTRAINT crm_record_fields_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
 
 --
 -- Name: crm_record_sequence_overrides crm_record_sequence_overrides_record_fk; Type: FK CONSTRAINT; Schema: public; Owner: -

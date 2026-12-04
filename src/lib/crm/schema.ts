@@ -2,10 +2,12 @@ import type { CrmCloseOutcome } from "./closeReasons";
 import type { CrmDraftMeetingAction } from "./calendar";
 import type { CrmChannel } from "./channels";
 import type { AiInstructionBlock } from "./ai/instructions";
+import type { DealFieldConfig, DealFieldType, DealFieldValues } from "./dealFields";
 import {
   type AnyPgColumn,
   boolean,
   check,
+  doublePrecision,
   foreignKey,
   index,
   integer,
@@ -121,6 +123,12 @@ export const crmSubcategories = pgTable(
      * hop only. scripts/add-crm-multi-pipeline.ts; see stageHooks.ts.
      */
     handoffSubcategoryId: uuid("handoff_subcategory_id"),
+    /**
+     * "Flag as stuck after N days": a record in this stage longer than this is
+     * in Action required as `stuck` (actionGroups.server.ts crmStuckSql).
+     * NULL = no limit. scripts/add-crm-deal-fields.ts.
+     */
+    staleAfterDays: integer("stale_after_days"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -130,6 +138,7 @@ export const crmSubcategories = pgTable(
       foreignColumns: [crmPipelines.id],
       name: "crm_subcategories_pipeline_fk",
     }).onDelete("restrict"),
+    check("crm_subcategories_stale_after_days_chk", sql`${table.staleAfterDays} IS NULL OR ${table.staleAfterDays} > 0`),
     foreignKey({
       columns: [table.handoffSubcategoryId],
       foreignColumns: [table.id],
@@ -349,6 +358,18 @@ export const crmRecords = pgTable(
     ownerUserId: uuid("owner_user_id"),
     /** Why it closed, beside closed_reason; kept on reopen like closed_reason. */
     closeOutcome: text("close_outcome").$type<CrmCloseOutcome>(),
+    /**
+     * Deal field values by key (crm_record_fields, dealFields.ts). Written only
+     * after each key matched the organization's registry.
+     * scripts/add-crm-deal-fields.ts.
+     */
+    custom: jsonb("custom").$type<DealFieldValues>().notNull().default({}),
+    /**
+     * When subcategory_id last changed (every stage write sets it; see
+     * records.ts stageEnteredAtOnWrite). Drives "In <stage> · N days" and the
+     * `stuck` action group.
+     */
+    stageEnteredAt: timestamp("stage_entered_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -419,6 +440,7 @@ export const crmRecords = pgTable(
       "crm_records_closed_reason_chk",
       sql`${table.closedReason} IS NULL OR length(btrim(${table.closedReason})) > 0`,
     ),
+    check("crm_records_custom_object_chk", sql`jsonb_typeof(${table.custom}) = 'object'`),
   ],
 );
 
@@ -1497,3 +1519,52 @@ export type CrmStageTask = typeof crmStageTasks.$inferSelect;
 export type NewCrmStageTask = typeof crmStageTasks.$inferInsert;
 export type CrmRecordTask = typeof crmRecordTasks.$inferSelect;
 export type NewCrmRecordTask = typeof crmRecordTasks.$inferInsert;
+
+/**
+ * An organization's deal fields (docs/crm/deal-fields-plan.md): values live in
+ * crm_records.custom under `key`. Scoped. scripts/add-crm-deal-fields.ts.
+ */
+export const crmRecordFields = pgTable(
+  "crm_record_fields",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** `x_<slug>`, generated from the first name, never changed. */
+    key: text("key").notNull(),
+    name: text("name").notNull(),
+    type: text("type").notNull().$type<DealFieldType>(),
+    config: jsonb("config").$type<DealFieldConfig>().notNull().default({}),
+    /** NULL = every pipeline. */
+    pipelineIds: uuid("pipeline_ids").array(),
+    /** Date fields: set to today when the record enters this stage and the value is empty. */
+    fillOnStageId: uuid("fill_on_stage_id"),
+    position: doublePrecision("position").notNull().default(0),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.fillOnStageId],
+      foreignColumns: [crmSubcategories.id],
+      name: "crm_record_fields_fill_on_stage_fk",
+    }).onDelete("set null"),
+    uniqueIndex("crm_record_fields_org_key_uq").on(table.organizationId, table.key),
+    index("crm_record_fields_org_position_idx").on(table.organizationId, table.position),
+    index("crm_record_fields_fill_on_stage_idx").on(table.fillOnStageId).where(sql`${table.fillOnStageId} IS NOT NULL`),
+    check("crm_record_fields_key_chk", sql`${table.key} ~ '^x_[a-z0-9_]{1,60}$'`),
+    check("crm_record_fields_name_chk", sql`length(btrim(${table.name})) > 0 AND length(${table.name}) <= 80`),
+    check(
+      "crm_record_fields_type_chk",
+      sql`${table.type} IN ('text', 'long_text', 'number', 'money', 'date', 'url', 'select')`,
+    ),
+    check("crm_record_fields_config_chk", sql`jsonb_typeof(${table.config}) = 'object'`),
+    check("crm_record_fields_pipelines_chk", sql`${table.pipelineIds} IS NULL OR cardinality(${table.pipelineIds}) > 0`),
+    check("crm_record_fields_fill_on_stage_type_chk", sql`${table.fillOnStageId} IS NULL OR ${table.type} = 'date'`),
+  ],
+);
+
+export type CrmRecordField = typeof crmRecordFields.$inferSelect;
+export type NewCrmRecordField = typeof crmRecordFields.$inferInsert;

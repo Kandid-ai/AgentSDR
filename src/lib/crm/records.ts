@@ -50,6 +50,20 @@ export function draftInOrg() {
   return inArray(crmDrafts.crmRecordId, db.select({ id: crmRecords.id }).from(crmRecords).where(inOrg(crmRecords)));
 }
 
+/**
+ * `stage_entered_at` for an UPDATE that writes `subcategory_id`: now() when the
+ * stage actually changes, else unchanged (docs/crm/deal-fields-plan.md). Every
+ * stage write in the CRM uses it — the person's move or correction, the AI's
+ * reading, an undo — and a pipeline move sets it outright; so "In <stage> ·
+ * N days" and the `stuck` group start counting at the change itself. Inside
+ * UPDATE … SET, the column on the right is the row's OLD value. The id is
+ * passed as text and cast, so null binds too.
+ */
+export function stageEnteredAtOnWrite(nextSubcategoryId: string | null): SQL<Date | null> {
+  return sql<Date | null>`case when ${crmRecords.subcategoryId} is distinct from ${nextSubcategoryId}::uuid
+    then now() else ${crmRecords.stageEnteredAt} end`;
+}
+
 export async function getCrmRecord(
   executor: CrmExecutor,
   recordId: string,
@@ -389,6 +403,7 @@ export async function setRecordClassificationInTransaction(
     .set({
       categoryKey: input.categoryKey,
       subcategoryId: input.subcategoryId,
+      stageEnteredAt: stageEnteredAtOnWrite(input.subcategoryId),
       categorySource: input.source,
       categoryLocked: input.categoryKey === "customer",
       workflowState: "action_required",
@@ -658,6 +673,7 @@ export async function recordAiClassificationInTransaction(
       ...(moved ? {
         categoryKey: input.categoryKey,
         subcategoryId: input.subcategoryId,
+        stageEnteredAt: stageEnteredAtOnWrite(input.subcategoryId),
         categorySource: "ai" as const,
         categoryLocked: false,
       } : {}),

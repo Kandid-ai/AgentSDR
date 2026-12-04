@@ -121,6 +121,14 @@ describe("normalizeListColumns", () => {
   });
 });
 
+describe("deal field and in-stage columns", () => {
+  test("inStage is a fixed column, field:<key> columns survive normalizing, junk field keys do not", () => {
+    expect(LIST_COLUMNS.map((column) => column.key)).toContain("inStage");
+    expect(normalizeListColumns(["stage", "inStage", "field:x_store_url", "field:x_plan", "field:x_plan", "field:DROP TABLE", "field:", "field:y_bad"]))
+      .toEqual(["stage", "inStage", "field:x_store_url", "field:x_plan"]);
+  });
+});
+
 describe("meeting columns and card field", () => {
   test("next and last meeting are list columns a person can pick, not shown by default", () => {
     const keys = LIST_COLUMNS.map((column) => column.key);

@@ -13,7 +13,7 @@ export type CrmRecordColumns = { id: SQLWrapper; workflowState: SQLWrapper; next
 export function crmActionableSql(r: CrmRecordColumns): SQL {
   return sql`(${r.workflowState} in ('action_required', 'error')
     or (${r.workflowState} = 'waiting' and ${r.nextActionAt} <= now())
-    or (${r.workflowState} <> 'closed' and (${crmMeetingOutcomeDueSql(r)} or ${crmReferralPendingSql(r)} or ${crmTaskDueSql(r)}))
+    or (${r.workflowState} <> 'closed' and (${crmMeetingOutcomeDueSql(r)} or ${crmReferralPendingSql(r)} or ${crmTaskDueSql(r)} or ${crmStuckSql(r)}))
     or ${crmHumanRunNeedsNextStepSql(r)})`;
 }
 
@@ -25,6 +25,37 @@ export function crmActionableSql(r: CrmRecordColumns): SQL {
 export function crmTaskDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
   return sql`${r.id} in (select due_task.crm_record_id from crm_record_tasks due_task
     where due_task.status = 'open' and due_task.due_at <= now())`;
+}
+
+/**
+ * The record has been in its stage longer than the stage's "Flag as stuck
+ * after N days" limit (crm_subcategories.stale_after_days, counted from
+ * crm_records.stage_entered_at; docs/crm/deal-fields-plan.md) and nothing is
+ * scheduled: no open task due later than now. It stays until the record
+ * moves (stage_entered_at resets), gets a task due later, or is closed (the
+ * caller excludes closed records). A task already past due puts the record
+ * in `task` first.
+ *
+ * Uncorrelated, for the reason given at crmMeetingOutcomeDueSql: the stage
+ * limit is read through the record's own row inside the subquery.
+ */
+export function crmStuckSql(r: Pick<CrmRecordColumns, "id">): SQL {
+  return sql`${r.id} in (select stuck_record.id from crm_records stuck_record
+    join crm_subcategories stuck_stage on stuck_stage.id = stuck_record.subcategory_id
+    where stuck_stage.stale_after_days is not null
+      and stuck_record.workflow_state <> 'closed'
+      and stuck_record.stage_entered_at <= now() - make_interval(days => stuck_stage.stale_after_days)
+      and stuck_record.id not in (select later_task.crm_record_id from crm_record_tasks later_task
+        where later_task.status = 'open' and later_task.due_at > now()))`;
+}
+
+/**
+ * Whole days the record has been in its stage, or NULL when it is not stuck
+ * (crmStuckSql). For a select list where the record's columns are qualified.
+ */
+export function crmStuckDaysSql(r: Pick<CrmRecordColumns, "id"> & { stageEnteredAt: SQLWrapper }): SQL<number | null> {
+  return sql<number | null>`case when ${crmStuckSql(r)}
+    then floor(extract(epoch from (now() - ${r.stageEnteredAt})) / 86400)::int end`;
 }
 
 /**
@@ -98,7 +129,7 @@ function deliveryUncertainSql(r: Pick<CrmRecordColumns, "id">): SQL {
  * precedence listCrmActions uses to name each row's action — error (or a
  * delivery to reconcile), then a meeting to answer "Did they show up?" for,
  * then a pending referral, then a proposed classification, then the newest open draft, then a task past
- * due, then the schedule (a follow-up past due, else "Needs a next step") — so
+ * due, then a record stuck in its stage past the stage's limit, then the schedule (a follow-up past due, else "Needs a next step") — so
  * a count or filter on a group agrees with the labels the rows show. Only the
  * newest open draft counts, and a failed one falls through to the schedule.
  *
@@ -124,6 +155,7 @@ export function crmActionGroupSql(r: CrmRecordColumns): SQL<CrmActionGroup | nul
           where d.crm_record_id = ${r.id} and d.status in ('awaiting_review', 'failed', 'delivery_uncertain')
           order by d.updated_at desc limit 1),
         case when ${crmTaskDueSql(r)} then 'task'
+          when ${crmStuckSql(r)} then 'stuck'
           when ${r.nextActionAt} <= now() then 'follow_up'
           else 'next_step' end)
     end

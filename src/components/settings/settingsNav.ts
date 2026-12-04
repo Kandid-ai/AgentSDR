@@ -9,6 +9,7 @@ import {
   RiRobot2Line,
   RiTeamLine,
   RiLayoutColumnLine,
+  RiListSettingsLine,
   RiLinkedinBoxLine,
   RiMailLine,
   RiPhoneLine,
@@ -98,6 +99,7 @@ export const SETTINGS_NAV: { label: string; items: SettingsNavItem[] }[] = [
       { href: "/settings/lead-categories", label: "Lead categories", icon: RiPriceTag3Line },
       { href: "/settings/meetings", label: "Meetings & calls", icon: RiCalendarLine },
       { href: "/settings/columns", label: "Lead columns", icon: RiLayoutColumnLine },
+      { href: "/settings/deal-fields", label: "Deal fields", icon: RiListSettingsLine },
     ],
   },
   {

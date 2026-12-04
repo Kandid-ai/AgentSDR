@@ -5,10 +5,10 @@ import { RiDraggable, RiEyeLine, RiEyeOffLine, RiKanbanView2, RiLayoutColumnLine
 import * as Button from "@/components/alignui/button";
 import * as Checkbox from "@/components/alignui/checkbox";
 import * as Popover from "@/components/alignui/popover";
-import { CARD_FIELDS, LIST_COLUMNS, type BoardViewConfig } from "@/lib/crm/boardViews";
+import { CARD_FIELDS, type BoardViewConfig } from "@/lib/crm/boardViews";
 import { cn } from "@/utils/cn";
 import { categoryColor } from "./crm-utils";
-import { ListColumnsChecklist } from "./ListColumnsPicker";
+import { ListColumnsChecklist, useListColumnOptions } from "./ListColumnsPicker";
 import { moved, type ColumnDef } from "./PipelineStageBoard";
 
 /** `stages` with `keys` switched on or off; every stage on is stored as none named (= all). */
@@ -64,6 +64,7 @@ export function PipelineBoardCustomize({ config, onChange, stages, counts }: {
   stages: ColumnDef[];
   counts: ReadonlyMap<string, number>;
 }) {
+  const columnOptions = useListColumnOptions();
   const [dragging, setDragging] = useState("");
   const [dropTarget, setDropTarget] = useState("");
   const board = config.layout === "board";
@@ -107,7 +108,7 @@ export function PipelineBoardCustomize({ config, onChange, stages, counts }: {
       </div>}
 
       {!board && <div className="border-t border-stroke-soft-200 pb-1.5 pt-3">
-        <p className="mb-1 px-3 text-label-xs text-text-soft-400">Columns <span className="tabular-nums">· {config.listColumns.length} of {LIST_COLUMNS.length}</span></p>
+        <p className="mb-1 px-3 text-label-xs text-text-soft-400">Columns <span className="tabular-nums">· {config.listColumns.length} of {columnOptions.length}</span></p>
         <ListColumnsChecklist value={config.listColumns} onChange={(listColumns) => onChange((old) => ({ ...old, listColumns }))} />
       </div>}
 

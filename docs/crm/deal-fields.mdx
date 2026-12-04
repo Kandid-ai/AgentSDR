@@ -1,0 +1,48 @@
+---
+title: "Deal fields and days in stage"
+description: "Keep a deal's details on the lead (store URL, plan, monthly value, trial dates) and see who has sat in a stage too long."
+icon: "table-list"
+---
+
+Once a lead becomes a deal you need to keep track of things a reply never says: their store's address, the plan they are on, what it is worth a month, when the trial ends. **Deal fields** are your own fields for that, kept on the lead's record. Every lead also shows **how long it has been in its stage**, and a stage can flag leads that have been there too long.
+
+## Set up your fields
+
+Open **Settings → Deal fields** (under CRM & leads).
+
+- **Add field**: give it a name and a type:
+  - **Text** or **Long text**: notes, such as "What we promised".
+  - **Number** or **Money**: money is in rupees (₹) unless you pick another currency.
+  - **Date**: for example "Trial ends".
+  - **Link**: a web address, such as the store URL. `shop.example.com` becomes `https://shop.example.com`.
+  - **Choice**: one of a list you set, such as Trial, ₹5,000/month, Custom.
+- **Pipelines**: a field shows on leads in every pipeline, or only the pipelines you pick (for example Onboarding and Customers).
+- **Fill on entering a stage** (date fields): the date is set to today when the lead enters that stage and the field is still empty. "App installed on", filled when the lead reaches App installed, is an example.
+- **Rename**, **move up or down**, and **remove** a field. Removing hides it everywhere; the values stay on the leads, and **Restore** under **Removed fields** brings it back with them. A field's type cannot change after it is created.
+
+## Fill them in on the lead
+
+A lead in a pipeline that has fields shows a **Deal** card on its page, beside **Tasks**. Click a value to change it, and press Enter or click away to save (Escape cancels). Links open in a new tab. Each change is logged on the lead's timeline.
+
+## Days in stage
+
+Beside the stage on a lead's page you see how long it has been there: **In Demo done · 4 days**. The count starts whenever the stage changes, however it changed: you moved it, the AI read a reply, a meeting outcome, a move to another pipeline or a hand-off.
+
+### Flag leads that are stuck
+
+In **Settings → Lead categories**, open a stage's **Hand-off and tasks** and set **Flag as stuck after N days**. A lead that has been in that stage longer, with no open task due later, appears in [Action required](/crm/action-required) as **Stuck in Demo done for 4 days** (the **Stuck in stage** group). It leaves the queue when it moves to another stage, when someone adds a task due later, or when it is closed. A task that is already past due shows first as **Task due**.
+
+## Show them in the Funnel list
+
+In the Funnel's list layout, **Customize → Columns** lists **In stage** and every deal field. Pick the ones you want and order them; the view saves them. **In stage** turns red past the stage's stuck limit. The same columns are available on Action required.
+
+## For AI assistants
+
+`crm_get_record` returns the lead's `dealFields` (key, name, type, value) and `stage.daysInStage`. `crm_update_fields` sets or clears them (scope `crm:write`); see [MCP](/mcp).
+
+## For developers
+
+- `GET /api/crm/fields[?includeArchived=1][&pipelineId=]` → `{ fields }`; `POST /api/crm/fields` `{ name, type, config?, pipelineIds?, fillOnStageId? }`; `PATCH /api/crm/fields/:id` `{ name?, config?, pipelineIds?, fillOnStageId?, position?, archived? }`; `DELETE /api/crm/fields/:id` archives.
+- `PATCH /api/crm/records/:id/fields` `{ values: { <key>: value | null } }` → `{ recordId, custom }`. Dates are `YYYY-MM-DD`; numbers and money are numbers; a choice is one of its options.
+- `PATCH /api/crm/subcategories/:id` accepts `staleAfterDays` (1–365, or null).
+- The record (`GET /api/crm/records/:id`) carries `custom`, `stageEnteredAt`, `staleAfterDays` and `fields`; `/api/crm/actions` rows carry `custom`, `stageEnteredAt`, `staleAfterDays` and `stuck` (days, or null).
