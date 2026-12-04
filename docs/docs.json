@@ -92,6 +92,7 @@
             "pages": [
               "crm/overview",
               "crm/action-required",
+              "crm/tasks",
               "crm/pipeline",
               "crm/sequences",
               "crm/knowledge"

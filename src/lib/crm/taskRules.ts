@@ -206,6 +206,49 @@ export function parseUpdateTask(value: unknown): ParseResult<UpdateTaskInput> {
   return { ok: true, value: result };
 }
 
+export const BULK_TASKS_MAX = 500;
+
+export type BulkTasksInput = { ids: string[]; update: UpdateTaskInput };
+
+/**
+ * POST /api/crm/tasks/bulk { ids, action, assigneeUserId?, dueAt? }: one
+ * action for up to 500 tasks, expressed as the update each task gets.
+ * Duplicate ids are applied once.
+ */
+export function parseBulkTasks(value: unknown): ParseResult<BulkTasksInput> {
+  const body = asObject(value);
+  if (!body) return { ok: false, error: "Request body must be a JSON object" };
+  const extra = unknownKeys(body, ["ids", "action", "assigneeUserId", "dueAt"]);
+  if (extra) return { ok: false, error: extra };
+  if (!Array.isArray(body.ids) || !body.ids.length) return { ok: false, error: "ids must be a non-empty array of task ids" };
+  if (body.ids.length > BULK_TASKS_MAX) return { ok: false, error: `ids must have at most ${BULK_TASKS_MAX} tasks` };
+  if (!body.ids.every(isUuid)) return { ok: false, error: "ids must all be task ids" };
+  const ids = [...new Set(body.ids as string[])];
+  switch (body.action) {
+    case "assign": {
+      if (body.dueAt !== undefined) return { ok: false, error: "dueAt does not apply to assign" };
+      if (body.assigneeUserId === undefined) return { ok: false, error: "assigneeUserId is required to assign (null unassigns)" };
+      const parsed = assignee(body.assigneeUserId);
+      if (!parsed.ok) return parsed;
+      return { ok: true, value: { ids, update: { assigneeUserId: parsed.value } } };
+    }
+    case "reschedule": {
+      if (body.assigneeUserId !== undefined) return { ok: false, error: "assigneeUserId does not apply to reschedule" };
+      if (body.dueAt === undefined) return { ok: false, error: "dueAt is required to reschedule" };
+      const parsed = dueAt(body.dueAt);
+      if (!parsed.ok) return parsed;
+      return { ok: true, value: { ids, update: { dueAt: parsed.value } } };
+    }
+    case "done":
+    case "reopen": {
+      if (body.assigneeUserId !== undefined || body.dueAt !== undefined) return { ok: false, error: `${body.action} takes only ids` };
+      return { ok: true, value: { ids, update: { status: body.action === "done" ? "done" : "open" } } };
+    }
+    default:
+      return { ok: false, error: "action must be assign, reschedule, done or reopen" };
+  }
+}
+
 export type CreateStageTaskInput = { title: string; dueAfterMinutes: number };
 
 /** POST /api/crm/subcategories/:id/tasks */

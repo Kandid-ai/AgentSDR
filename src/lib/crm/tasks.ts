@@ -9,16 +9,16 @@
  * Every read is scoped to the organization in scope: record tasks by their
  * own organization_id, definitions through their stage's (scoped) pipeline.
  */
-import { and, asc, eq, inArray, isNull, lte, max } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, max, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { people } from "@/lib/leads/schema";
+import { companies, people } from "@/lib/leads/schema";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { isOrgMember } from "@/lib/auth/members";
 import { appendCrmEvent, type CrmEventActor } from "./events";
 import { lockCrmRecord, type CrmRecord } from "./records";
 import { CrmConflictError, CrmNotFoundError, type CrmTransaction, withCrmTransaction } from "./repository";
 import { crmPipelines, crmRecords, crmRecordTasks, crmStageTasks, crmSubcategories } from "./schema";
-import type { CrmRecordTask, CrmStageTask } from "./pipelineTypes";
+import type { CrmRecordTask, CrmStageTask, CrmTaskCounts, CrmTaskListItem } from "./pipelineTypes";
 import {
   recordTaskJson,
   sortRecordTasks,
@@ -29,6 +29,7 @@ import {
   type UpdateStageTaskInput,
   type UpdateTaskInput,
 } from "./taskRules";
+import { escapeLike, TASK_LIST_LIMIT, type TaskListQuery } from "./taskView";
 
 export const TASK_EVENTS = {
   created: "task.created",
@@ -380,4 +381,134 @@ export async function listOpenTasks(input: {
     ...recordTaskJson(row.task),
     person: { id: row.personId, fullName: row.fullName, firstName: row.firstName, lastName: row.lastName, email: row.email },
   }));
+}
+
+// --- the Tasks view -----------------------------------------------------------------
+
+const DONE_WINDOW_MS = 7 * 86_400_000;
+
+function viewPersonName(row: { fullName: string | null; firstName: string | null; lastName: string | null; email: string | null }): string {
+  const full = row.fullName?.trim();
+  if (full) return full;
+  const joined = [row.firstName, row.lastName].map((part) => part?.trim()).filter(Boolean).join(" ");
+  return joined || row.email || "Unknown person";
+}
+
+/**
+ * GET /api/crm/tasks: open tasks by due time (or those done in the last 7 days,
+ * latest first) with the lead each is on, plus the counts the page's tabs show
+ * for the same assignee / pipeline / search. At most TASK_LIST_LIMIT tasks.
+ */
+export async function listTasksForView(query: TaskListQuery, now: Date = new Date()): Promise<{ tasks: CrmTaskListItem[]; counts: CrmTaskCounts }> {
+  const like = query.q ? `%${escapeLike(query.q)}%` : null;
+  const filters = [
+    inOrg(crmRecordTasks),
+    inOrg(crmRecords),
+    query.assignee.kind === "unassigned" ? isNull(crmRecordTasks.assigneeUserId)
+      : query.assignee.kind === "user" ? eq(crmRecordTasks.assigneeUserId, query.assignee.userId) : undefined,
+    query.pipelineId ? eq(crmRecords.pipelineId, query.pipelineId) : undefined,
+    like ? or(
+      ilike(crmRecordTasks.title, like),
+      ilike(people.fullName, like),
+      ilike(people.firstName, like),
+      ilike(people.lastName, like),
+      ilike(people.email, like),
+      ilike(companies.name, like),
+      ilike(companies.domain, like),
+    ) : undefined,
+  ];
+  const doneSince = new Date(now.getTime() - DONE_WINDOW_MS);
+  const open = eq(crmRecordTasks.status, "open");
+  const [rows, [countRow]] = await Promise.all([
+    db.select({
+      task: crmRecordTasks,
+      recordId: crmRecords.id,
+      ownerUserId: crmRecords.ownerUserId,
+      pipelineId: crmRecords.pipelineId,
+      pipelineName: crmPipelines.name,
+      stageName: crmSubcategories.name,
+      fullName: people.fullName,
+      firstName: people.firstName,
+      lastName: people.lastName,
+      email: people.email,
+      companyName: companies.name,
+      companyDomain: companies.domain,
+    })
+      .from(crmRecordTasks)
+      .innerJoin(crmRecords, eq(crmRecords.id, crmRecordTasks.crmRecordId))
+      .innerJoin(people, eq(people.id, crmRecords.personId))
+      .innerJoin(crmPipelines, and(eq(crmPipelines.id, crmRecords.pipelineId), inOrg(crmPipelines)))
+      .leftJoin(crmSubcategories, eq(crmSubcategories.id, crmRecords.subcategoryId))
+      .leftJoin(companies, eq(companies.id, people.companyId))
+      .where(and(
+        ...filters,
+        query.status === "open"
+          ? eq(crmRecordTasks.status, "open")
+          : and(eq(crmRecordTasks.status, "done"), gte(crmRecordTasks.completedAt, doneSince)),
+      ))
+      .orderBy(
+        ...(query.status === "open"
+          ? [asc(crmRecordTasks.dueAt), asc(crmRecordTasks.id)]
+          : [desc(crmRecordTasks.completedAt), asc(crmRecordTasks.id)]),
+      )
+      .limit(TASK_LIST_LIMIT),
+    db.select({
+      // Raw sql: dates go in as ISO strings (postgres.js rejects a Date here).
+      overdue: sql<number>`count(*) filter (where ${open} and ${crmRecordTasks.dueAt} < ${query.dayStart.toISOString()}::timestamptz)::int`,
+      today: sql<number>`count(*) filter (where ${open} and ${crmRecordTasks.dueAt} >= ${query.dayStart.toISOString()}::timestamptz and ${crmRecordTasks.dueAt} < ${query.dayEnd.toISOString()}::timestamptz)::int`,
+      upcoming: sql<number>`count(*) filter (where ${open} and ${crmRecordTasks.dueAt} >= ${query.dayEnd.toISOString()}::timestamptz)::int`,
+      done7d: sql<number>`count(*) filter (where ${crmRecordTasks.status} = 'done' and ${crmRecordTasks.completedAt} >= ${doneSince.toISOString()}::timestamptz)::int`,
+    }).from(crmRecordTasks)
+      .innerJoin(crmRecords, eq(crmRecords.id, crmRecordTasks.crmRecordId))
+      .innerJoin(people, eq(people.id, crmRecords.personId))
+      .leftJoin(companies, eq(companies.id, people.companyId))
+      .where(and(...filters)),
+  ]);
+  return {
+    tasks: rows.map((row) => ({
+      ...recordTaskJson(row.task),
+      record: {
+        id: row.recordId,
+        name: viewPersonName(row),
+        company: row.companyName,
+        companyDomain: row.companyDomain,
+        stageName: row.stageName,
+        pipelineId: row.pipelineId,
+        pipelineName: row.pipelineName,
+        ownerUserId: row.ownerUserId,
+      },
+    })),
+    counts: {
+      overdue: Number(countRow?.overdue ?? 0),
+      today: Number(countRow?.today ?? 0),
+      upcoming: Number(countRow?.upcoming ?? 0),
+      done7d: Number(countRow?.done7d ?? 0),
+    },
+  };
+}
+
+/**
+ * One action over many tasks, each through updateRecordTask (its own
+ * transaction, events and membership check): a task that fails is reported
+ * and the rest still go through.
+ */
+export async function bulkUpdateTasks(
+  ids: readonly string[],
+  update: UpdateTaskInput,
+  actor: TaskActor = {},
+): Promise<{ updated: number; failed: Array<{ id: string; error: string }> }> {
+  let updated = 0;
+  const failed: Array<{ id: string; error: string }> = [];
+  const CONCURRENCY = 4;
+  for (let start = 0; start < ids.length; start += CONCURRENCY) {
+    await Promise.all(ids.slice(start, start + CONCURRENCY).map(async (id) => {
+      try {
+        await updateRecordTask(id, update, actor);
+        updated += 1;
+      } catch (error) {
+        failed.push({ id, error: error instanceof Error ? error.message : "Could not update the task" });
+      }
+    }));
+  }
+  return { updated, failed };
 }

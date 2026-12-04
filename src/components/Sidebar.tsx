@@ -70,7 +70,9 @@ function useBadges(pathname: string): NavBadges | null {
   const [badges, setBadges] = useState<NavBadges | null>(null);
   const load = useCallback(() => {
     if (document.visibilityState !== "visible") return;
-    fetch("/api/nav/badges", { cache: "no-store" })
+    // "Due today" is the person's own day: send where it ends.
+    const dayEnd = new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() + 1);
+    fetch(`/api/nav/badges?dayEnd=${encodeURIComponent(dayEnd.toISOString())}`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((b: NavBadges | null) => { if (b) setBadges(b); })
       .catch(() => {});

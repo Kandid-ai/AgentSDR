@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   STAGE_TASK_MAX_DUE_AFTER_MINUTES,
+  parseBulkTasks,
   parseCreateStageTask,
   parseCreateTask,
   parseUpdateStageTask,
@@ -156,5 +157,34 @@ describe("shapes", () => {
       { id: "open-soon", status: "open", dueAt: at("2026-12-05T00:00:00Z"), createdAt: at("2026-12-03T00:00:00Z") },
     ]);
     expect(sorted.map((task) => task.id)).toEqual(["open-soon", "open-late", "done-new", "done-old"]);
+  });
+});
+
+describe("parseBulkTasks", () => {
+  const a = "11111111-1111-4111-8111-111111111111";
+  const b = "22222222-2222-4222-8222-222222222222";
+  test("assign takes null to unassign and dedupes ids", () => {
+    expect(parseBulkTasks({ ids: [a, a, b], action: "assign", assigneeUserId: null })).toEqual({ ok: true, value: { ids: [a, b], update: { assigneeUserId: null } } });
+    expect(parseBulkTasks({ ids: [a], action: "assign", assigneeUserId: b })).toEqual({ ok: true, value: { ids: [a], update: { assigneeUserId: b } } });
+  });
+  test("assign needs an assignee, reschedule a date", () => {
+    expect(parseBulkTasks({ ids: [a], action: "assign" }).ok).toBe(false);
+    expect(parseBulkTasks({ ids: [a], action: "reschedule" }).ok).toBe(false);
+    expect(parseBulkTasks({ ids: [a], action: "reschedule", dueAt: "nope" }).ok).toBe(false);
+    const ok = parseBulkTasks({ ids: [a], action: "reschedule", dueAt: "2026-12-07T09:00:00.000Z" });
+    expect(ok.ok && ok.value.update.dueAt?.toISOString()).toBe("2026-12-07T09:00:00.000Z");
+  });
+  test("done and reopen set the status and take nothing else", () => {
+    expect(parseBulkTasks({ ids: [a], action: "done" })).toEqual({ ok: true, value: { ids: [a], update: { status: "done" } } });
+    expect(parseBulkTasks({ ids: [a], action: "reopen" })).toEqual({ ok: true, value: { ids: [a], update: { status: "open" } } });
+    expect(parseBulkTasks({ ids: [a], action: "done", dueAt: "2026-12-07T09:00:00.000Z" }).ok).toBe(false);
+  });
+  test("rejects empty, oversized, malformed ids and unknown actions or fields", () => {
+    expect(parseBulkTasks({ ids: [], action: "done" }).ok).toBe(false);
+    expect(parseBulkTasks({ ids: Array.from({ length: 501 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`), action: "done" }).ok).toBe(false);
+    expect(parseBulkTasks({ ids: ["x"], action: "done" }).ok).toBe(false);
+    expect(parseBulkTasks({ ids: [a], action: "delete" }).ok).toBe(false);
+    expect(parseBulkTasks({ ids: [a], action: "done", extra: 1 }).ok).toBe(false);
+    expect(parseBulkTasks(null).ok).toBe(false);
   });
 });

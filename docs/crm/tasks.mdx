@@ -1,0 +1,31 @@
+---
+title: "Tasks"
+description: "Work your to-dos on leads by when they are due, and assign or reschedule many at once."
+icon: "list-check"
+---
+
+Tasks are the to-dos a rep does on a lead: the ones a stage creates (for example "Get the app installed") and the next steps you add by hand. Open the page from **Tasks** in the CRM section of the sidebar. The badge on it counts your open tasks that are due today or overdue.
+
+## Find your tasks
+
+- **Mine, Unassigned, Everyone** switch whose tasks you see. The teammate list shows one person's. Mine is the starting view when you have open tasks; otherwise the page opens on Everyone.
+- **Pipeline** and the search box narrow the list. Search matches the task, the lead's name or email, and the company.
+- **Open** groups tasks into Overdue, Today, Tomorrow, This week and Later, soonest first. **Done** lists what was finished in the last 7 days.
+
+Each row shows the task, the lead and company (click to open the lead), the stage and pipeline, when it is due, and who owns it. Hover the task to read its notes.
+
+## Work them
+
+- The circle marks a task done; on the Done tab it reopens it.
+- Click the due date to move the task to another day. It keeps its time of day.
+- Click the owner to assign the task to a teammate, or to nobody.
+
+## Change many at once
+
+Tick the boxes (or a whole section) and a bar appears: **Assign to…**, **Move to date…** (those tasks are due at 9:00 that day), **Mark done** (**Reopen** on the Done tab) and **Clear**. Each task is changed on its own and logged on the lead's timeline; if some cannot be changed, the page says how many and why, and the rest still go through.
+
+A task whose lead is closed or marked Do Not Contact is cancelled and does not appear here.
+
+## For developers
+
+`GET /api/crm/tasks?assignee=me|unassigned|all|<userId>&status=open|done&pipelineId=&q=` returns `{ tasks, counts }`, at most 500 tasks. `POST /api/crm/tasks/bulk` takes `{ ids, action: "assign" | "reschedule" | "done" | "reopen", assigneeUserId?, dueAt? }` (up to 500 ids) and returns `{ updated, failed }`.

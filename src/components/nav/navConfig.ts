@@ -25,6 +25,7 @@ import {
   RiRouteLine,
   RiSettings3Line,
   RiTimeLine,
+  RiTaskLine,
   RiTodoLine,
   RiUserSearchLine,
   RiWhatsappFill,
@@ -47,6 +48,8 @@ import { SETTINGS_HOME, SETTINGS_NAV } from "@/components/settings/settingsNav";
 /** Live counts from GET /api/nav/badges. */
 export type NavBadges = {
   actionRequired: number;
+  /** The signed-in person's open tasks due today or overdue. */
+  myTasksDue: number;
   whatsappUnread: number;
   draftsAwaitingReview: number;
   /** Failing mailboxes + disconnected LinkedIn and WhatsApp accounts. */
@@ -98,6 +101,7 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "CRM",
     entries: [
       link("/crm/actions", "Action required", RiTodoLine, { badge: "actionRequired", match: ["/crm/records"] }),
+      link("/crm/tasks", "Tasks", RiTaskLine, { badge: "myTasksDue" }),
       {
         kind: "group",
         id: "funnel",

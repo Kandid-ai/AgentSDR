@@ -67,6 +67,35 @@ export type CrmRecordTask = {
   createdAt: string;
 };
 
+/** A task in the Tasks view (GET /api/crm/tasks): the task and the lead it is on. */
+export type CrmTaskListItem = CrmRecordTask & {
+  record: {
+    id: string;
+    name: string;
+    company: string | null;
+    companyDomain: string | null;
+    stageName: string | null;
+    pipelineId: string;
+    pipelineName: string;
+    ownerUserId: string | null;
+  };
+};
+
+/** Open tasks by when they are due (overdue = before today, today, upcoming = after today), and tasks done in the last 7 days. */
+export type CrmTaskCounts = { overdue: number; today: number; upcoming: number; done7d: number };
+
+/** GET /api/crm/tasks?assignee=me|unassigned|all|<userId>&status=open|done&pipelineId=&q= */
+export type CrmTasksResponse = { tasks: CrmTaskListItem[]; counts: CrmTaskCounts };
+
+/** POST /api/crm/tasks/bulk */
+export type CrmBulkTasksRequest = {
+  ids: string[];
+  action: "assign" | "reschedule" | "done" | "reopen";
+  assigneeUserId?: string | null;
+  dueAt?: string;
+};
+export type CrmBulkTasksResponse = { updated: number; failed: Array<{ id: string; error: string }> };
+
 /** GET /api/crm/records/:id/tasks */
 export type CrmRecordTasksResponse = { tasks: CrmRecordTask[] };
 
