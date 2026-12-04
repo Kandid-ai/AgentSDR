@@ -38,7 +38,7 @@ import type { CrmActionGroup } from "./actionGroups";
 import { referralsWithEmailOptions } from "./referrals";
 import type { ReferralSummary } from "./referralTypes";
 import { crmActionableSql, crmActionGroupSql, fathomWaitSql } from "./actionGroups.server";
-import { callRecordings, memberConnections } from "@/lib/meetings/schema";
+import { calendarEvents, callRecordings, memberConnections } from "@/lib/meetings/schema";
 import { listRecordTasks } from "./tasks";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { callSessions } from "@/lib/calls/schema";
@@ -406,7 +406,9 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
   // The earliest meeting still ahead, per row: shown as a badge.
   const nextMeetingsRead = db.selectDistinctOn([crmMeetings.crmRecordId], {
     recordId: crmMeetings.crmRecordId, id: crmMeetings.id, startAt: crmMeetings.startAt, endAt: crmMeetings.endAt,
+    meetingUrl: calendarEvents.meetingUrl,
   }).from(crmMeetings)
+    .leftJoin(calendarEvents, and(eq(calendarEvents.id, crmMeetings.calendarEventId), inOrg(calendarEvents)))
     .where(and(
       inOrg(crmMeetings),
       inArray(crmMeetings.crmRecordId, pageRecordIds),
@@ -537,7 +539,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
   const policyByPerson = new Map(policies.map((policy) => [policy.personId, policy]));
   const lastRunByRecord = new Map(lastRuns.map((row) => [row.recordId, row]));
   const referralByRecord = new Map<string, ReferralSummary>(pendingReferrals.map(({ recordId, ...summary }) => [recordId, summary as ReferralSummary]));
-  const nextMeetingByRecord = new Map(nextMeetings.map((row) => [row.recordId, { id: row.id, startAt: row.startAt, endAt: row.endAt }]));
+  const nextMeetingByRecord = new Map(nextMeetings.map((row) => [row.recordId, { id: row.id, startAt: row.startAt, endAt: row.endAt, meetingUrl: row.meetingUrl ?? null }]));
   const dueMeetingByRecord = new Map(dueMeetings.map((row) => [row.recordId, { id: row.id, startAt: row.startAt, endAt: row.endAt, recordingId: row.recordingId }]));
   const lastMeetingByRecord = new Map(lastMeetings.map((row) => [row.recordId, { startAt: row.startAt, outcome: row.outcome, recordingUrl: row.recordingUrl ?? null }]));
   const fathomActive = fathomConnected.length > 0;
@@ -705,7 +707,14 @@ export async function getCrmRecordWorkspace(recordId: string) {
   const meetingsRead = db.select({
     id: crmMeetings.id, provider: crmMeetings.provider, status: crmMeetings.status, startAt: crmMeetings.startAt, endAt: crmMeetings.endAt,
     bookedAt: crmMeetings.bookedAt, cancelledAt: crmMeetings.cancelledAt, outcome: crmMeetings.outcome, outcomeAt: crmMeetings.outcomeAt, outcomeBy: crmMeetings.outcomeBy,
+    outcomeSource: crmMeetings.outcomeSource,
+    // From the Google Calendar event and the Fathom recording, when there are ones.
+    title: calendarEvents.title, meetingUrl: calendarEvents.meetingUrl, calendarUrl: calendarEvents.htmlLink,
+    recordingId: crmMeetings.recordingId,
+    recordingUrl: sql<string | null>`coalesce(${callRecordings.shareUrl}, ${callRecordings.url})`,
   }).from(crmMeetings)
+    .leftJoin(calendarEvents, and(eq(calendarEvents.id, crmMeetings.calendarEventId), inOrg(calendarEvents)))
+    .leftJoin(callRecordings, and(eq(callRecordings.id, crmMeetings.recordingId), inOrg(callRecordings)))
     .where(and(inOrg(crmMeetings), eq(crmMeetings.crmRecordId, recordId)))
     .orderBy(desc(crmMeetings.startAt));
   // The record's referrals, every status, newest first (src/lib/crm/referrals.ts).

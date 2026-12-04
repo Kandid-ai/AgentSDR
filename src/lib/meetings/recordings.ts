@@ -16,11 +16,12 @@ import "server-only";
  * - Always: the recording is linked (person, record, meeting, event),
  *   crm_meetings.recording_id is set, and the record's history gets one
  *   `call.recorded` event (title, when, share link, summary ≤ 4,000 chars,
- *   action items) — updated in place, never doubled, when re-processed.
- * - Not historical (it ended after Fathom was connected): the meeting's
- *   unanswered "Did they show up?" is answered "showed" by Fathom
- *   (answerMeetingOutcome, outcome_source 'fathom': Meeting Done and its
- *   hand-off follow), and open action items for our side become tasks, due
+ *   action items) — written once, never doubled, when re-processed.
+ * - The matched meeting's unanswered "Did they show up?" is answered
+ *   "showed" by Fathom, history included (answerMeetingOutcome,
+ *   outcome_source 'fathom': Meeting Done and its hand-off follow).
+ * - Not historical (it ended after Fathom was connected): open action items
+ *   for our side become tasks, due
  *   10:00 the next day in the organization's time zone, once per (record,
  *   title).
  *
@@ -322,10 +323,10 @@ async function processRecordingOnce(recordingId: string, now: Date): Promise<Rec
       ))
       .orderBy(desc(crmEvents.createdAt))
       .limit(1);
-    if (existingEvent) {
-      // A later copy (a summary that arrived after the backfill) refreshes the same entry.
-      await tx.update(crmEvents).set({ toData }).where(and(inOrg(crmEvents), eq(crmEvents.id, existingEvent.id)));
-    } else {
+    // crm_events is append-only (a trigger refuses UPDATE): once the call is on
+    // the history it stays as written. A later, fuller copy of the recording
+    // still lands in call_recordings, which the record's calls card reads.
+    if (!existingEvent) {
       await appendCrmEvent(tx, {
         personId: eventPersonId,
         crmRecordId: record?.id ?? null,
@@ -348,12 +349,15 @@ async function processRecordingOnce(recordingId: string, now: Date): Promise<Rec
     return "unmatched";
   }
 
-  // 4. Not history: the meeting took place, and our action items become tasks.
-  if (!recording.historical && linked.recordId) {
-    if (meeting && !meeting.cancelled) {
-      await answerShowedIfOpen(linked.recordId, meeting.meetingId, now);
-    }
-    if (!linked.closed) await createActionItemTasks(linked.recordId, recording, now);
+  // 4. A recording proves the meeting took place: an unanswered "Did they
+  // show up?" is answered whenever the call was recorded (history too — an
+  // open question is still open). Action items become tasks only for calls
+  // after Fathom was connected; older ones stay on the history.
+  if (linked.recordId && meeting && !meeting.cancelled) {
+    await answerShowedIfOpen(linked.recordId, meeting.meetingId, now);
+  }
+  if (!recording.historical && linked.recordId && !linked.closed) {
+    await createActionItemTasks(linked.recordId, recording, now);
   }
   await markProcessed(recording.id);
   return "matched";

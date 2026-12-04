@@ -38,6 +38,7 @@ export const CARD_FIELDS = [
   { key: "sequence", label: "Follow-ups", detail: "How many of the sequence's follow-ups have gone out" },
   { key: "nextStep", label: "Next step", detail: "The next open task, and when it is due" },
   { key: "owner", label: "Owner", detail: "Who owns the lead" },
+  { key: "meeting", label: "Meeting", detail: "The next meeting (with Join), else the last one and how it went" },
 ] as const;
 export type CardField = (typeof CARD_FIELDS)[number]["key"];
 
@@ -59,6 +60,8 @@ export const LIST_COLUMNS = [
   { key: "lastContact", label: "Last contact", detail: "When either side last wrote, and who" },
   { key: "company", label: "Company", detail: "Company as its own column (instead of under the name)" },
   { key: "channel", label: "Channel", detail: "Email, LinkedIn or WhatsApp" },
+  { key: "nextMeeting", label: "Next meeting", detail: "When the next meeting is, with Join" },
+  { key: "lastMeeting", label: "Last meeting", detail: "When the last meeting was, whether they showed up, and its recording" },
 ] as const;
 export type ListColumnKey = (typeof LIST_COLUMNS)[number]["key"];
 const LIST_COLUMN_KEYS: readonly ListColumnKey[] = LIST_COLUMNS.map((column) => column.key);

@@ -51,8 +51,9 @@ import {
 } from "./CrmLayout";
 import { RecordBody } from "./CrmSkeletons";
 import { asList, asObject, crmFetch, displayName, errorMessage, formatDate, relativeDate } from "./crm-utils";
-import { ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, formatMeetingRange, MeetingOutcomeButtons, FollowUpDialog, followUpSuccessMessage, DraftMeetingChip, RegenerateDraftDialog, humanize } from "./ActionRowTools";
+import { ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, FollowUpDialog, followUpSuccessMessage, DraftMeetingChip, RegenerateDraftDialog, humanize } from "./ActionRowTools";
 import { ReferralCard } from "./ReferralCard";
+import { RecordMeetingsCard } from "@/components/meetings/RecordMeetingsCard";
 import { CRM_CLOSE_OUTCOME_LABELS, isCrmCloseOutcome } from "@/lib/crm/closeReasons";
 import type { CrmRecordTask } from "@/lib/crm/pipelineTypes";
 import { useMembers, usePipelines } from "./PipelineControls";
@@ -338,7 +339,7 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
         <div className="order-4 space-y-5 empty:hidden">
           {!pendingReferral && referralCard}
           <RecordTasksCard recordId={recordId} tasks={tasks} onAction={mutate} />
-          <MeetingsCard
+          <RecordMeetingsCard
             meetings={asList<Data>(data.meetings)}
             linkSentCount={Number(data.bookingLinkSentCount ?? 0)}
             linkFirstSentAt={data.bookingLinkFirstSentAt}
@@ -386,54 +387,6 @@ function RecordStatusLine({ stage, stageNotice, closedNote, last }: {
       {closedNote && <p className="flex items-center gap-1.5 text-paragraph-xs text-text-sub-600"><RiCloseCircleLine className="size-3.5 shrink-0 text-text-soft-400" aria-hidden="true" /><span className="min-w-0 truncate" title={closedNote}>Closed: {closedNote}</span></p>}
       <div className="empty:hidden">{stageNotice}</div>
     </section>
-  );
-}
-
-/** Booked calls with the lead and how they went; hidden until there is a meeting or a booking link was sent. */
-function MeetingsCard({ meetings, linkSentCount, linkFirstSentAt, onAction, recordId }: {
-  meetings: Data[];
-  linkSentCount: number;
-  linkFirstSentAt: unknown;
-  onAction: RecordAction;
-  recordId: string;
-}) {
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [now] = useState(() => Date.now());
-  if (!meetings.length && !(linkSentCount > 0)) return null;
-  const answer = async (meetingId: string, outcome: "showed" | "no_show") => {
-    setBusyId(meetingId);
-    try { await onAction(`/records/${recordId}/meeting-outcome`, { meetingId, outcome }, "POST", outcome === "showed" ? "Marked as showed up" : "Marked as no-show"); }
-    finally { setBusyId(null); }
-  };
-  return (
-    <Frame>
-      <FrameHeader
-        title="Meetings"
-        description={linkSentCount > 0 ? `Booking link sent ${linkSentCount} ${linkSentCount === 1 ? "time" : "times"}${linkFirstSentAt ? `, first on ${formatDate(linkFirstSentAt)}` : ""}.` : undefined}
-      />
-      {meetings.length > 0 && <FramePanel className="divide-y divide-stroke-soft-200 p-0 sm:p-0">
-        {meetings.map((meeting) => {
-          const id = String(meeting.id);
-          const cancelled = meeting.status === "cancelled";
-          const past = new Date(String(meeting.endAt)).getTime() < now;
-          const outcome = meeting.outcome ? String(meeting.outcome) : null;
-          const needsAnswer = !cancelled && !outcome && past;
-          return (
-            <div key={id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-              <div className="min-w-0">
-                <p className="text-label-sm text-text-strong-950">{formatMeetingRange(meeting.startAt, meeting.endAt)}</p>
-                <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-paragraph-xs text-text-sub-600">
-                  <span className={cn(cancelled && "text-error-base")}>{cancelled ? "Cancelled" : "Booked"}</span>
-                  {outcome && <><span aria-hidden="true">·</span><span>{outcome === "showed" ? "Showed up" : "No-show"}{meeting.outcomeBy ? `, answered by ${String(meeting.outcomeBy)}` : ""}</span></>}
-                  {needsAnswer && <><span aria-hidden="true">·</span><span>Not answered yet</span></>}
-                </p>
-              </div>
-              {needsAnswer && <MeetingOutcomeButtons busy={busyId === id} onAnswer={(value) => void answer(id, value)} />}
-            </div>
-          );
-        })}
-      </FramePanel>}
-    </Frame>
   );
 }
 

@@ -65,6 +65,8 @@ import { asList, asObject, CATEGORY_LABELS, crmFetch, displayName, errorMessage,
 import { OWNER_ME, OWNER_UNASSIGNED, RowMetaContext, memberName, pipelineFieldsOf, useMembers, usePipelineCategories, usePipelines, useRowMeta, type RowMeta } from "./PipelineControls";
 import { ChangeOwnerDialog, MovePipelineDialog, NextStepControl, NextStepDue, OwnerControl } from "./RowPipelineTools";
 import { ListColumnsButton, useStoredListColumns } from "./ListColumnsPicker";
+import { CardMeetingLine, LastMeetingCell, NextMeetingCell } from "@/components/meetings/MeetingListCells";
+import { parseRowLastMeeting, parseRowNextMeeting } from "@/components/meetings/meetingView";
 import { prefetchRecordWorkspace } from "./recordPrefetch";
 import { useRecordChanged } from "./recordEvents";
 import { publishRecordQueue, withdrawRecordQueue, type RecordQueue } from "./recordQueue";
@@ -512,6 +514,8 @@ const COLUMN_WIDTHS: Record<ListColumnKey, { rem: number } | { min: number }> = 
   lastContact: { rem: 8.5 },
   company: { rem: 10 },
   channel: { rem: 7 },
+  nextMeeting: { rem: 10.5 },
+  lastMeeting: { rem: 10 },
 };
 const COLUMN_LABELS = Object.fromEntries(LIST_COLUMNS.map((column) => [column.key, column.label])) as Record<ListColumnKey, string>;
 const LEAD_WIDTH = 15;
@@ -690,10 +694,6 @@ function asDueMeeting(value: unknown): { id: string; startAt: string; endAt: str
   return meeting.id ? { id: String(meeting.id), startAt: String(meeting.startAt ?? ""), endAt: String(meeting.endAt ?? "") } : null;
 }
 
-/** The earliest upcoming meeting (listCrmActions' nextMeeting). */
-function asNextMeeting(value: unknown): { id: string; startAt: string; endAt: string } | null {
-  return asDueMeeting(value);
-}
 
 /** Everything a row or card shows about one action, computed once. */
 export function describeAction(action: Action, categories: Data[], pipeline: boolean | undefined, now: number) {
@@ -800,7 +800,9 @@ export function describeAction(action: Action, categories: Data[], pipeline: boo
     proposedCategoryKey, proposedSubcategoryId, proposedLabel, keepCategoryKey, keepSubcategoryId,
     dueLabel, dueDetail, dueColor, dueIcon, actionText, name, companyDomain, companyLabel,
     dueMeeting: asDueMeeting(action.dueMeeting),
-    nextMeeting: asNextMeeting(action.nextMeeting),
+    // The earliest upcoming meeting and the latest one that has happened (listCrmActions).
+    nextMeeting: parseRowNextMeeting(action.nextMeeting),
+    lastMeeting: parseRowLastMeeting(action.lastMeeting),
     referral: (action.referral ?? null) as ReferralSummary | null,
     inboundAnswered: Boolean(action.inboundAnswered),
     followUpNote, latestReplyFull, latestReply, lastCall, draft, draftFull, draftReply, editable, repliedAt, hasReply, sequenceLabel, stepLabel, sendableDraft, draftState,
@@ -1049,6 +1051,8 @@ function ActionRow({ action, categories, busy, editing, pipeline, columns, now, 
           <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
         </p> : <span className="text-paragraph-sm text-text-soft-400">—</span>}
       </Table.Cell>;
+      case "nextMeeting": return <Table.Cell key={key} className="px-3 py-3"><NextMeetingCell meeting={row.nextMeeting} /></Table.Cell>;
+      case "lastMeeting": return <Table.Cell key={key} className="px-3 py-3"><LastMeetingCell meeting={row.lastMeeting} /></Table.Cell>;
       case "channel": {
         const label = CHANNEL_META[row.channel as keyof typeof CHANNEL_META]?.label;
         return <Table.Cell key={key} className="px-3 py-3">
@@ -1078,7 +1082,7 @@ function ActionRow({ action, categories, busy, editing, pipeline, columns, now, 
               {row.companyDomain && <CompanyFavicon domain={row.companyDomain} />}
               <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
             </p>}
-            {row.nextMeeting && <UpcomingMeetingBadge startAt={row.nextMeeting.startAt} className="mt-1" />}
+            {row.nextMeeting && !columns.includes("nextMeeting") && <UpcomingMeetingBadge startAt={row.nextMeeting.startAt} className="mt-1" />}
           </div>
         </div>
       </Table.Cell>
@@ -1290,7 +1294,7 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
           {row.companyDomain && <CompanyFavicon domain={row.companyDomain} />}
           <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
         </p>}
-        {row.nextMeeting && <UpcomingMeetingBadge startAt={row.nextMeeting.startAt} className="mt-1" />}
+        {show("meeting") && <CardMeetingLine next={row.nextMeeting} last={row.lastMeeting} className="mt-1" />}
       </div>
       <div data-row-tools className="-mr-1.5 -mt-1">
         <RowMenu

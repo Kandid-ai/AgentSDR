@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   boardFilterParams,
+  CARD_FIELDS,
   DEFAULT_ACTIONS_COLUMNS,
   DEFAULT_LIST_COLUMNS,
+  DEFAULT_VIEW_CONFIG,
   defaultViewConfigs,
+  LIST_COLUMNS,
   normalizeListColumns,
   normalizeViewConfig,
   normalizeViewName,
@@ -115,5 +118,23 @@ describe("normalizeListColumns", () => {
     expect(normalizeListColumns(undefined)).toEqual([...DEFAULT_LIST_COLUMNS]);
     expect(normalizeListColumns("stage", DEFAULT_ACTIONS_COLUMNS)).toEqual(["stage", "nextStep", "reply", "draft"]);
     expect(normalizeListColumns([])).toEqual([]);
+  });
+});
+
+describe("meeting columns and card field", () => {
+  test("next and last meeting are list columns a person can pick, not shown by default", () => {
+    const keys = LIST_COLUMNS.map((column) => column.key);
+    expect(keys).toContain("nextMeeting");
+    expect(keys).toContain("lastMeeting");
+    expect(DEFAULT_LIST_COLUMNS).not.toContain("nextMeeting");
+    expect(DEFAULT_ACTIONS_COLUMNS).not.toContain("lastMeeting");
+    expect(normalizeListColumns(["lastMeeting", "stage", "nextMeeting"])).toEqual(["lastMeeting", "stage", "nextMeeting"]);
+  });
+
+  test("the meeting card field shows unless a view hides it", () => {
+    expect(CARD_FIELDS.map((field) => field.key)).toContain("meeting");
+    expect(DEFAULT_VIEW_CONFIG.hiddenFields).not.toContain("meeting");
+    expect(normalizeViewConfig({ hiddenFields: ["company"] }).hiddenFields).not.toContain("meeting");
+    expect(normalizeViewConfig({ hiddenFields: ["meeting", "bogus"] }).hiddenFields).toEqual(["meeting"]);
   });
 });
