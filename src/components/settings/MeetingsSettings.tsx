@@ -12,6 +12,7 @@ import { useDialogs } from "@/components/DialogProvider";
 import { Callout, Field } from "@/components/settings/SettingsKit";
 import {
   GOOGLE_CONNECT_ERROR_MESSAGES,
+  type FathomConnectResponse,
   type GoogleConnectErrorCode,
   type MeetingConnectionsResponse,
   type MeetingSyncResponse,
@@ -89,7 +90,7 @@ export default function MeetingsSettings() {
   const [data, setData] = useState<MeetingConnectionsResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
-  const [busy, setBusy] = useState<"disconnect" | "sync" | "fathom" | null>(null);
+  const [busy, setBusy] = useState<"disconnect" | "sync" | "fathom" | "fathom-disconnect" | null>(null);
   const [fathomKey, setFathomKey] = useState("");
   const [fathomMessage, setFathomMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
@@ -151,6 +152,27 @@ export default function MeetingsSettings() {
     }
   }
 
+  async function disconnectFathom() {
+    const confirmed = await dialogs.confirm({
+      title: "Disconnect Fathom?",
+      description: "New recordings stop reaching the CRM until you connect again. Recordings already on leads stay.",
+      confirmLabel: "Disconnect",
+      variant: "error",
+    });
+    if (!confirmed) return;
+    setBusy("fathom-disconnect");
+    try {
+      const res = await fetch("/api/integrations/fathom", { method: "DELETE" });
+      if (!res.ok) throw new Error(await readError(res, "Could not disconnect."));
+      setFathomMessage(null);
+      await load();
+    } catch (e) {
+      await dialogs.alert({ title: "Could not disconnect", description: e instanceof Error ? e.message : "Something went wrong.", variant: "error" });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function syncNow() {
     setBusy("sync");
     setNotice(null);
@@ -159,8 +181,8 @@ export default function MeetingsSettings() {
       if (!res.ok) throw new Error(await readError(res, "Could not sync."));
       const r = (await res.json()) as MeetingSyncResponse;
       const text =
-        `Synced ${r.synced} calendar${r.synced === 1 ? "" : "s"}, ${r.events} event${r.events === 1 ? "" : "s"}` +
-        (r.failed > 0 ? `; ${r.failed} failed (see the status below).` : ".");
+        `Synced: ${r.events} calendar event${r.events === 1 ? "" : "s"}, ${r.recordings} recording${r.recordings === 1 ? "" : "s"}` +
+        (r.failed > 0 ? `; ${r.failed} connection${r.failed === 1 ? "" : "s"} failed (see the status below).` : ".");
       setNotice({ tone: r.failed > 0 ? "error" : "success", text });
       await load();
     } catch (e) {
@@ -183,7 +205,8 @@ export default function MeetingsSettings() {
       });
       if (!res.ok) throw new Error(await readError(res, "Could not save the Fathom key."));
       setFathomKey("");
-      setFathomMessage({ tone: "success", text: "Fathom connected." });
+      const body = (await res.json().catch(() => null)) as FathomConnectResponse | null;
+      setFathomMessage({ tone: "success", text: body?.note || "Fathom connected. Your recordings from the last 180 days are being imported." });
       await load();
     } catch (err) {
       setFathomMessage({ tone: "error", text: err instanceof Error ? err.message : "Could not save the Fathom key." });
@@ -292,19 +315,38 @@ export default function MeetingsSettings() {
           </div>
 
           {myFathom && (
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge connection={myFathom} />
-              <span className="text-label-sm text-text-strong-950">{myFathom.accountEmail ?? myFathom.userEmail}</span>
-              <span className="text-paragraph-xs text-text-sub-600">Last synced {relativeTime(myFathom.lastSyncedAt)}</span>
-              {myFathom.status === "error" && myFathom.lastError && <span className="text-paragraph-xs text-error-base">{myFathom.lastError}</span>}
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <StatusBadge connection={myFathom} />
+                <span className="truncate text-label-sm text-text-strong-950">{myFathom.accountEmail ?? myFathom.userEmail}</span>
+                <span className="text-paragraph-xs text-text-sub-600">Last synced {relativeTime(myFathom.lastSyncedAt)}</span>
+                {myFathom.status === "error" && myFathom.lastError && <span className="text-paragraph-xs text-error-base">{myFathom.lastError}</span>}
+              </div>
+              <Button.Root variant="error" mode="stroke" size="small" disabled={busy === "fathom-disconnect"} onClick={() => void disconnectFathom()}>
+                Disconnect
+              </Button.Root>
             </div>
+          )}
+
+          {data.fathomWebhooksLocal && (
+            <Callout tone="warning">
+              Running on localhost: Fathom can&apos;t reach this address, so new recordings arrive once deployed (or with Sync now). Imported history works.
+            </Callout>
           )}
 
           <form onSubmit={saveFathom} className="flex flex-col gap-3">
             <Field
               label="Fathom API key"
               htmlFor="fathom-api-key"
-              description={data.fathomAvailable ? "Create one in Fathom under Settings, API Access." : "Fathom connections arrive in the next update."}
+              description={
+                <>
+                  Create a key in{" "}
+                  <a href="https://fathom.video/customize#api-access-header" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+                    Fathom → Settings → API Access
+                  </a>
+                  .
+                </>
+              }
             >
               <Input.Root size="medium">
                 <Input.Wrapper>
@@ -321,7 +363,7 @@ export default function MeetingsSettings() {
               </Input.Root>
             </Field>
             <div>
-              <Button.Root type="submit" variant="primary" mode="filled" size="small" disabled={busy === "fathom" || !fathomKey.trim()}>
+              <Button.Root type="submit" variant="primary" mode="filled" size="small" disabled={!data.fathomAvailable || busy === "fathom" || !fathomKey.trim()}>
                 {myFathom ? "Replace key" : "Save"}
               </Button.Root>
             </div>

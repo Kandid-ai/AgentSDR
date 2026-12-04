@@ -467,9 +467,32 @@ A Cal.com meeting within 30 min is linked, not doubled, and Cal.com keeps
 governing it; the same event on two calendars is one meeting. Historical
 (ended before connecting) only remembers the person. Unknown attendees wait
 in `review_state = 'pending'` (`/api/meetings/unmatched`, add-lead, ignore).
-Fathom (slice 2) has its tables already (`call_recordings`,
-`crm_meetings.recording_id` / `outcome_source`); `POST /api/integrations/fathom`
-answers 501 until then.
+A lead met only through a meeting (no reply, no stage) is put at Meeting
+Booked, or Meeting Done once it ended (`stageMeetingOnlyRecordInTransaction`
+via `src/lib/crm/stageSet.ts`, the same no-reply stage write call-only
+records use, so hand-offs follow); a staged record keeps its stage.
+
+Fathom: each person pastes their API key (`POST /api/integrations/fathom`,
+verified with `GET /meetings`; `DELETE` disconnects). Connecting registers a
+Fathom webhook to `/api/webhooks/fathom?c=<connection id>` (public in
+`proxy.ts`; skipped on a localhost origin), keeps its `whsec_` secret in the
+encrypted credentials, and backfills 180 days in the background
+(`fathomSync.ts`; ≤ 30 heavy requests/min, 429 → Retry-After). The webhook
+loads the connection without a scope, verifies the Standard Webhooks
+signature, then runs in its organization. `meeting-sync` also reconciles
+each Fathom connection hourly (since last sync − 1 day), as does Sync now.
+`recordings.ts` upserts `call_recordings` by recording id and processes:
+outside invitees only (Fathom's `is_external` + member domains); the CRM
+meeting by a shared outside email within 30 min or the same call link, else
+the person (matching.ts) and their record; always one `call.recorded`
+crm_event (updated, never doubled) and `crm_meetings.recording_id`; not
+historical → "Did they show up?" answered showed (`answerMeetingOutcome`
+`source: 'fathom'`, forward-only) and open action items for our side become
+tasks (next day 10:00 org time, once per record + title). While Fathom is
+connected the outcome question waits 2 h after the end and reads "Did they
+show up? (no recording)" without a recording (`fathomWaitSql`,
+`actionGroups.server.ts`). Meetings and Fathom invitees fill a person's
+missing name (`fillMissingPersonNames`).
 
 ## Drizzle is the only ORM
 

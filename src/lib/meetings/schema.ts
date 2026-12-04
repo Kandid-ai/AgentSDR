@@ -24,11 +24,16 @@ import { crmMeetings, crmRecords } from "@/lib/crm/schema";
 import { people } from "@/lib/leads/schema";
 import type { MemberConnectionProvider, MemberConnectionStatus } from "./types";
 
-/** What a connection remembers between syncs. Google: the calendar and its sync token. */
+/**
+ * What a connection remembers between syncs. Google: the calendar and its
+ * sync token. Fathom: when its 180-day backfill finished (until then the
+ * hourly reconciliation runs the backfill instead).
+ */
 export type MemberConnectionSyncState = {
   calendarId?: string;
   syncToken?: string | null;
   fullSyncAt?: string | null;
+  fathomBackfilledAt?: string | null;
 };
 
 export const memberConnections = pgTable(

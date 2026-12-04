@@ -16,6 +16,8 @@ import { decryptCredentialText, encryptCredentialText } from "@/lib/integrations
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { forgetGoogleClient, revokeGoogleToken } from "./google";
 import { connectionView, parseGoogleCredentials, type GoogleCredentials } from "./connectionRules";
+import { deleteFathomWebhook } from "./fathom";
+import { parseFathomCredentials, type FathomCredentials } from "./fathomRules";
 import { internalDomainsFrom } from "./rules";
 import { memberConnections, type MemberConnectionSyncState } from "./schema";
 import type { MemberConnectionProvider, MemberConnectionView } from "./types";
@@ -120,10 +122,83 @@ export function googleCredentialsOf(connection: Pick<MemberConnection, "credenti
   }
 }
 
+/** The connection's decrypted Fathom credentials; null when they cannot be read. */
+export function fathomCredentialsOf(connection: Pick<MemberConnection, "credentials">): FathomCredentials | null {
+  try {
+    return parseFathomCredentials(decryptCredentialText(connection.credentials));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Saves the person's Fathom connection with a verified key (a first connect,
+ * a replaced key or a reconnect). As for Google, `connected_at` — what counts
+ * as history — moves only when the old one was disconnected. The webhook is
+ * created after, once the row's id (its URL) is known: setFathomWebhook.
+ */
+export async function saveFathomConnection(input: { userId: string; accountEmail: string | null; apiKey: string }): Promise<MemberConnection> {
+  const existing = await getMemberConnection(input.userId, "fathom");
+  const now = new Date();
+  const credentials = encryptCredentialText(JSON.stringify({ apiKey: input.apiKey, webhookId: null, webhookSecret: null } satisfies FathomCredentials));
+  if (existing) {
+    const [updated] = await db
+      .update(memberConnections)
+      .set({
+        accountEmail: input.accountEmail,
+        credentials,
+        status: "active",
+        lastError: null,
+        ...(existing.status === "revoked" ? { connectedAt: now, lastSyncedAt: null, syncState: {} } : {}),
+        updatedAt: now,
+      })
+      .where(and(inOrg(memberConnections), eq(memberConnections.id, existing.id)))
+      .returning();
+    return updated;
+  }
+  const [created] = await db
+    .insert(memberConnections)
+    .values({
+      organizationId: currentOrganizationId(),
+      userId: input.userId,
+      provider: "fathom",
+      accountEmail: input.accountEmail,
+      credentials,
+      status: "active",
+      connectedAt: now,
+      syncState: {},
+    })
+    .onConflictDoUpdate({
+      target: [memberConnections.organizationId, memberConnections.userId, memberConnections.provider],
+      set: { accountEmail: input.accountEmail, credentials, status: "active", lastError: null, updatedAt: now },
+    })
+    .returning();
+  return created;
+}
+
+/** Stores the connection's Fathom credentials again (its webhook was created, or a note about it). */
+export async function updateFathomCredentials(connectionId: string, credentials: FathomCredentials, lastError: string | null = null): Promise<void> {
+  await db
+    .update(memberConnections)
+    .set({ credentials: encryptCredentialText(JSON.stringify(credentials)), lastError, updatedAt: new Date() })
+    .where(and(inOrg(memberConnections), eq(memberConnections.id, connectionId)));
+}
+
+/**
+ * A connection by id in ANY organization — for the Fathom webhook only,
+ * which finds its organization from the connection named in its URL (as
+ * other webhooks find theirs from the data) and then runs in that scope.
+ */
+export async function connectionForWebhook(connectionId: string): Promise<MemberConnection | null> {
+  const [row] = await db.select().from(memberConnections).where(eq(memberConnections.id, connectionId)).limit(1);
+  return row ?? null;
+}
+
 /**
  * The person disconnects their own connection: Google's grant is revoked
- * (best effort), the stored credentials are wiped, and the row stays as
- * `revoked` so its calendar events and the meetings they made remain.
+ * (Fathom's webhook deleted), best effort, the stored credentials are wiped,
+ * and the row stays as `revoked` so its calendar events, recordings and the
+ * meetings they made remain.
  */
 export async function disconnectMemberConnection(userId: string, provider: MemberConnectionProvider): Promise<boolean> {
   const existing = await getMemberConnection(userId, provider);
@@ -132,6 +207,14 @@ export async function disconnectMemberConnection(userId: string, provider: Membe
     const credentials = googleCredentialsOf(existing);
     if (credentials) await revokeGoogleToken(credentials.refreshToken);
     forgetGoogleClient(existing.id);
+  }
+  if (provider === "fathom") {
+    const credentials = fathomCredentialsOf(existing);
+    if (credentials?.webhookId) {
+      await deleteFathomWebhook(credentials.apiKey, credentials.webhookId).catch((error) => {
+        console.warn(`[meetings] connection ${existing.id}: Fathom webhook not deleted: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
   }
   await db
     .update(memberConnections)
@@ -184,9 +267,11 @@ export async function activeOrgConnections(provider: MemberConnectionProvider): 
  * purpose: this is how the meeting-sync job finds whom to visit. The caller
  * runs each in `runInOrganization(row.organizationId, …)`.
  */
-export async function activeConnectionsForJob(provider: MemberConnectionProvider): Promise<{ id: string; organizationId: string }[]> {
+export async function activeConnectionsForJob(
+  provider: MemberConnectionProvider,
+): Promise<{ id: string; organizationId: string; lastSyncedAt: Date | null }[]> {
   return db
-    .select({ id: memberConnections.id, organizationId: memberConnections.organizationId })
+    .select({ id: memberConnections.id, organizationId: memberConnections.organizationId, lastSyncedAt: memberConnections.lastSyncedAt })
     .from(memberConnections)
     .where(and(eq(memberConnections.provider, provider), eq(memberConnections.status, "active")))
     .orderBy(asc(memberConnections.organizationId), asc(memberConnections.createdAt));

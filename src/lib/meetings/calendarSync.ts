@@ -13,7 +13,8 @@ import "server-only";
  * `error`: the person must reconnect.
  *
  * Called by the platform job `meeting-sync` (every 5 min, production only,
- * PAUSE_MEETING_SYNC), by "Sync now" and once after connecting. Each runs in
+ * PAUSE_MEETING_SYNC; it also reconciles Fathom hourly, fathomSync.ts), by
+ * "Sync now" and once after connecting. Each runs in
  * its connection's organization scope.
  */
 import { and, eq } from "drizzle-orm";
@@ -33,6 +34,7 @@ import {
   type MemberConnection,
 } from "./connections";
 import { googleClientForConnection, googleErrorStatus, isInvalidGrant } from "./google";
+import { runFathomReconciliation, type FathomJobSummary } from "./fathomSync";
 import { processCalendarEvent } from "./matching";
 import { isHistoricalEvent, parseGoogleEvent, type GoogleEventLike, type ParsedCalendarEvent } from "./rules";
 import { calendarEvents, type MemberConnectionSyncState } from "./schema";
@@ -201,7 +203,7 @@ async function syncGoogleConnectionOnce(connectionId: string, now: Date): Promis
 /** "Sync now": every active Google Calendar connection of the organization in scope. */
 export async function syncOrganizationCalendars(): Promise<MeetingSyncResponse> {
   const connections = await activeOrgConnections("google_calendar");
-  const summary: MeetingSyncResponse = { connections: connections.length, synced: 0, failed: 0, events: 0 };
+  const summary: MeetingSyncResponse = { connections: connections.length, synced: 0, failed: 0, events: 0, recordings: 0 };
   for (const connection of connections) {
     const result = await syncGoogleConnection(connection.id);
     summary.events += result.events;
@@ -211,14 +213,14 @@ export async function syncOrganizationCalendars(): Promise<MeetingSyncResponse> 
   return summary;
 }
 
-export type MeetingSyncJobSummary = MeetingSyncResponse & { organizations: number; paused: boolean };
+export type MeetingSyncJobSummary = MeetingSyncResponse & { organizations: number; paused: boolean; fathom?: FathomJobSummary };
 
 /**
  * The platform job `meeting-sync`: every active Google Calendar connection
  * in every organization, each in its own organization's scope.
  */
 export async function runMeetingSync(): Promise<MeetingSyncJobSummary> {
-  const summary: MeetingSyncJobSummary = { organizations: 0, connections: 0, synced: 0, failed: 0, events: 0, paused: false };
+  const summary: MeetingSyncJobSummary = { organizations: 0, connections: 0, synced: 0, failed: 0, events: 0, recordings: 0, paused: false };
   if (isMigrationControlPaused("meetingSync")) return { ...summary, paused: true };
   const connections = await activeConnectionsForJob("google_calendar");
   summary.connections = connections.length;
@@ -233,6 +235,13 @@ export async function runMeetingSync(): Promise<MeetingSyncJobSummary> {
       summary.failed++;
       console.warn(`[meetings] connection ${connection.id}: sync crashed: ${errorMessage(error)}`);
     }
+  }
+  // Fathom: each connection reconciled at most hourly, to catch a webhook that never arrived.
+  try {
+    summary.fathom = await runFathomReconciliation();
+    summary.recordings = summary.fathom.recordings;
+  } catch (error) {
+    console.warn(`[fathom] reconciliation crashed: ${errorMessage(error)}`);
   }
   return summary;
 }

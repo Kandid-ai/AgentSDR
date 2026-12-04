@@ -142,3 +142,23 @@ unverified production app shows a warning and is capped at 100 users); add
 redirect URIs `https://<app>/api/integrations/google-calendar/callback` and
 `http://localhost:3001/api/integrations/google-calendar/callback`; set
 `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` where the app runs.
+
+## UI split (4 Dec): data the screens read
+
+Slice 2 (Fathom, server) provides; the UI slice renders. Shapes are JSON.
+
+- `GET /api/crm/meetings?from&to` → `{ meetings: AgendaMeeting[] }`, AgendaMeeting
+  (`src/lib/crm/meetingsAgendaRules.ts`) gains: `provider` ('calcom' |
+  'google_calendar'), `title` (calendar event title, else null), `meetingUrl`
+  (join link), `calendarUrl` (Google event htmlLink), `recordingId`,
+  `recordingUrl` (Fathom share_url), `outcomeSource` ('person'|'fathom'|null),
+  `pipelineName`, `ownerUserId`, `organizerEmail`.
+- `GET /api/meetings/unmatched?includeHistorical=1` → pending calendar events
+  (shape in `src/lib/meetings/types.ts`), plus the existing add-lead / ignore.
+- `GET /api/crm/records/:id/calls` → `{ recordings: [{ id, title, startedAt,
+  endedAt, shareUrl, summaryMarkdown, actionItems: [{ description,
+  assigneeEmail, completed, playbackUrl }], crmMeetingId }], earlierMeetings:
+  [{ id, title, startAt, endAt, calendarUrl, meetingUrl, attendees: [{ email,
+  name }] }] }` (earlierMeetings = historical calendar events of the person).
+- `/api/crm/actions` rows gain `lastMeeting: { startAt, outcome, recordingUrl }
+  | null` beside the existing `nextMeeting`.

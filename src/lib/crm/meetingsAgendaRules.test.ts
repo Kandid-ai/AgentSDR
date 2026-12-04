@@ -6,7 +6,9 @@ const H = 3_600_000;
 const at = (hours: number) => new Date(NOW.getTime() + hours * H).toISOString();
 const m = (id: string, startH: number, over: Partial<AgendaMeeting> = {}): AgendaMeeting => ({
   id, recordId: `r${id}`, personId: `p${id}`, personName: id, company: null, email: null, stage: null,
-  status: "booked", outcome: null, startAt: at(startH), endAt: at(startH + 0.5), ...over,
+  status: "booked", outcome: null, startAt: at(startH), endAt: at(startH + 0.5),
+  provider: "calcom", title: null, meetingUrl: null, calendarUrl: null, organizerEmail: null,
+  recordingId: null, recordingUrl: null, outcomeSource: null, pipelineName: null, ownerUserId: null, ...over,
 });
 
 describe("meetings agenda", () => {

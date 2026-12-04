@@ -44,8 +44,9 @@ export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
 }
 
 /**
- * The record has a meeting that is over and nobody has said whether they
- * showed up (crm_meetings, src/lib/crm/meetings.ts) — on a person's desk
+ * The record has a meeting that is over (2 h over while Fathom is connected,
+ * fathomWaitSql) and nobody has said whether they showed up (crm_meetings,
+ * src/lib/crm/meetings.ts) — on a person's desk
  * whatever the record is otherwise waiting on. crm_meetings is reached
  * through the record, which the caller scopes to the organization.
  *
@@ -55,7 +56,22 @@ export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
  */
 export function crmMeetingOutcomeDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
   return sql`${r.id} in (select due_meeting.crm_record_id from crm_meetings due_meeting
-    where due_meeting.status = 'booked' and due_meeting.outcome is null and due_meeting.end_at <= now())`;
+    where due_meeting.status = 'booked' and due_meeting.outcome is null
+      and due_meeting.end_at <= now() - ${fathomWaitSql(sql`due_meeting.organization_id`)})`;
+}
+
+/**
+ * How long after its end a meeting waits before "Did they show up?" is
+ * asked: 2 hours while the organization has an active Fathom connection (a
+ * recording usually answers it first, src/lib/meetings/recordings.ts),
+ * else none. Uncorrelated (`… in (select …)`), so an unqualified column
+ * Drizzle prints still binds to the meeting.
+ */
+export const FATHOM_OUTCOME_WAIT_HOURS = 2;
+export function fathomWaitSql(organizationId: SQLWrapper): SQL {
+  return sql`(case when ${organizationId} in (select fathom_connection.organization_id from member_connections fathom_connection
+      where fathom_connection.provider = 'fathom' and fathom_connection.status = 'active')
+    then interval '${sql.raw(String(FATHOM_OUTCOME_WAIT_HOURS))} hours' else interval '0 seconds' end)`;
 }
 
 /**

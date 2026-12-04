@@ -31,9 +31,81 @@ export type MeetingConnectionsResponse = {
   googleConfigured: boolean;
   /** The redirect URI to register in the Google OAuth client; null without a public app URL. */
   googleRedirectUri: string | null;
-  /** Fathom connections are accepted (slice 2); until then its form answers 501. */
+  /** Fathom connections are accepted. */
   fathomAvailable: boolean;
+  /**
+   * The app runs on a localhost origin, which Fathom cannot reach: a Fathom
+   * connection is saved and backfilled, but its webhook (new recordings as
+   * they happen) starts once deployed.
+   */
+  fathomWebhooksLocal: boolean;
   connections: MemberConnectionView[];
+};
+
+/** POST /api/integrations/fathom */
+export type FathomConnectRequest = { apiKey: string };
+
+/** POST /api/integrations/fathom → 200 */
+export type FathomConnectResponse = {
+  ok: true;
+  connection: MemberConnectionView;
+  /** registered: Fathom posts new recordings; skipped_local: localhost, webhooks start once deployed. */
+  webhook: "registered" | "skipped_local";
+  /** A sentence to show beside the result, when there is one. */
+  note: string | null;
+};
+
+/** DELETE /api/integrations/fathom → 200 */
+export type FathomDisconnectResponse = { ok: true; disconnected: boolean };
+
+/** One Fathom action item as a recorded call keeps it. */
+export type RecordedCallActionItemView = {
+  description: string;
+  completed: boolean;
+  assigneeEmail: string | null;
+  assigneeName: string | null;
+  /** Fathom's link to the moment in the recording. */
+  playbackUrl: string | null;
+};
+
+/** A recorded call (Fathom) on a lead, for the record page. */
+export type RecordedCallView = {
+  id: string;
+  title: string | null;
+  /** Recording start, else the scheduled start (ISO); null when Fathom gave neither. */
+  startedAt: string | null;
+  endedAt: string | null;
+  /** Fathom's share link ("Open recording"), else its own link. */
+  shareUrl: string | null;
+  recordedByEmail: string | null;
+  /** Fathom's summary, markdown. */
+  summaryMarkdown: string | null;
+  actionItems: RecordedCallActionItemView[];
+  /** Recorded before Fathom was connected: shown for reference only. */
+  historical: boolean;
+  /** The CRM meeting it answered, when it matched one. */
+  crmMeetingId: string | null;
+};
+
+/** A calendar meeting from before the calendar was connected, shown on the lead for reference. */
+export type EarlierMeetingView = {
+  id: string;
+  title: string | null;
+  startAt: string;
+  endAt: string;
+  /** The Google Calendar event (htmlLink). */
+  calendarUrl: string | null;
+  meetingUrl: string | null;
+  /** Who was on it from outside the team. */
+  attendees: UnmatchedMeetingAttendee[];
+  /** Whose calendar it came from. */
+  connectionUserName: string;
+};
+
+/** GET /api/crm/records/:id/calls */
+export type RecordCallsResponse = {
+  recordings: RecordedCallView[];
+  earlierMeetings: EarlierMeetingView[];
 };
 
 /** POST /api/integrations/sync */
@@ -41,7 +113,10 @@ export type MeetingSyncResponse = {
   connections: number;
   synced: number;
   failed: number;
+  /** Calendar events read. */
   events: number;
+  /** Fathom recordings read. */
+  recordings: number;
 };
 
 export type UnmatchedMeetingAttendee = { email: string; name: string | null };

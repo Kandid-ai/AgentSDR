@@ -14,7 +14,7 @@ export function googleCalendarRedirectUri(origin: string | null): string | null 
   return origin ? `${origin.replace(/\/+$/, "")}${GOOGLE_CALENDAR_CALLBACK_PATH}` : null;
 }
 
-/** Google's consent screen: read-only calendar, offline access (a refresh token), always asking. */
+/** Google's consent screen: pick the account, read-only calendar, offline access (a refresh token), always asking. */
 export function googleCalendarAuthorizeUrl(input: { clientId: string; redirectUri: string; state: string; loginHint?: string | null }): string {
   const params = new URLSearchParams({
     client_id: input.clientId,
@@ -22,7 +22,9 @@ export function googleCalendarAuthorizeUrl(input: { clientId: string; redirectUr
     response_type: "code",
     scope: GOOGLE_CALENDAR_SCOPES.join(" "),
     access_type: "offline",
-    prompt: "consent",
+    // The account chooser first: with several Google accounts signed in,
+    // Google otherwise guesses one (authuser=N) and its consent page can 403.
+    prompt: "select_account consent",
     include_granted_scopes: "true",
     state: input.state,
   });

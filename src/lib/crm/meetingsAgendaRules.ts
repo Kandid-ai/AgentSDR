@@ -14,6 +14,24 @@ export type AgendaMeeting = {
   outcome: "showed" | "no_show" | null;
   startAt: string;
   endAt: string;
+  /** Where it came from: a Cal.com booking or a connected Google Calendar. */
+  provider: "calcom" | "google_calendar";
+  /** The calendar event's title, when it came from (or is linked to) one; else null. */
+  title: string | null;
+  /** The join link (Meet, Zoom, …) from the calendar event, when known. */
+  meetingUrl: string | null;
+  /** The Google Calendar event (htmlLink), when known. */
+  calendarUrl: string | null;
+  /** Whose calendar organised it, when known. */
+  organizerEmail: string | null;
+  /** The Fathom recording of it, when there is one. */
+  recordingId: string | null;
+  /** The recording's share link ("Recording"). */
+  recordingUrl: string | null;
+  /** Who answered "Did they show up?": a person or a Fathom recording; null while unanswered. */
+  outcomeSource: "person" | "fathom" | null;
+  pipelineName: string | null;
+  ownerUserId: string | null;
 };
 
 export type AgendaSection = "upcoming" | "needs_answer" | "past";

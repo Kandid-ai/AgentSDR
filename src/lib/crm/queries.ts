@@ -37,7 +37,8 @@ import { FOLLOW_UP_EVENT, followUpFromEventData, isFollowUpNoteCurrent, type Fol
 import type { CrmActionGroup } from "./actionGroups";
 import { referralsWithEmailOptions } from "./referrals";
 import type { ReferralSummary } from "./referralTypes";
-import { crmActionableSql, crmActionGroupSql } from "./actionGroups.server";
+import { crmActionableSql, crmActionGroupSql, fathomWaitSql } from "./actionGroups.server";
+import { callRecordings, memberConnections } from "@/lib/meetings/schema";
 import { listRecordTasks } from "./tasks";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { callSessions } from "@/lib/calls/schema";
@@ -372,17 +373,36 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
     .where(pageWhere).orderBy(...orderBy).limit(limit).offset(offset);
   // The meeting each row asks "Did they show up?" about: over, unanswered,
   // not cancelled (the oldest first, which is the one to answer first).
+  // While Fathom is connected the question waits 2 h for a recording (fathomWaitSql).
   const dueMeetingsRead = db.selectDistinctOn([crmMeetings.crmRecordId], {
     recordId: crmMeetings.crmRecordId, id: crmMeetings.id, startAt: crmMeetings.startAt, endAt: crmMeetings.endAt,
+    recordingId: crmMeetings.recordingId,
   }).from(crmMeetings)
     .where(and(
       inOrg(crmMeetings),
       inArray(crmMeetings.crmRecordId, pageRecordIds),
       eq(crmMeetings.status, "booked"),
       isNull(crmMeetings.outcome),
-      sql`${crmMeetings.endAt} <= now()`,
+      sql`${crmMeetings.endAt} <= now() - ${fathomWaitSql(crmMeetings.organizationId)}`,
     ))
     .orderBy(crmMeetings.crmRecordId, asc(crmMeetings.startAt));
+  // The latest meeting already over, per row (booked, answered or not), with its recording.
+  const lastMeetingsRead = db.selectDistinctOn([crmMeetings.crmRecordId], {
+    recordId: crmMeetings.crmRecordId, startAt: crmMeetings.startAt, outcome: crmMeetings.outcome,
+    recordingUrl: sql<string | null>`coalesce(${callRecordings.shareUrl}, ${callRecordings.url})`,
+  }).from(crmMeetings)
+    .leftJoin(callRecordings, and(eq(callRecordings.id, crmMeetings.recordingId), inOrg(callRecordings)))
+    .where(and(
+      inOrg(crmMeetings),
+      inArray(crmMeetings.crmRecordId, pageRecordIds),
+      eq(crmMeetings.status, "booked"),
+      sql`${crmMeetings.endAt} <= now()`,
+    ))
+    .orderBy(crmMeetings.crmRecordId, desc(crmMeetings.startAt));
+  // "Did they show up? (no recording)": Fathom is connected, yet the meeting has no recording.
+  const fathomConnectedRead = db.select({ id: memberConnections.id }).from(memberConnections)
+    .where(and(inOrg(memberConnections), eq(memberConnections.provider, "fathom"), eq(memberConnections.status, "active")))
+    .limit(1);
   // The earliest meeting still ahead, per row: shown as a badge.
   const nextMeetingsRead = db.selectDistinctOn([crmMeetings.crmRecordId], {
     recordId: crmMeetings.crmRecordId, id: crmMeetings.id, startAt: crmMeetings.startAt, endAt: crmMeetings.endAt,
@@ -411,7 +431,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
   }).from(crmRecordTasks)
     .where(and(inOrg(crmRecordTasks), inArray(crmRecordTasks.crmRecordId, pageRecordIds), eq(crmRecordTasks.status, "open")))
     .orderBy(crmRecordTasks.crmRecordId, asc(crmRecordTasks.dueAt), asc(crmRecordTasks.id));
-  const [rows, totals, messages, classifications, runs, drafts, policies, stageCounts, lastRuns, dueMeetings, groupCounts, pendingReferrals, nextMeetings, openTaskCounts, nextTasks] = await Promise.all([
+  const [rows, totals, messages, classifications, runs, drafts, policies, stageCounts, lastRuns, dueMeetings, groupCounts, pendingReferrals, nextMeetings, openTaskCounts, nextTasks, lastMeetings, fathomConnected] = await Promise.all([
     db.select({
       record: crmRecords,
       person: personListColumns,
@@ -495,6 +515,8 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
     nextMeetingsRead,
     openTaskCountsRead,
     nextTasksRead,
+    lastMeetingsRead,
+    fathomConnectedRead,
   ]);
   const openTaskCountByRecord = new Map(openTaskCounts.map((row) => [row.recordId, Number(row.total)]));
   const nextTaskByRecord = new Map(nextTasks.map((row) => [row.recordId, { id: row.id, title: row.title, dueAt: row.dueAt.toISOString() }]));
@@ -516,7 +538,9 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
   const lastRunByRecord = new Map(lastRuns.map((row) => [row.recordId, row]));
   const referralByRecord = new Map<string, ReferralSummary>(pendingReferrals.map(({ recordId, ...summary }) => [recordId, summary as ReferralSummary]));
   const nextMeetingByRecord = new Map(nextMeetings.map((row) => [row.recordId, { id: row.id, startAt: row.startAt, endAt: row.endAt }]));
-  const dueMeetingByRecord = new Map(dueMeetings.map((row) => [row.recordId, { id: row.id, startAt: row.startAt, endAt: row.endAt }]));
+  const dueMeetingByRecord = new Map(dueMeetings.map((row) => [row.recordId, { id: row.id, startAt: row.startAt, endAt: row.endAt, recordingId: row.recordingId }]));
+  const lastMeetingByRecord = new Map(lastMeetings.map((row) => [row.recordId, { startAt: row.startAt, outcome: row.outcome, recordingUrl: row.recordingUrl ?? null }]));
+  const fathomActive = fathomConnected.length > 0;
   // Call-only records (calls/crmFollowUp.ts) have no reply to quote; the row shows the call instead.
   const [followUpNotes, lastCalls] = await Promise.all([
     latestFollowUpNotes(rows.map((row) => row.record.id)),
@@ -573,7 +597,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       : row.record.workflowState === "error"
       ? "Processing error"
       : meetingOutcomeDue
-      ? "Did they show up?"
+      ? fathomActive && !dueMeeting?.recordingId ? "Did they show up? (no recording)" : "Did they show up?"
       : referralPending && referral
       ? `Referral: ${referral.name || referral.email || referral.phone || referral.linkedinUrl || "new contact"}`
       : classification?.status === "proposed"
@@ -627,6 +651,8 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       dueMeeting: meetingOutcomeDue ? dueMeeting : null,
       /** The earliest upcoming meeting (booked, not over, no outcome), else null. */
       nextMeeting: nextMeetingByRecord.get(row.record.id) ?? null,
+      /** The latest meeting already over (booked, answered or not), with its Fathom recording link; else null. */
+      lastMeeting: lastMeetingByRecord.get(row.record.id) ?? null,
       /** e.g. "Follow-up 2 · Share Information" for the draft on the row; null for a hand-written or reply draft. */
       draftStepLabel: draftStep && draftStep.stepType === "follow_up" ? followUpStepLabel(draftStep.position, draftStep.name) : null,
       /** The newest referral a person has yet to decide on, else null. */

@@ -153,7 +153,8 @@
               "integrations/enrichment-providers",
               "integrations/resend",
               "integrations/google-sign-in",
-              "integrations/google-calendar"
+              "integrations/google-calendar",
+              "integrations/fathom"
             ]
           },
           {

@@ -1,0 +1,48 @@
+---
+title: "Fathom"
+description: "Each person connects their own Fathom, so recorded calls with leads land on the lead: summary, action items, and the meeting marked as attended."
+icon: "video"
+---
+
+Once connected, every Fathom recording of a call with someone outside your team reaches that lead in AgentSDR:
+
+- The call is saved on the lead's record: title, when, **Open recording**, Fathom's summary and its action items.
+- If the call was a meeting AgentSDR knew about (from Cal.com or a connected [Google Calendar](/integrations/google-calendar)), **Did they show up?** is answered for you: they showed, the lead moves to **Meeting Done**, and that stage's hand-off follows.
+- Fathom's open action items for your team (or for nobody in particular) become **tasks** on the lead, due 10:00 the next day in your organization's time zone, assigned to the teammate Fathom named (else the lead's owner).
+
+<Info>
+**What you need**
+
+- A Fathom account, and an API key from **Fathom → Settings → API Access**.
+- Each person connects their own; the page lists the whole team's connections.
+</Info>
+
+## Connect Fathom
+
+1. In Fathom, open **Settings → API Access** and create an API key.
+2. In AgentSDR, open **Settings → Meetings & calls**, paste the key under **Fathom** and click **Save**.
+
+AgentSDR checks the key with Fathom, registers a webhook so new recordings arrive as soon as Fathom finishes them, and imports your recordings from the last 180 days in the background. Replacing the key replaces the webhook; **Disconnect** deletes it and forgets the key (recordings already on leads stay).
+
+<Note>
+A copy of AgentSDR running on `localhost` cannot receive Fathom's webhook. The key is still saved and history is imported; new recordings arrive with **Sync now** or the hourly sync, and through the webhook once deployed.
+</Note>
+
+## How recordings find their lead
+
+- Only calls with someone **outside your team** count: Fathom's own reading plus your members' email domains (internal calls are stored and left alone).
+- The recording is matched to the AgentSDR meeting whose calendar event shares an outside attendee and starts within 30 minutes of the call's scheduled start, or that has the same call link.
+- Otherwise it goes to the person with an outside attendee's email, else someone at that company's domain, and their record (created, and placed at **Meeting Done**, when they have none).
+- A person in AgentSDR with no name takes the name Fathom shows for them.
+- **History**: calls that ended before you connected are shown on the lead for reference only. They answer nothing, move no stage and create no task.
+- Processing a recording again (a retried webhook, the hourly sync) never adds a second history entry or task.
+
+## No recording
+
+While anyone in your organization has Fathom connected, **Did they show up?** waits until 2 hours after a meeting ends (a recording usually answers it first). If none arrived, the row reads **Did they show up? (no recording)**.
+
+## Keeping it in sync
+
+Besides the webhook, AgentSDR checks each Fathom connection every hour for recordings it may have missed, and **Sync now** does the same at once. Fathom limits how fast its API can be read, so a large first import can take a few minutes.
+
+If Fathom stops accepting the key, the connection shows **Needs attention**: create a new key and paste it again.

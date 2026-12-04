@@ -23,16 +23,17 @@ import "server-only";
  *
  * Runs inside the organization's scope (the sync's or the route's).
  */
-import { and, asc, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { applyCalendarEventToRecordInTransaction } from "@/lib/crm/meetings";
+import { applyCalendarEventToRecordInTransaction, stageMeetingOnlyRecordInTransaction } from "@/lib/crm/meetings";
 import { findPeopleCrmRecord, getOrCreateCrmRecordForCall } from "@/lib/crm/records";
 import { CrmConflictError, CrmNotFoundError, withCrmTransaction } from "@/lib/crm/repository";
 import { crmMeetings } from "@/lib/crm/schema";
 import { upsertPerson } from "@/lib/leads/records";
 import { companies, people } from "@/lib/leads/schema";
 import { inOrg } from "@/lib/tenancy/scope";
-import { hasLiveExternalAttendee, isFreeMailDomain, emailDomain, matchableDomains, pickMatchedPerson, type MatchCandidate } from "./rules";
+import { nameToFill } from "./fathomRules";
+import { hasLiveExternalAttendee, isFreeMailDomain, emailDomain, matchableDomains, normalizeMeetingEmail, pickMatchedPerson, type MatchCandidate } from "./rules";
 import { calendarEvents } from "./schema";
 
 export type CalendarEventRow = typeof calendarEvents.$inferSelect;
@@ -86,6 +87,46 @@ export async function matchPersonForEmails(externalEmails: readonly string[]): P
   return pickMatchedPerson([], await candidatesOf(byDomain.map((row) => row.id)))?.personId ?? null;
 }
 
+/**
+ * People met in a meeting who are in AgentSDR with no name (or only their
+ * email as one) take the name the meeting gives them: a calendar attendee's
+ * displayName, a Fathom invitee's name. Never overwrites a real name.
+ */
+export async function fillMissingPersonNames(attendees: readonly { email: string; name: string | null }[]): Promise<number> {
+  const named = new Map<string, string>();
+  for (const attendee of attendees) {
+    const email = normalizeMeetingEmail(attendee.email);
+    const name = attendee.name?.trim();
+    if (email && name && !name.includes("@") && !named.has(email)) named.set(email, name);
+  }
+  if (!named.size) return 0;
+  const rows = await db
+    .select({ id: people.id, email: people.email, fullName: people.fullName, firstName: people.firstName, lastName: people.lastName })
+    .from(people)
+    .where(and(
+      inOrg(people),
+      inArray(sql`lower(${people.email})`, [...named.keys()]),
+      or(isNull(people.fullName), sql`lower(trim(${people.fullName})) = lower(trim(${people.email}))`),
+    ));
+  let filled = 0;
+  for (const row of rows) {
+    const name = nameToFill(row, named.get(row.email?.trim().toLowerCase() ?? ""));
+    if (!name) continue;
+    const [first, ...rest] = name.split(/\s+/);
+    await db
+      .update(people)
+      .set({
+        fullName: name,
+        ...(row.firstName ? {} : { firstName: first }),
+        ...(row.lastName || !rest.length ? {} : { lastName: rest.join(" ") }),
+        updatedAt: new Date(),
+      })
+      .where(and(inOrg(people), eq(people.id, row.id), or(isNull(people.fullName), sql`lower(trim(${people.fullName})) = lower(trim(${people.email}))`)));
+    filled++;
+  }
+  return filled;
+}
+
 async function loadEvent(eventId: string): Promise<CalendarEventRow | null> {
   const [row] = await db
     .select()
@@ -131,6 +172,13 @@ export async function processCalendarEvent(eventId: string): Promise<CalendarMat
     const reviewState = live ? (event.reviewState === "none" ? "pending" : event.reviewState) : settledReviewState(event.reviewState);
     if (reviewState !== event.reviewState) await updateEvent(event.id, { reviewState });
     return "pending";
+  }
+
+  if (personId) {
+    const external = new Set(event.externalEmails);
+    await fillMissingPersonNames(event.attendees.filter((attendee) => external.has(attendee.email.toLowerCase()))).catch((error) => {
+      console.warn(`[meetings] event ${event.id}: names not filled: ${error instanceof Error ? error.message : String(error)}`);
+    });
   }
 
   if (event.historical) {
@@ -195,6 +243,8 @@ export async function processCalendarEvent(eventId: string): Promise<CalendarMat
       });
       recordId = record.id;
     }
+    // A lead met only through this meeting gets onto the meeting ladder; a staged one keeps its stage.
+    if (live) await stageMeetingOnlyRecordInTransaction(tx, recordId, { endAt: event.endAt }, { actorType: "integration", actorRef: "Google Calendar" });
 
     const result = await applyCalendarEventToRecordInTransaction(tx, recordId, {
       calendarEventId: event.id,
