@@ -25,8 +25,10 @@
  *
  * The immediate reply waits for a person unless its sequence says otherwise;
  * during its hold it can still be stopped with "Review before sending". A
- * draft that cannot go within 48 hours, or whose record needs a person, is
- * handed to the Action required queue like any other draft.
+ * draft that cannot go within 48 hours of its account's sending hours first
+ * opening after it fell due (a weekend does not count against it), or whose
+ * record needs a person, is handed to the Action required queue like any
+ * other draft.
  */
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gte, isNotNull, lte, or, isNull, sql } from "drizzle-orm";
@@ -49,9 +51,12 @@ import { whatsappAccounts } from "@/lib/whatsapp/schema";
 import { withinCampaignSendingHours } from "@/lib/whatsapp/campaigns/engineRules";
 import {
   autoFollowUpVerdict,
+  firstSendableAt,
   followUpGapPassed,
+  handoffClockMayHaveRun,
   isAppliedClassificationStatus,
   oldestPerAccount,
+  sendingAccountKey,
   sequenceAutoSendFor,
   type AutoFollowUpCandidate,
   type AutoFollowUpHandoffReason,
@@ -344,6 +349,49 @@ async function dueCandidates(now: Date, account?: { channel: CrmChannel; account
   }));
 }
 
+/**
+ * The account's sending hours as a check on a moment, for the handoff clock
+ * (the same hours takeAccountSlot applies). An account that is not here never
+ * sends, so its clock simply runs from when the draft fell due.
+ */
+async function accountHours(channel: CrmChannel, accountRef: string): Promise<(at: Date) => boolean> {
+  if (channel === "email") {
+    const [mailbox] = await db.select({ workingHours: mailboxes.workingHours }).from(mailboxes)
+      .where(and(inOrg(mailboxes), eq(mailboxes.emailAddress, accountRef))).limit(1);
+    if (mailbox) return (at) => isWithinWorkingHours(mailbox.workingHours, at);
+    const hours = mailboxHoursFromWeekly((await channelRules("email")).sendingHours);
+    return (at) => isWithinWorkingHours(hours, at);
+  }
+  if (channel === "linkedin") {
+    const [account] = await db.select().from(linkedInAccounts)
+      .where(and(inOrg(linkedInAccounts), eq(linkedInAccounts.linkedinId, accountRef))).limit(1);
+    if (!account) return () => true;
+    const hours = withOrganizationHours(account, (await channelRules("linkedin")).workingHours);
+    return (at) => isWithinLinkedinHours(hours, at);
+  }
+  const [number] = await db.select({ id: whatsappAccounts.id }).from(whatsappAccounts)
+    .where(and(inOrg(whatsappAccounts), eq(whatsappAccounts.unipileAccountId, accountRef))).limit(1);
+  if (!number) return () => true;
+  const { sendingHours } = await channelRules("whatsapp");
+  return (at) => withinCampaignSendingHours(sendingHours, at);
+}
+
+/** Fills in `sendableSince` where the handoff clock could have run out; younger drafts need no lookup. */
+async function withSendableSince(candidates: AutoFollowUpCandidate[], now: Date): Promise<AutoFollowUpCandidate[]> {
+  const hoursByAccount = new Map<string, Promise<(at: Date) => boolean>>();
+  for (const candidate of candidates) {
+    if (!handoffClockMayHaveRun(candidate, now)) continue;
+    const key = sendingAccountKey(candidate);
+    let hours = hoursByAccount.get(key);
+    if (!hours) {
+      hours = accountHours(candidate.channel, candidate.accountRef);
+      hoursByAccount.set(key, hours);
+    }
+    candidate.sendableSince = firstSendableAt(candidate.autoSendAt, now, await hours);
+  }
+  return candidates;
+}
+
 async function lastAutoSendAt(accountRef: string): Promise<Date | null> {
   const [last] = await db.select({ createdAt: crmSendAttempts.createdAt })
     .from(crmSendAttempts)
@@ -365,7 +413,7 @@ async function gapPassed(channel: CrmChannel, accountRef: string, now: Date): Pr
  */
 export async function mailboxHasAutoFollowUpWaiting(emailAddress: string, now: Date): Promise<boolean> {
   if (isMigrationControlPaused("crmAutoSend")) return false;
-  const candidates = await dueCandidates(now, { channel: "email", accountRef: emailAddress });
+  const candidates = await withSendableSince(await dueCandidates(now, { channel: "email", accountRef: emailAddress }), now);
   if (!candidates.some((candidate) => autoFollowUpVerdict(candidate, now).verdict === "send")) return false;
   return gapPassed("email", emailAddress, now);
 }
@@ -449,7 +497,7 @@ const sendAutomatically: CrmSendAdapter = (input) => input.channel === "whatsapp
 
 async function runOrganization(summary: AutoFollowUpRunSummary, now: Date, send: CrmSendAdapter): Promise<void> {
   const sendable: AutoFollowUpCandidate[] = [];
-  for (const candidate of await dueCandidates(now)) {
+  for (const candidate of await withSendableSince(await dueCandidates(now), now)) {
     const decision = autoFollowUpVerdict(candidate, now);
     if (decision.verdict === "send") sendable.push(candidate);
     if (decision.verdict !== "hand_to_rep") continue;

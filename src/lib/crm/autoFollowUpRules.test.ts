@@ -1,14 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import {
   AUTO_FOLLOW_UP_HANDOFF_MS,
+  AUTO_FOLLOW_UP_MAX_WAIT_MS,
   AUTO_REPLY_HOLD_MS,
   autoFollowUpVerdict,
+  firstSendableAt,
   followUpGapPassed,
+  handoffClockMayHaveRun,
   isAppliedClassificationStatus,
   oldestPerAccount,
   sequenceAutoSendFor,
   type AutoFollowUpCandidate,
 } from "./autoFollowUpRules";
+import { isWithinWorkingHours } from "@/lib/outreach/workingHours";
+import type { WorkingHours } from "@/lib/outreach/schema";
 
 const now = new Date("2026-10-26T10:00:00.000Z");
 const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
@@ -57,6 +62,26 @@ describe("autoFollowUpVerdict", () => {
   test("a follow-up that could not go out within 48 hours goes to a person", () => {
     const old = new Date(now.getTime() - AUTO_FOLLOW_UP_HANDOFF_MS - 60_000);
     expect(autoFollowUpVerdict(candidate({ autoSendAt: old }), now))
+      .toEqual({ verdict: "hand_to_rep", reason: "not_sent_in_48_hours" });
+  });
+
+  test("the 48 hours count from when the account could first send, not from when the draft fell due", () => {
+    const dueLongAgo = new Date(now.getTime() - AUTO_FOLLOW_UP_HANDOFF_MS - 60 * 60_000);
+    // Hours opened only an hour ago: 47 hours left, so it is still sent.
+    expect(autoFollowUpVerdict(candidate({ autoSendAt: dueLongAgo, sendableSince: minutesAgo(60) }), now))
+      .toEqual({ verdict: "send" });
+    // Hours have not opened at all since it fell due: still waiting for its chance.
+    expect(autoFollowUpVerdict(candidate({ autoSendAt: dueLongAgo, sendableSince: null }), now))
+      .toEqual({ verdict: "send" });
+    // 48 hours of chances went by.
+    const opened = new Date(now.getTime() - AUTO_FOLLOW_UP_HANDOFF_MS - 60_000);
+    expect(autoFollowUpVerdict(candidate({ autoSendAt: dueLongAgo, sendableSince: opened }), now))
+      .toEqual({ verdict: "hand_to_rep", reason: "not_sent_in_48_hours" });
+  });
+
+  test("an account whose hours never open hands the draft over after a week", () => {
+    const weekAgo = new Date(now.getTime() - AUTO_FOLLOW_UP_MAX_WAIT_MS - 60_000);
+    expect(autoFollowUpVerdict(candidate({ autoSendAt: weekAgo, sendableSince: null }), now))
       .toEqual({ verdict: "hand_to_rep", reason: "not_sent_in_48_hours" });
   });
 
@@ -127,6 +152,51 @@ describe("oldestPerAccount", () => {
       candidate({ draftId: "w1", channel: "whatsapp", accountRef: "a@example.com" }),
     ]);
     expect(picked.map((c) => c.draftId)).toEqual(["a1", "b1", "w1"]);
+  });
+});
+
+describe("firstSendableAt and the weekend", () => {
+  // A Monday–Friday, 09:00–18:00 IST mailbox.
+  const weekdays = { enabled: true, from: "09:00", to: "18:00" };
+  const mailbox: WorkingHours = {
+    timezone: "Asia/Kolkata",
+    days: {
+      monday: weekdays, tuesday: weekdays, wednesday: weekdays, thursday: weekdays, friday: weekdays,
+      saturday: { ...weekdays, enabled: false }, sunday: { ...weekdays, enabled: false },
+    },
+  };
+  const isOpen = (at: Date) => isWithinWorkingHours(mailbox, at);
+  // Friday 27 Nov 2026, 22:40 IST: after hours.
+  const dueFridayNight = new Date("2026-11-27T17:10:00.000Z");
+  const mondayNine = new Date("2026-11-30T03:30:00.000Z");
+
+  test("finds Monday 09:00 for a follow-up due Friday night", () => {
+    expect(firstSendableAt(dueFridayNight, new Date("2026-12-01T00:00:00.000Z"), isOpen)?.toISOString())
+      .toBe(mondayNine.toISOString());
+  });
+
+  test("is null until the hours open", () => {
+    expect(firstSendableAt(dueFridayNight, new Date("2026-11-29T17:15:00.000Z"), isOpen)).toBeNull();
+  });
+
+  test("the follow-up is no longer handed over on Sunday night, and is by Wednesday 09:00", () => {
+    const at = (now: Date): AutoFollowUpCandidate => candidate({
+      autoSendAt: dueFridayNight,
+      sendableSince: handoffClockMayHaveRun({ autoSendAt: dueFridayNight }, now) ? firstSendableAt(dueFridayNight, now, isOpen) : undefined,
+    });
+    const sundayNight = new Date("2026-11-29T17:15:00.000Z");
+    expect(autoFollowUpVerdict(at(sundayNight), sundayNight)).toEqual({ verdict: "send" });
+    const tuesdayEvening = new Date("2026-12-01T12:00:00.000Z");
+    expect(autoFollowUpVerdict(at(tuesdayEvening), tuesdayEvening)).toEqual({ verdict: "send" });
+    const wednesdayAfterNine = new Date(mondayNine.getTime() + AUTO_FOLLOW_UP_HANDOFF_MS + 60_000);
+    expect(autoFollowUpVerdict(at(wednesdayAfterNine), wednesdayAfterNine))
+      .toEqual({ verdict: "hand_to_rep", reason: "not_sent_in_48_hours" });
+  });
+
+  test("a draft due inside hours starts its clock at once", () => {
+    const tuesdayNoon = new Date("2026-12-01T06:30:00.000Z");
+    expect(firstSendableAt(tuesdayNoon, new Date("2026-12-04T00:00:00.000Z"), isOpen)?.toISOString())
+      .toBe(tuesdayNoon.toISOString());
   });
 });
 

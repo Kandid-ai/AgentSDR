@@ -28,11 +28,50 @@ export function isAppliedClassificationStatus(status: CrmClassificationStatus | 
 }
 
 /**
- * A follow-up still unsent this long after it was drafted goes to a person:
- * its account stayed disconnected, out of hours or out of budget, and by now
- * the timing it was written for has passed.
+ * A follow-up still unsent this long after its account could first have sent
+ * it goes to a person: the account stayed disconnected or out of budget, and
+ * by now the timing it was written for has passed.
+ *
+ * The clock starts when the account's sending hours first open after the
+ * draft fell due (`sendableSince`), not when it fell due. A follow-up due on
+ * Friday evening on a Monday–Friday mailbox gets its first chance on Monday
+ * morning; counting from Friday gave it none and handed it over on Sunday
+ * night (14 drafts in the last week of Nov 2026).
  */
 export const AUTO_FOLLOW_UP_HANDOFF_MS = 48 * 60 * 60 * 1000;
+
+/** An account whose hours never open for this long after the draft fell due hands it over anyway. */
+export const AUTO_FOLLOW_UP_MAX_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Resolution of the search for the first open moment; finer than any sending window. */
+const SENDABLE_SCAN_STEP_MS = 5 * 60 * 1000;
+
+/**
+ * The first moment in [from, now] at which `isOpen` (the account's sending
+ * hours) is true, or null if none — searched no further than
+ * AUTO_FOLLOW_UP_MAX_WAIT_MS past `from`, where the handoff happens anyway.
+ */
+export function firstSendableAt(from: Date, now: Date, isOpen: (at: Date) => boolean): Date | null {
+  const end = Math.min(now.getTime(), from.getTime() + AUTO_FOLLOW_UP_MAX_WAIT_MS);
+  for (let at = from.getTime(); at <= end; at += SENDABLE_SCAN_STEP_MS) {
+    if (isOpen(new Date(at))) return new Date(at);
+  }
+  return null;
+}
+
+/**
+ * Whether the handoff clock could have run out, so `sendableSince` is worth
+ * looking up: never before 48 hours past due, since it starts no earlier.
+ */
+export function handoffClockMayHaveRun(candidate: Pick<AutoFollowUpCandidate, "autoSendAt">, now: Date): boolean {
+  return now.getTime() - candidate.autoSendAt.getTime() > AUTO_FOLLOW_UP_HANDOFF_MS;
+}
+
+function handoffClockRanOut(candidate: AutoFollowUpCandidate, now: Date): boolean {
+  if (now.getTime() - candidate.autoSendAt.getTime() > AUTO_FOLLOW_UP_MAX_WAIT_MS) return true;
+  const start = candidate.sendableSince === undefined ? candidate.autoSendAt : candidate.sendableSince;
+  return start !== null && now.getTime() - start.getTime() > AUTO_FOLLOW_UP_HANDOFF_MS;
+}
 
 export type AutoFollowUpCandidate = {
   draftId: string;
@@ -41,6 +80,12 @@ export type AutoFollowUpCandidate = {
   /** The sending account: mailbox address, LinkedIn or WhatsApp Unipile account id. */
   accountRef: string;
   autoSendAt: Date;
+  /**
+   * The first moment at or after `autoSendAt` that the account was inside its
+   * sending hours (firstSendableAt); null if it has not been yet. Left out,
+   * the handoff clock starts at `autoSendAt`.
+   */
+  sendableSince?: Date | null;
   stepType: AutoSendStepType;
   /** The sequence's switch for this step type (sequenceAutoSendFor). */
   sequenceAutoSend: boolean;
@@ -82,7 +127,7 @@ export function autoFollowUpVerdict(candidate: AutoFollowUpCandidate, now: Date)
   if (candidate.stepType === "reply" && !candidate.classificationApplied && candidate.contextCurrent) {
     return { verdict: "hand_to_rep", reason: "record_needs_a_person" };
   }
-  if (now.getTime() - candidate.autoSendAt.getTime() > AUTO_FOLLOW_UP_HANDOFF_MS) {
+  if (handoffClockRanOut(candidate, now)) {
     return { verdict: "hand_to_rep", reason: "not_sent_in_48_hours" };
   }
   if (
