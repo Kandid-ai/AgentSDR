@@ -138,12 +138,38 @@ CREATE FUNCTION public.crm_classifications_validate_scope() RETURNS trigger
     AS $$
 DECLARE
   record_pipeline_id uuid;
+  check_message boolean;
+  check_previous boolean;
+  check_proposed boolean;
+  check_applied boolean;
 BEGIN
+  -- INSERT checks everything. UPDATE checks only what changed: a record may
+  -- have moved pipeline since the row was written, and acknowledging or
+  -- cancelling it must still work.
+  IF TG_OP = 'INSERT' THEN
+    check_message := true;
+    check_previous := true;
+    check_proposed := true;
+    check_applied := true;
+  ELSE
+    check_message := NEW.message_id IS DISTINCT FROM OLD.message_id
+      OR NEW.crm_record_id IS DISTINCT FROM OLD.crm_record_id;
+    check_previous := NEW.previous_subcategory_id IS DISTINCT FROM OLD.previous_subcategory_id
+      OR NEW.previous_category_key IS DISTINCT FROM OLD.previous_category_key
+      OR NEW.crm_record_id IS DISTINCT FROM OLD.crm_record_id;
+    check_proposed := NEW.proposed_subcategory_id IS DISTINCT FROM OLD.proposed_subcategory_id
+      OR NEW.proposed_category_key IS DISTINCT FROM OLD.proposed_category_key
+      OR NEW.crm_record_id IS DISTINCT FROM OLD.crm_record_id;
+    check_applied := NEW.applied_subcategory_id IS DISTINCT FROM OLD.applied_subcategory_id
+      OR NEW.applied_category_key IS DISTINCT FROM OLD.applied_category_key
+      OR NEW.crm_record_id IS DISTINCT FROM OLD.crm_record_id;
+  END IF;
+
   SELECT pipeline_id INTO record_pipeline_id
     FROM crm_records
    WHERE id = NEW.crm_record_id;
 
-  IF NOT EXISTS (
+  IF check_message AND NOT EXISTS (
     SELECT 1
       FROM crm_conversation_messages message
       JOIN crm_conversations conversation ON conversation.id = message.conversation_id
@@ -155,7 +181,7 @@ BEGIN
       USING ERRCODE = 'check_violation';
   END IF;
 
-  IF NEW.previous_subcategory_id IS NOT NULL AND NOT EXISTS (
+  IF check_previous AND NEW.previous_subcategory_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM crm_subcategories
      WHERE id = NEW.previous_subcategory_id
        AND pipeline_id = record_pipeline_id
@@ -164,7 +190,7 @@ BEGIN
     RAISE EXCEPTION 'previous classification subcategory does not match its category and pipeline'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF NEW.proposed_subcategory_id IS NOT NULL AND NOT EXISTS (
+  IF check_proposed AND NEW.proposed_subcategory_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM crm_subcategories
      WHERE id = NEW.proposed_subcategory_id
        AND pipeline_id = record_pipeline_id
@@ -173,7 +199,7 @@ BEGIN
     RAISE EXCEPTION 'proposed classification subcategory does not match its category and pipeline'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF NEW.applied_subcategory_id IS NOT NULL AND NOT EXISTS (
+  IF check_applied AND NEW.applied_subcategory_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM crm_subcategories
      WHERE id = NEW.applied_subcategory_id
        AND pipeline_id = record_pipeline_id
@@ -447,40 +473,84 @@ $$;
 CREATE FUNCTION public.crm_sequence_runs_validate_scope() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
-DECLARE record_pipeline uuid; conversation_channel text;
+DECLARE
+  record_pipeline uuid;
+  conversation_channel text;
+  check_conversation boolean;
+  check_version boolean;
+  check_subcategory boolean;
+  check_trigger boolean;
+  check_start_step boolean;
+  check_current_step boolean;
 BEGIN
-  SELECT pipeline_id INTO record_pipeline FROM crm_records WHERE id = NEW.crm_record_id;
-  SELECT channel INTO conversation_channel FROM crm_conversations
-   WHERE id = NEW.conversation_id AND crm_record_id = NEW.crm_record_id;
-  IF conversation_channel IS NULL THEN
-    RAISE EXCEPTION 'sequence run conversation must belong to its CRM record'
-      USING ERRCODE = 'check_violation';
+  -- INSERT checks everything. UPDATE checks only what changed: a record may
+  -- have moved pipeline since the run started, and cancelling or completing
+  -- the run must still work.
+  IF TG_OP = 'INSERT' THEN
+    check_conversation := true;
+    check_version := true;
+    check_subcategory := true;
+    check_trigger := true;
+    check_start_step := true;
+    check_current_step := true;
+  ELSE
+    check_conversation := NEW.conversation_id IS DISTINCT FROM OLD.conversation_id
+      OR NEW.crm_record_id IS DISTINCT FROM OLD.crm_record_id;
+    check_version := NEW.sequence_version_id IS DISTINCT FROM OLD.sequence_version_id
+      OR NEW.sequence_id IS DISTINCT FROM OLD.sequence_id;
+    check_subcategory := NEW.subcategory_id IS DISTINCT FROM OLD.subcategory_id
+      OR NEW.crm_record_id IS DISTINCT FROM OLD.crm_record_id;
+    check_trigger := NEW.trigger_message_id IS DISTINCT FROM OLD.trigger_message_id
+      OR NEW.conversation_id IS DISTINCT FROM OLD.conversation_id;
+    check_start_step := NEW.sequence_version_id IS DISTINCT FROM OLD.sequence_version_id
+      OR NEW.start_step_position IS DISTINCT FROM OLD.start_step_position;
+    check_current_step := NEW.sequence_version_id IS DISTINCT FROM OLD.sequence_version_id
+      OR NEW.current_step_position IS DISTINCT FROM OLD.current_step_position;
   END IF;
-  IF NOT EXISTS (
+
+  IF check_conversation THEN
+    SELECT channel INTO conversation_channel FROM crm_conversations
+     WHERE id = NEW.conversation_id AND crm_record_id = NEW.crm_record_id;
+    IF conversation_channel IS NULL THEN
+      RAISE EXCEPTION 'sequence run conversation must belong to its CRM record'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF check_version AND NOT EXISTS (
     SELECT 1 FROM crm_sequence_versions
      WHERE id = NEW.sequence_version_id AND sequence_id = NEW.sequence_id AND status = 'published'
   ) THEN
     RAISE EXCEPTION 'sequence runs must pin a published version'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM crm_subcategories WHERE id = NEW.subcategory_id AND pipeline_id = record_pipeline
-  ) THEN
-    RAISE EXCEPTION 'sequence run subcategory must belong to its record pipeline'
-      USING ERRCODE = 'check_violation';
+  IF check_subcategory THEN
+    SELECT pipeline_id INTO record_pipeline FROM crm_records WHERE id = NEW.crm_record_id;
+    IF NOT EXISTS (
+      SELECT 1 FROM crm_subcategories WHERE id = NEW.subcategory_id AND pipeline_id = record_pipeline
+    ) THEN
+      RAISE EXCEPTION 'sequence run subcategory must belong to its record pipeline'
+        USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
-  IF NOT EXISTS (
+  IF check_trigger AND NOT EXISTS (
     SELECT 1 FROM crm_conversation_messages
      WHERE id = NEW.trigger_message_id AND conversation_id = NEW.conversation_id AND direction = 'inbound'
   ) THEN
     RAISE EXCEPTION 'sequence run trigger must be an inbound message in its conversation'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF NOT EXISTS (
+  IF check_start_step AND NOT EXISTS (
     SELECT 1 FROM crm_sequence_steps
      WHERE sequence_version_id = NEW.sequence_version_id AND position = NEW.start_step_position
   ) THEN
     RAISE EXCEPTION 'sequence run start step must exist in the pinned version'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF check_current_step AND NOT EXISTS (
+    SELECT 1 FROM crm_sequence_steps
+     WHERE sequence_version_id = NEW.sequence_version_id AND position = NEW.current_step_position
+  ) THEN
+    RAISE EXCEPTION 'sequence run current step must exist in the pinned version'
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
@@ -1675,7 +1745,11 @@ CREATE TABLE public.crm_pipelines (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     organization_id uuid NOT NULL,
-    CONSTRAINT crm_pipelines_name_chk CHECK ((length(btrim(name)) > 0))
+    "position" integer DEFAULT 0 NOT NULL,
+    default_owner_user_id uuid,
+    ai_moves_stages boolean DEFAULT true NOT NULL,
+    CONSTRAINT crm_pipelines_name_chk CHECK ((length(btrim(name)) > 0)),
+    CONSTRAINT crm_pipelines_position_chk CHECK (("position" >= 0))
 );
 
 --
@@ -1693,6 +1767,29 @@ CREATE TABLE public.crm_record_sequence_overrides (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT crm_record_sequence_overrides_source_chk CHECK ((source = ANY (ARRAY['human'::text, 'integration'::text]))),
     CONSTRAINT crm_record_sequence_overrides_time_chk CHECK (((cleared_at IS NULL) OR (cleared_at >= effective_at)))
+);
+
+--
+-- Name: crm_record_tasks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.crm_record_tasks (
+    organization_id uuid NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    crm_record_id uuid NOT NULL,
+    stage_task_id uuid,
+    subcategory_id uuid,
+    title text NOT NULL,
+    notes text,
+    assignee_user_id uuid,
+    due_at timestamp with time zone NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    completed_at timestamp with time zone,
+    completed_by text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT crm_record_tasks_status_chk CHECK ((status = ANY (ARRAY['open'::text, 'done'::text, 'cancelled'::text]))),
+    CONSTRAINT crm_record_tasks_title_chk CHECK (((length(btrim(title)) > 0) AND (length(title) <= 200)))
 );
 
 --
@@ -1722,10 +1819,13 @@ CREATE TABLE public.crm_records (
     booking_code text,
     booking_link_first_sent_at timestamp with time zone,
     booking_link_sent_count integer DEFAULT 0 NOT NULL,
+    owner_user_id uuid,
+    close_outcome text,
     CONSTRAINT crm_records_active_channel_chk CHECK (((active_channel IS NULL) OR (active_channel = ANY (ARRAY['email'::text, 'linkedin'::text, 'whatsapp'::text])))),
     CONSTRAINT crm_records_category_lock_chk CHECK (((category_locked IS FALSE) OR (NOT (category_key IS DISTINCT FROM 'customer'::text)))),
     CONSTRAINT crm_records_category_source_chk CHECK (((category_source IS NULL) OR (category_source = ANY (ARRAY['ai'::text, 'human'::text, 'integration'::text])))),
     CONSTRAINT crm_records_category_source_presence_chk CHECK (((category_key IS NULL) = (category_source IS NULL))),
+    CONSTRAINT crm_records_close_outcome_chk CHECK (((close_outcome IS NULL) OR (close_outcome = ANY (ARRAY['lost'::text, 'churned'::text, 'discarded'::text])))),
     CONSTRAINT crm_records_closed_reason_chk CHECK (((closed_reason IS NULL) OR (length(btrim(closed_reason)) > 0))),
     CONSTRAINT crm_records_context_version_chk CHECK ((context_version >= 0)),
     CONSTRAINT crm_records_subcategory_category_chk CHECK (((subcategory_id IS NULL) OR (category_key IS NOT NULL))),
@@ -1943,6 +2043,25 @@ CREATE TABLE public.crm_settings (
 );
 
 --
+-- Name: crm_stage_tasks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.crm_stage_tasks (
+    organization_id uuid NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    subcategory_id uuid NOT NULL,
+    title text NOT NULL,
+    due_after_minutes integer DEFAULT 0 NOT NULL,
+    "position" integer DEFAULT 0 NOT NULL,
+    active boolean DEFAULT true NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT crm_stage_tasks_due_after_chk CHECK ((due_after_minutes >= 0)),
+    CONSTRAINT crm_stage_tasks_position_chk CHECK (("position" >= 0)),
+    CONSTRAINT crm_stage_tasks_title_chk CHECK (((length(btrim(title)) > 0) AND (length(title) <= 200)))
+);
+
+--
 -- Name: crm_status_config; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1976,6 +2095,8 @@ CREATE TABLE public.crm_subcategories (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     stage_rank integer,
+    handoff_subcategory_id uuid,
+    CONSTRAINT crm_subcategories_handoff_not_self_chk CHECK (((handoff_subcategory_id IS NULL) OR (handoff_subcategory_id <> id))),
     CONSTRAINT crm_subcategories_key_chk CHECK ((key ~ '^[a-z][a-z0-9_]*$'::text)),
     CONSTRAINT crm_subcategories_name_chk CHECK ((length(btrim(name)) > 0)),
     CONSTRAINT crm_subcategories_sort_order_chk CHECK ((sort_order >= 0)),
@@ -3447,6 +3568,13 @@ ALTER TABLE ONLY public.crm_record_sequence_overrides
     ADD CONSTRAINT crm_record_sequence_overrides_pkey PRIMARY KEY (id);
 
 --
+-- Name: crm_record_tasks crm_record_tasks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_record_tasks
+    ADD CONSTRAINT crm_record_tasks_pkey PRIMARY KEY (id);
+
+--
 -- Name: crm_records crm_records_id_person_uq; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3585,6 +3713,13 @@ ALTER TABLE ONLY public.crm_sequences
 
 ALTER TABLE ONLY public.crm_settings
     ADD CONSTRAINT crm_settings_pkey PRIMARY KEY (pipeline_id);
+
+--
+-- Name: crm_stage_tasks crm_stage_tasks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_stage_tasks
+    ADD CONSTRAINT crm_stage_tasks_pkey PRIMARY KEY (id);
 
 --
 -- Name: crm_status_config crm_status_config_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4564,6 +4699,12 @@ CREATE UNIQUE INDEX crm_pipelines_org_name_uq ON public.crm_pipelines USING btre
 CREATE UNIQUE INDEX crm_pipelines_org_one_default_uq ON public.crm_pipelines USING btree (organization_id) WHERE (is_default IS TRUE);
 
 --
+-- Name: crm_pipelines_org_position_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_pipelines_org_position_idx ON public.crm_pipelines USING btree (organization_id, "position");
+
+--
 -- Name: crm_pipelines_organization_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4582,6 +4723,24 @@ CREATE UNIQUE INDEX crm_record_sequence_overrides_active_uq ON public.crm_record
 CREATE INDEX crm_record_sequence_overrides_record_idx ON public.crm_record_sequence_overrides USING btree (crm_record_id);
 
 --
+-- Name: crm_record_tasks_open_stage_task_uq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX crm_record_tasks_open_stage_task_uq ON public.crm_record_tasks USING btree (crm_record_id, stage_task_id) WHERE ((status = 'open'::text) AND (stage_task_id IS NOT NULL));
+
+--
+-- Name: crm_record_tasks_org_status_due_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_record_tasks_org_status_due_idx ON public.crm_record_tasks USING btree (organization_id, status, due_at);
+
+--
+-- Name: crm_record_tasks_record_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_record_tasks_record_idx ON public.crm_record_tasks USING btree (crm_record_id);
+
+--
 -- Name: crm_records_booking_code_uq; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4592,6 +4751,12 @@ CREATE UNIQUE INDEX crm_records_booking_code_uq ON public.crm_records USING btre
 --
 
 CREATE INDEX crm_records_organization_idx ON public.crm_records USING btree (organization_id);
+
+--
+-- Name: crm_records_owner_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_records_owner_idx ON public.crm_records USING btree (organization_id, owner_user_id) WHERE (owner_user_id IS NOT NULL);
 
 --
 -- Name: crm_records_person_idx; Type: INDEX; Schema: public; Owner: -
@@ -4688,6 +4853,18 @@ CREATE INDEX crm_sequences_organization_idx ON public.crm_sequences USING btree 
 --
 
 CREATE INDEX crm_sequences_status_name_idx ON public.crm_sequences USING btree (status, name);
+
+--
+-- Name: crm_stage_tasks_organization_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_stage_tasks_organization_idx ON public.crm_stage_tasks USING btree (organization_id);
+
+--
+-- Name: crm_stage_tasks_subcategory_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX crm_stage_tasks_subcategory_idx ON public.crm_stage_tasks USING btree (subcategory_id, "position");
 
 --
 -- Name: crm_subcategories_pipeline_category_idx; Type: INDEX; Schema: public; Owner: -
@@ -5999,13 +6176,6 @@ ALTER TABLE ONLY public.crm_events
     ADD CONSTRAINT crm_events_record_person_fk FOREIGN KEY (crm_record_id, person_id) REFERENCES public.crm_records(id, person_id) ON DELETE RESTRICT;
 
 --
--- Name: crm_events crm_events_record_pipeline_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.crm_events
-    ADD CONSTRAINT crm_events_record_pipeline_fk FOREIGN KEY (crm_record_id, pipeline_id) REFERENCES public.crm_records(id, pipeline_id) ON DELETE RESTRICT;
-
---
 -- Name: crm_identity_exceptions crm_identity_exceptions_organization_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6118,6 +6288,13 @@ ALTER TABLE ONLY public.crm_person_contact_policies
     ADD CONSTRAINT crm_person_contact_policies_person_fk FOREIGN KEY (person_id) REFERENCES public.people(id) ON DELETE RESTRICT;
 
 --
+-- Name: crm_pipelines crm_pipelines_default_owner_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_pipelines
+    ADD CONSTRAINT crm_pipelines_default_owner_fk FOREIGN KEY (default_owner_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
 -- Name: crm_pipelines crm_pipelines_organization_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6139,6 +6316,41 @@ ALTER TABLE ONLY public.crm_record_sequence_overrides
     ADD CONSTRAINT crm_record_sequence_overrides_sequence_fk FOREIGN KEY (sequence_id) REFERENCES public.crm_sequences(id) ON DELETE RESTRICT;
 
 --
+-- Name: crm_record_tasks crm_record_tasks_assignee_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_record_tasks
+    ADD CONSTRAINT crm_record_tasks_assignee_fk FOREIGN KEY (assignee_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: crm_record_tasks crm_record_tasks_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_record_tasks
+    ADD CONSTRAINT crm_record_tasks_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+--
+-- Name: crm_record_tasks crm_record_tasks_record_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_record_tasks
+    ADD CONSTRAINT crm_record_tasks_record_fk FOREIGN KEY (crm_record_id) REFERENCES public.crm_records(id) ON DELETE CASCADE;
+
+--
+-- Name: crm_record_tasks crm_record_tasks_stage_task_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_record_tasks
+    ADD CONSTRAINT crm_record_tasks_stage_task_fk FOREIGN KEY (stage_task_id) REFERENCES public.crm_stage_tasks(id) ON DELETE SET NULL;
+
+--
+-- Name: crm_record_tasks crm_record_tasks_subcategory_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_record_tasks
+    ADD CONSTRAINT crm_record_tasks_subcategory_fk FOREIGN KEY (subcategory_id) REFERENCES public.crm_subcategories(id) ON DELETE SET NULL;
+
+--
 -- Name: crm_records crm_records_category_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6151,6 +6363,13 @@ ALTER TABLE ONLY public.crm_records
 
 ALTER TABLE ONLY public.crm_records
     ADD CONSTRAINT crm_records_organization_fk FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE RESTRICT;
+
+--
+-- Name: crm_records crm_records_owner_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_records
+    ADD CONSTRAINT crm_records_owner_fk FOREIGN KEY (owner_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 --
 -- Name: crm_records crm_records_person_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6335,11 +6554,32 @@ ALTER TABLE ONLY public.crm_settings
     ADD CONSTRAINT crm_settings_pipeline_fk FOREIGN KEY (pipeline_id) REFERENCES public.crm_pipelines(id) ON DELETE RESTRICT;
 
 --
+-- Name: crm_stage_tasks crm_stage_tasks_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_stage_tasks
+    ADD CONSTRAINT crm_stage_tasks_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+--
+-- Name: crm_stage_tasks crm_stage_tasks_subcategory_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_stage_tasks
+    ADD CONSTRAINT crm_stage_tasks_subcategory_fk FOREIGN KEY (subcategory_id) REFERENCES public.crm_subcategories(id) ON DELETE CASCADE;
+
+--
 -- Name: crm_subcategories crm_subcategories_category_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.crm_subcategories
     ADD CONSTRAINT crm_subcategories_category_fk FOREIGN KEY (category_key) REFERENCES public.crm_categories(key) ON DELETE RESTRICT;
+
+--
+-- Name: crm_subcategories crm_subcategories_handoff_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.crm_subcategories
+    ADD CONSTRAINT crm_subcategories_handoff_fk FOREIGN KEY (handoff_subcategory_id) REFERENCES public.crm_subcategories(id) ON DELETE SET NULL;
 
 --
 -- Name: crm_subcategories crm_subcategories_pipeline_fk; Type: FK CONSTRAINT; Schema: public; Owner: -

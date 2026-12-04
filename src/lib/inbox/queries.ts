@@ -15,6 +15,7 @@ import { crmDrafts, crmPipelines, crmRecords, crmSubcategories } from "@/lib/crm
 import type { InboxCrmSummary } from "@/lib/crm/inboxContext";
 import { loadInboxCrmSummariesForRecords } from "@/lib/crm/inboxContext.server";
 import { loadInboxEmailCrmContext } from "@/lib/inbox/crmContext.server";
+import { personCrmRecordIdSql } from "@/lib/crm/records";
 import { inOrg } from "@/lib/tenancy/scope";
 import { leadsInOrg } from "@/lib/outreach/orgScope";
 import { recipientsFromRaw, replyAllCc, type EmailAddress, type MessageRecipients } from "@/lib/email/recipients";
@@ -163,8 +164,7 @@ export async function getMailsBySection(filters: InboxFilters): Promise<{ rows: 
       .from(inboxMessages)
       .innerJoin(inboxContacts, eq(inboxMessages.contactId, inboxContacts.id))
       .leftJoin(people, and(inOrg(people), sql`lower(${people.email}) = lower(${inboxContacts.email})`))
-      .leftJoin(crmPipelines, and(inOrg(crmPipelines), eq(crmPipelines.isDefault, true)))
-      .leftJoin(crmRecords, and(eq(crmRecords.personId, people.id), eq(crmRecords.pipelineId, crmPipelines.id)))
+      .leftJoin(crmRecords, eq(crmRecords.id, personCrmRecordIdSql(people.id)))
       .leftJoin(crmSubcategories, eq(crmSubcategories.id, crmRecords.subcategoryId))
       .where(where)
       .orderBy(desc(sql`coalesce(${inboxMessages.sentAt}, ${inboxMessages.createdAt})`))
@@ -175,8 +175,7 @@ export async function getMailsBySection(filters: InboxFilters): Promise<{ rows: 
       .from(inboxMessages)
       .innerJoin(inboxContacts, eq(inboxMessages.contactId, inboxContacts.id))
       .leftJoin(people, and(inOrg(people), sql`lower(${people.email}) = lower(${inboxContacts.email})`))
-      .leftJoin(crmPipelines, and(inOrg(crmPipelines), eq(crmPipelines.isDefault, true)))
-      .leftJoin(crmRecords, and(eq(crmRecords.personId, people.id), eq(crmRecords.pipelineId, crmPipelines.id)))
+      .leftJoin(crmRecords, eq(crmRecords.id, personCrmRecordIdSql(people.id)))
       .leftJoin(crmSubcategories, eq(crmSubcategories.id, crmRecords.subcategoryId))
       .where(where),
   ]);
@@ -286,8 +285,7 @@ export async function getThreadForLead(leadId: string) {
   const [statusConfig, messages, draft, ccs, crm] = await Promise.all([
     db.select({ label: crmSubcategories.name, statusGroup: crmRecords.categoryKey })
       .from(people)
-      .innerJoin(crmPipelines, and(inOrg(crmPipelines), eq(crmPipelines.isDefault, true)))
-      .innerJoin(crmRecords, and(eq(crmRecords.personId, people.id), eq(crmRecords.pipelineId, crmPipelines.id)))
+      .innerJoin(crmRecords, eq(crmRecords.id, personCrmRecordIdSql(people.id)))
       .leftJoin(crmSubcategories, eq(crmSubcategories.id, crmRecords.subcategoryId))
       .where(and(inOrg(people), sql`lower(${people.email}) = lower(${lead.email})`))
       .limit(1)
@@ -387,13 +385,21 @@ export async function listInboxAccounts(): Promise<string[]> {
   return rows.map((r) => r.mailbox!).filter(Boolean).sort();
 }
 
+/**
+ * The status filter's options: the active stages of every active pipeline (a
+ * contact's record may sit in any of them), the default pipeline's first. The
+ * filter matches by key, so a key two pipelines share is listed once, with
+ * the first pipeline's label.
+ */
 export async function listInboxStatuses() {
-  return db.select({
+  const rows = await db.select({
     statusKey: crmSubcategories.key,
     label: crmSubcategories.name,
     statusGroup: crmSubcategories.categoryKey,
   }).from(crmSubcategories)
     .innerJoin(crmPipelines, eq(crmPipelines.id, crmSubcategories.pipelineId))
-    .where(and(inOrg(crmPipelines), eq(crmPipelines.isDefault, true), eq(crmSubcategories.active, true)))
-    .orderBy(asc(crmSubcategories.sortOrder));
+    .where(and(inOrg(crmPipelines), eq(crmPipelines.active, true), eq(crmSubcategories.active, true)))
+    .orderBy(desc(crmPipelines.isDefault), asc(crmPipelines.position), asc(crmPipelines.createdAt), asc(crmSubcategories.sortOrder));
+  const seen = new Set<string>();
+  return rows.filter((row) => !seen.has(row.statusKey) && seen.add(row.statusKey));
 }

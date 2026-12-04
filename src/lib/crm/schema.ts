@@ -36,11 +36,28 @@ export const crmPipelines = pgTable(
     name: text("name").notNull(),
     isDefault: boolean("is_default").notNull().default(false),
     active: boolean("active").notNull().default(true),
+    /** Order in the pipeline switcher; the default pipeline first. scripts/add-crm-multi-pipeline.ts. */
+    position: integer("position").notNull().default(0),
+    /** A record entering this pipeline gets this owner (src/lib/crm/operations.ts moveRecordToPipeline). */
+    defaultOwnerUserId: uuid("default_owner_user_id"),
+    /**
+     * False = a human-run pipeline: the AI still classifies replies (stored for
+     * context) and drafts from the record's current stage, but never changes
+     * the stage there (stateMachine.ts replyClassificationDecision).
+     */
+    aiMovesStages: boolean("ai_moves_stages").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index("crm_pipelines_organization_idx").on(table.organizationId),
+    index("crm_pipelines_org_position_idx").on(table.organizationId, table.position),
+    foreignKey({
+      columns: [table.defaultOwnerUserId],
+      foreignColumns: [users.id],
+      name: "crm_pipelines_default_owner_fk",
+    }).onDelete("set null"),
+    check("crm_pipelines_position_chk", sql`${table.position} >= 0`),
     uniqueIndex("crm_pipelines_org_name_uq").on(table.organizationId, table.name),
     uniqueIndex("crm_pipelines_org_one_default_uq")
       .on(table.organizationId)
@@ -96,6 +113,12 @@ export const crmSubcategories = pgTable(
      * see `classificationApplicationDecision`. scripts/add-crm-stage-rank.ts.
      */
     stageRank: integer("stage_rank"),
+    /**
+     * Reaching this stage moves the record into that stage of ANOTHER pipeline
+     * (checked in code: different pipeline, same organization, active). One
+     * hop only. scripts/add-crm-multi-pipeline.ts; see stageHooks.ts.
+     */
+    handoffSubcategoryId: uuid("handoff_subcategory_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -105,6 +128,15 @@ export const crmSubcategories = pgTable(
       foreignColumns: [crmPipelines.id],
       name: "crm_subcategories_pipeline_fk",
     }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.handoffSubcategoryId],
+      foreignColumns: [table.id],
+      name: "crm_subcategories_handoff_fk",
+    }).onDelete("set null"),
+    check(
+      "crm_subcategories_handoff_not_self_chk",
+      sql`${table.handoffSubcategoryId} IS NULL OR ${table.handoffSubcategoryId} <> ${table.id}`,
+    ),
     foreignKey({
       columns: [table.categoryKey],
       foreignColumns: [crmCategories.key],
@@ -263,6 +295,8 @@ export const crmIdentityExceptions = pgTable(
   ],
 );
 
+export type CrmCloseOutcome = "lost" | "churned" | "discarded";
+
 export type CrmWorkflowState =
   | "unclassified"
   | "classifying"
@@ -308,12 +342,26 @@ export const crmRecords = pgTable(
     bookingCode: text("booking_code"),
     bookingLinkFirstSentAt: timestamp("booking_link_first_sent_at", { withTimezone: true }),
     bookingLinkSentCount: integer("booking_link_sent_count").notNull().default(0),
+    /** Who works this record; set from the pipeline's default owner when it enters one. */
+    ownerUserId: uuid("owner_user_id"),
+    /** Why it closed, beside closed_reason; kept on reopen like closed_reason. */
+    closeOutcome: text("close_outcome").$type<CrmCloseOutcome>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index("crm_records_organization_idx").on(table.organizationId),
     uniqueIndex("crm_records_booking_code_uq").on(table.bookingCode).where(sql`${table.bookingCode} IS NOT NULL`),
+    index("crm_records_owner_idx").on(table.organizationId, table.ownerUserId).where(sql`${table.ownerUserId} IS NOT NULL`),
+    foreignKey({
+      columns: [table.ownerUserId],
+      foreignColumns: [users.id],
+      name: "crm_records_owner_fk",
+    }).onDelete("set null"),
+    check(
+      "crm_records_close_outcome_chk",
+      sql`${table.closeOutcome} IS NULL OR ${table.closeOutcome} IN ('lost', 'churned', 'discarded')`,
+    ),
     foreignKey({
       columns: [table.personId],
       foreignColumns: [people.id],
@@ -563,11 +611,8 @@ export const crmEvents = pgTable(
       foreignColumns: [crmRecords.id, crmRecords.personId],
       name: "crm_events_record_person_fk",
     }).onDelete("restrict"),
-    foreignKey({
-      columns: [table.crmRecordId, table.pipelineId],
-      foreignColumns: [crmRecords.id, crmRecords.pipelineId],
-      name: "crm_events_record_pipeline_fk",
-    }).onDelete("restrict"),
+    // No (crm_record_id, pipeline_id) foreign key: a record moves between
+    // pipelines, and its events keep the pipeline they were written under.
     index("crm_events_person_created_idx").on(table.personId, table.createdAt),
     index("crm_events_record_created_idx").on(table.crmRecordId, table.createdAt),
     check("crm_events_event_type_chk", sql`length(btrim(${table.eventType})) > 0`),
@@ -1339,3 +1384,102 @@ export const crmMeetings = pgTable(
     check("crm_meetings_time_chk", sql`${table.endAt} >= ${table.startAt}`),
   ],
 );
+
+export type CrmRecordTaskStatus = "open" | "done" | "cancelled";
+
+/**
+ * A task a stage defines: entering the stage creates one for the record, due
+ * `dueAfterMinutes` later. Inherits its organization through crm_subcategories
+ * (registry), and still carries organization_id for queries.
+ * scripts/add-crm-multi-pipeline.ts.
+ */
+export const crmStageTasks = pgTable(
+  "crm_stage_tasks",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    id: uuid("id").primaryKey().defaultRandom(),
+    subcategoryId: uuid("subcategory_id").notNull(),
+    title: text("title").notNull(),
+    dueAfterMinutes: integer("due_after_minutes").notNull().default(0),
+    position: integer("position").notNull().default(0),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.subcategoryId],
+      foreignColumns: [crmSubcategories.id],
+      name: "crm_stage_tasks_subcategory_fk",
+    }).onDelete("cascade"),
+    index("crm_stage_tasks_organization_idx").on(table.organizationId),
+    index("crm_stage_tasks_subcategory_idx").on(table.subcategoryId, table.position),
+    check("crm_stage_tasks_title_chk", sql`length(btrim(${table.title})) > 0 AND length(${table.title}) <= 200`),
+    check("crm_stage_tasks_due_after_chk", sql`${table.dueAfterMinutes} >= 0`),
+    check("crm_stage_tasks_position_chk", sql`${table.position} >= 0`),
+  ],
+);
+
+/**
+ * A task on a record: from a stage's definition (`stageTaskId`), or added by
+ * hand (`stageTaskId` null). scripts/add-crm-multi-pipeline.ts.
+ */
+export const crmRecordTasks = pgTable(
+  "crm_record_tasks",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    id: uuid("id").primaryKey().defaultRandom(),
+    crmRecordId: uuid("crm_record_id").notNull(),
+    stageTaskId: uuid("stage_task_id"),
+    /** The stage the record was in when the task was created. */
+    subcategoryId: uuid("subcategory_id"),
+    title: text("title").notNull(),
+    notes: text("notes"),
+    assigneeUserId: uuid("assignee_user_id"),
+    dueAt: timestamp("due_at", { withTimezone: true }).notNull(),
+    status: text("status").notNull().default("open").$type<CrmRecordTaskStatus>(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    /** The actor's name. */
+    completedBy: text("completed_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.crmRecordId],
+      foreignColumns: [crmRecords.id],
+      name: "crm_record_tasks_record_fk",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.stageTaskId],
+      foreignColumns: [crmStageTasks.id],
+      name: "crm_record_tasks_stage_task_fk",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.subcategoryId],
+      foreignColumns: [crmSubcategories.id],
+      name: "crm_record_tasks_subcategory_fk",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.assigneeUserId],
+      foreignColumns: [users.id],
+      name: "crm_record_tasks_assignee_fk",
+    }).onDelete("set null"),
+    uniqueIndex("crm_record_tasks_open_stage_task_uq")
+      .on(table.crmRecordId, table.stageTaskId)
+      .where(sql`${table.status} = 'open' AND ${table.stageTaskId} IS NOT NULL`),
+    index("crm_record_tasks_org_status_due_idx").on(table.organizationId, table.status, table.dueAt),
+    index("crm_record_tasks_record_idx").on(table.crmRecordId),
+    check("crm_record_tasks_title_chk", sql`length(btrim(${table.title})) > 0 AND length(${table.title}) <= 200`),
+    check("crm_record_tasks_status_chk", sql`${table.status} IN ('open', 'done', 'cancelled')`),
+  ],
+);
+
+export type CrmStageTask = typeof crmStageTasks.$inferSelect;
+export type NewCrmStageTask = typeof crmStageTasks.$inferInsert;
+export type CrmRecordTask = typeof crmRecordTasks.$inferSelect;
+export type NewCrmRecordTask = typeof crmRecordTasks.$inferInsert;

@@ -1,8 +1,8 @@
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { isPersonDoNotContact } from "./policies";
 import { followUpDateError } from "./followUpDate";
 import { followUpNoteError } from "./followUpNote";
-import { appendCrmEvent } from "./events";
+import { appendCrmEvent, type CrmEventActor } from "./events";
 import {
   acknowledgeClassificationInTransaction,
   findClassificationInOrg,
@@ -18,19 +18,25 @@ import {
   crmClassifications,
   crmDrafts,
   crmJobs,
+  crmPipelines,
   crmRecords,
   crmSendAttempts,
   crmSequenceRuns,
+  crmSubcategories,
   type CrmCategoryKey,
 } from "./schema";
 import { inboundAnsweredFromCrm } from "./manualOutbound";
 import {
+  cancelRecordSequenceRunsInTransaction,
   interruptActiveSequenceRunInTransaction,
   startFollowUpsInTransaction,
   startSequenceRunInTransaction,
 } from "./sequences";
 import { stageChangeRoute } from "./stageChange";
 import { STAGE_MOVED_EVENT, type StageMoveNext } from "./stageMove";
+import { onRecordStageEnteredInTransaction } from "./stageHooks";
+import { handoffTargetIssue } from "./pipelineRules";
+import { assertCurrentCrmContext } from "./stateMachine";
 import { inOrg } from "@/lib/tenancy/scope";
 
 export type ApplyHumanClassificationInput = {
@@ -117,6 +123,15 @@ export async function applyHumanClassificationInTransaction(tx: CrmTransaction, 
     actorType: "authenticated_operator",
     ...(note ? { eventType: STAGE_MOVED_EVENT, eventMeta: { occurredAt: new Date().toISOString(), note, next: input.next ?? "reply" } } : {}),
   });
+  // A stage that hands off moved the record on, and the move already started
+  // the target stage's work: nothing of this stage's is started.
+  const handedOff = await afterStageWrittenInTransaction(tx, {
+    record: updated,
+    previousSubcategoryId: before.subcategoryId,
+    actorType: "authenticated_operator",
+    actorRef: input.actorRef,
+  });
+  if (handedOff) return handedOff;
   // Confirmed after the rep already replied from AgentSDR: that reply was
   // the immediate one, so the confirmed stage continues with its
   // follow-ups instead of drafting a second reply.
@@ -199,6 +214,226 @@ async function restartRecordWorkInTransaction(
   return { record: updated, sequenceRun: started };
 }
 
+type RestartedRecordWork = Awaited<ReturnType<typeof restartRecordWorkInTransaction>>;
+
+/**
+ * After a stage write (setRecordClassificationInTransaction, or the AI's
+ * reading in recordAiClassificationInTransaction): the stage hook, then the
+ * stage's hand-off. Returns the move's result when the record was handed off
+ * to another pipeline, else null.
+ *
+ * Ordering, and why it lives here rather than inside the stage write: every
+ * caller of a stage write restarts the work for the new stage afterwards
+ * (restartRecordWorkInTransaction — cancel the old run, start the stage's
+ * sequence, queue a reply draft — or, from Calling, interrupt and go idle).
+ * Run after the hand-off, that restart would start the SOURCE stage's
+ * sequence on a record that already sits in the target pipeline, and queue a
+ * draft whose step the move had cancelled. So each caller calls this right
+ * after its stage write and BEFORE its own restart, and when it returns a
+ * result the caller returns that result and skips its restart: the move's
+ * own restart (the target stage's follow-ups, next = follow_up) is the one
+ * that stands. (records.ts cannot do this itself: operations.ts imports it.)
+ *
+ * The hand-off is one hop (the target stage's own hand-off is not followed),
+ * runs in a savepoint, and never fails the stage write: a target that is
+ * missing, archived, in an inactive pipeline or the same pipeline, or a
+ * move the CRM refuses, is logged and the caller carries on as before.
+ * Called only when the stage changed.
+ */
+export async function afterStageWrittenInTransaction(
+  tx: CrmTransaction,
+  input: {
+    record: CrmRecord;
+    previousSubcategoryId: string | null;
+    actorType: CrmEventActor;
+    actorRef?: string | null;
+  },
+): Promise<RestartedRecordWork | null> {
+  const { record } = input;
+  if (record.subcategoryId === input.previousSubcategoryId) return null;
+  await onRecordStageEnteredInTransaction(tx, {
+    recordId: record.id,
+    previousSubcategoryId: input.previousSubcategoryId,
+    subcategoryId: record.subcategoryId,
+    actorRef: input.actorRef,
+  });
+  if (!record.subcategoryId) return null;
+  const [stage] = await tx
+    .select({ handoffSubcategoryId: crmSubcategories.handoffSubcategoryId })
+    .from(crmSubcategories)
+    .where(and(eq(crmSubcategories.id, record.subcategoryId), eq(crmSubcategories.pipelineId, record.pipelineId)))
+    .limit(1);
+  const targetId = stage?.handoffSubcategoryId;
+  if (!targetId) return null;
+  const target = await stageWithPipeline(tx, targetId);
+  const issue = handoffTargetIssue({
+    sourcePipelineId: record.pipelineId,
+    target: target && {
+      subcategoryId: target.subcategory.id,
+      subcategoryActive: target.subcategory.active,
+      pipelineId: target.pipeline.id,
+      pipelineActive: target.pipeline.active,
+    },
+  });
+  if (issue) {
+    console.warn(`[crm] record ${record.id}: hand-off from stage ${record.subcategoryId} to ${targetId} skipped: ${issue}`);
+    return null;
+  }
+  try {
+    return await tx.transaction((savepoint) => moveRecordToPipelineInTransaction(savepoint, {
+      recordId: record.id,
+      targetSubcategoryId: targetId,
+      actorType: input.actorType,
+      actorRef: input.actorRef,
+      handoffFromSubcategoryId: record.subcategoryId,
+    }));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.warn(`[crm] record ${record.id}: hand-off to stage ${targetId} refused: ${reason}`);
+    return null;
+  }
+}
+
+/** A stage and its pipeline, only within the organization in scope (through the scoped crm_pipelines). */
+async function stageWithPipeline(tx: CrmTransaction, subcategoryId: string) {
+  const [row] = await tx
+    .select({
+      subcategory: crmSubcategories,
+      pipeline: {
+        id: crmPipelines.id,
+        active: crmPipelines.active,
+        defaultOwnerUserId: crmPipelines.defaultOwnerUserId,
+      },
+    })
+    .from(crmSubcategories)
+    .innerJoin(crmPipelines, eq(crmPipelines.id, crmSubcategories.pipelineId))
+    .where(and(inOrg(crmPipelines), eq(crmSubcategories.id, subcategoryId)))
+    .limit(1);
+  return row ?? null;
+}
+
+/** The event a move to another pipeline appends, under the NEW pipeline. */
+export const RECORD_PIPELINE_MOVED_EVENT = "record.pipeline_moved";
+
+export type MoveRecordToPipelineInput = {
+  recordId: string;
+  /** A stage of the pipeline the record moves into. */
+  targetSubcategoryId: string;
+  actorRef?: string | null;
+  expectedContextVersion?: number;
+  note?: string | null;
+  /** A person by default; a hand-off moves as the actor of the stage write that triggered it. */
+  actorType?: CrmEventActor;
+  /** Set by a hand-off: the stage that handed the record off. */
+  handoffFromSubcategoryId?: string | null;
+};
+
+/**
+ * Moves a record into a stage of another pipeline, as the same row with its
+ * whole history (docs/crm/multi-pipeline-plan.md, "Moving pipelines"). The
+ * old pipeline's work ends: active and paused sequence runs are cancelled
+ * with their unsent steps, open drafts go stale, open classifications are
+ * acknowledged. Then ONE update sets pipeline, stage (category_source
+ * 'human') and owner (the target pipeline's default owner, when it has one)
+ * and bumps context_version; `record.pipeline_moved` is appended under the
+ * new pipeline; the stage hook runs (slice B: the old stage's tasks
+ * cancelled, the new stage's created); and the target stage's work restarts
+ * with next = follow_up — its sequence's follow-ups, no reply drafted.
+ *
+ * Every refusal is checked before anything is written.
+ */
+export async function moveRecordToPipelineInTransaction(tx: CrmTransaction, input: MoveRecordToPipelineInput) {
+  const record = await lockCrmRecord(tx, input.recordId);
+  if (input.expectedContextVersion !== undefined) {
+    assertCurrentCrmContext(record, { contextVersion: input.expectedContextVersion });
+  }
+  const target = await stageWithPipeline(tx, input.targetSubcategoryId);
+  if (!target) throw new CrmNotFoundError("CRM subcategory", input.targetSubcategoryId);
+  if (target.pipeline.id === record.pipelineId) {
+    throw new CrmConflictError("The record is already in this pipeline; move its stage instead");
+  }
+  if (!target.pipeline.active) throw new CrmConflictError("Cannot move a record into an inactive pipeline");
+  if (!target.subcategory.active) throw new CrmConflictError("Archived subcategories cannot be newly assigned");
+  const [occupied] = await tx
+    .select({ id: crmRecords.id })
+    .from(crmRecords)
+    .where(and(inOrg(crmRecords), eq(crmRecords.personId, record.personId), eq(crmRecords.pipelineId, target.pipeline.id)))
+    .limit(1);
+  if (occupied) throw new CrmConflictError("This person already has a record in that pipeline");
+  const note = input.note?.trim() || null;
+  const actorType = input.actorType ?? "authenticated_operator";
+
+  const now = new Date();
+  await cancelRecordSequenceRunsInTransaction(tx, {
+    recordId: record.id,
+    reason: "pipeline_moved",
+    contextVersion: record.contextVersion,
+  });
+  await tx.update(crmDrafts).set({ status: "stale", autoSendAt: null, updatedAt: now }).where(and(
+    eq(crmDrafts.crmRecordId, record.id),
+    inArray(crmDrafts.status, ["generating", "awaiting_review", "failed"]),
+  ));
+  await tx.update(crmClassifications).set({ acknowledgedAt: now, updatedAt: now }).where(and(
+    eq(crmClassifications.crmRecordId, record.id),
+    isNull(crmClassifications.acknowledgedAt),
+  ));
+
+  const categoryKey = target.subcategory.categoryKey as CrmCategoryKey;
+  const nextContextVersion = record.contextVersion + 1;
+  const [updated] = await tx.update(crmRecords).set({
+    pipelineId: target.pipeline.id,
+    categoryKey,
+    subcategoryId: target.subcategory.id,
+    categorySource: "human",
+    categoryLocked: categoryKey === "customer",
+    workflowState: "action_required",
+    nextActionAt: null,
+    ownerUserId: target.pipeline.defaultOwnerUserId ?? record.ownerUserId,
+    contextVersion: nextContextVersion,
+    updatedAt: now,
+  }).where(eq(crmRecords.id, record.id)).returning();
+  if (!updated) throw new Error("CRM pipeline move did not return a row");
+
+  await appendCrmEvent(tx, {
+    personId: record.personId,
+    crmRecordId: record.id,
+    pipelineId: updated.pipelineId,
+    eventType: RECORD_PIPELINE_MOVED_EVENT,
+    actorType,
+    actorRef: input.actorRef,
+    fromData: {
+      pipelineId: record.pipelineId,
+      categoryKey: record.categoryKey,
+      subcategoryId: record.subcategoryId,
+      ownerUserId: record.ownerUserId,
+    },
+    toData: {
+      pipelineId: updated.pipelineId,
+      categoryKey: updated.categoryKey,
+      subcategoryId: updated.subcategoryId,
+      ownerUserId: updated.ownerUserId,
+    },
+    meta: {
+      ...(note ? { note } : {}),
+      ...(input.handoffFromSubcategoryId ? { handoffFromSubcategoryId: input.handoffFromSubcategoryId } : {}),
+    },
+    contextVersion: nextContextVersion,
+  });
+
+  await onRecordStageEnteredInTransaction(tx, {
+    recordId: record.id,
+    previousSubcategoryId: record.subcategoryId,
+    subcategoryId: updated.subcategoryId,
+    actorRef: input.actorRef,
+  });
+
+  return restartRecordWorkInTransaction(tx, updated, { draftJob: null, actorRef: input.actorRef });
+}
+
+export function moveRecordToPipeline(input: MoveRecordToPipelineInput) {
+  return withCrmTransaction((tx) => moveRecordToPipelineInTransaction(tx, input));
+}
+
 export type MoveRecordStageInput = {
   recordId: string;
   categoryKey: CrmCategoryKey;
@@ -265,6 +500,13 @@ export async function moveRecordStageInTransaction(tx: CrmTransaction, input: Mo
     eventType: STAGE_MOVED_EVENT,
     eventMeta: { occurredAt: occurredAt.toISOString(), note, next: input.next },
   });
+  const handedOff = await afterStageWrittenInTransaction(tx, {
+    record: updated,
+    previousSubcategoryId: before.subcategoryId,
+    actorType: integration ? "integration" : "authenticated_operator",
+    actorRef: input.actorRef,
+  });
+  if (handedOff) return handedOff;
   return restartRecordWorkInTransaction(tx, updated, {
     draftJob: input.next === "reply" ? { entityId: classification.id, requeueCompleted: true } : null,
     actorRef: input.actorRef,
@@ -341,6 +583,17 @@ export async function undoClassification(input: {
     if (!classification.appliedCategoryKey || classification.status === "rejected") {
       throw new CrmConflictError("This classification has no applied change to undo");
     }
+    // Its stages belong to the pipeline the record was in when it was read;
+    // after a move to another pipeline there is nothing to go back to here.
+    const stageIds = [classification.previousSubcategoryId, classification.appliedSubcategoryId]
+      .filter((id): id is string => !!id);
+    if (stageIds.length) {
+      const stages = await tx.select({ pipelineId: crmSubcategories.pipelineId }).from(crmSubcategories)
+        .where(inArray(crmSubcategories.id, stageIds));
+      if (stages.some((stage) => stage.pipelineId !== record.pipelineId)) {
+        throw new CrmConflictError("The previous stage is in another pipeline; move the record there instead of undoing");
+      }
+    }
     await interruptActiveSequenceRunInTransaction(tx, {
       recordId: record.id,
       reason: "classification_undone",
@@ -378,6 +631,14 @@ export async function undoClassification(input: {
       },
       contextVersion: nextContextVersion,
     });
+    if (updated!.subcategoryId !== record.subcategoryId) {
+      await onRecordStageEnteredInTransaction(tx, {
+        recordId: record.id,
+        previousSubcategoryId: record.subcategoryId,
+        subcategoryId: updated!.subcategoryId,
+        actorRef: input.actorRef,
+      });
+    }
     return updated!;
   });
 }

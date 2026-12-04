@@ -100,6 +100,8 @@ const OWNED_TABLES = [
   "crm_jobs",
   "crm_meetings",
   "crm_referrals",
+  "crm_stage_tasks",
+  "crm_record_tasks",
   "domains",
   "grid_cell_runs",
   "grid_columns",

@@ -16,6 +16,8 @@ import {
   type AiInstructionBlock,
 } from "./ai/instructions";
 import { crmSettings } from "./schema";
+import { loadPipelineSettingsInTransaction } from "./pipelineSettings";
+import { findPersonCrmRecord } from "./records";
 import { DEFAULT_CALLING_INSTRUCTIONS } from "@/lib/calls/callingInstructions";
 
 export type CrmAiInstructions = {
@@ -147,19 +149,20 @@ export async function updateCrmAiInstructions(input: unknown): Promise<CrmAiInst
 }
 
 /**
- * The calling instructions an AI agent call follows, from the organization's
- * default pipeline; null = the defaults. A failure reads as null: a call must
- * not fail over its instructions.
+ * The calling instructions an AI agent call follows; null = the defaults.
+ * From the pipeline of the person's CRM record when the call has a person
+ * with one (falling back to the default pipeline's, pipelineSettings.ts),
+ * else the organization's default pipeline. A failure reads as null: a call
+ * must not fail over its instructions.
  */
-export async function loadCallingInstructions(): Promise<AiInstructionBlock[] | null> {
+export async function loadCallingInstructions(
+  input: { personId?: string | null } = {},
+): Promise<AiInstructionBlock[] | null> {
   try {
-    const resolved = await resolvePipelineId();
-    const [row] = await db
-      .select({ callingInstructions: crmSettings.callingInstructions })
-      .from(crmSettings)
-      .where(eq(crmSettings.pipelineId, resolved))
-      .limit(1);
-    return row?.callingInstructions?.length ? row.callingInstructions : null;
+    const record = input.personId ? await findPersonCrmRecord(db, input.personId) : null;
+    const pipelineId = record?.pipelineId ?? await resolvePipelineId();
+    const settings = await loadPipelineSettingsInTransaction(db, pipelineId);
+    return settings?.callingInstructions?.length ? settings.callingInstructions : null;
   } catch (error) {
     console.error("[calls] loading the calling instructions failed; using the defaults", error);
     return null;

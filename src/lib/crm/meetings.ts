@@ -12,7 +12,7 @@ import "server-only";
  *      cancellation, or a retried delivery);
  *   3. an AI calling campaign lead's code (or legacy contact id): that
  *      person's CRM record, so one person has one meeting row;
- *   4. the attendee's email: that person's record in the default pipeline.
+ *   4. the attendee's email: that person's record, in whichever pipeline it is.
  *
  * Booked → the meeting is recorded (or the open one moved: a reschedule), and
  * a record not yet at Meeting Booked moves there with its sequence's first
@@ -41,9 +41,9 @@ import {
   type MeetingRow,
 } from "./meetingRules";
 import { moveRecordStageInTransaction } from "./operations";
-import { lockCrmRecord, type CrmRecord } from "./records";
+import { findPeopleCrmRecord, lockCrmRecord, type CrmRecord } from "./records";
 import { CrmConflictError, CrmNotFoundError, type CrmExecutor, type CrmTransaction, withCrmTransaction } from "./repository";
-import { crmMeetings, crmPipelines, crmRecords, crmSubcategories, type CrmCategoryKey } from "./schema";
+import { crmMeetings, crmRecords, crmSubcategories, type CrmCategoryKey } from "./schema";
 import { rescheduleMeetingStepsInTransaction } from "./sequences";
 import type { StageMoveNext } from "./stageMove";
 
@@ -68,17 +68,9 @@ export type CrmMeetingEventResult = {
 
 // --- matching --------------------------------------------------------------------
 
-/** The record in the organization's default pipeline for any of these people, the most recently active first. */
-async function defaultPipelineRecordFor(personIds: string[]): Promise<string | null> {
-  if (!personIds.length) return null;
-  const [row] = await db
-    .select({ id: crmRecords.id })
-    .from(crmRecords)
-    .innerJoin(crmPipelines, eq(crmPipelines.id, crmRecords.pipelineId))
-    .where(and(inOrg(crmRecords), inOrg(crmPipelines), eq(crmPipelines.isDefault, true), inArray(crmRecords.personId, personIds)))
-    .orderBy(sql`${crmRecords.lastInboundAt} desc nulls last`, desc(crmRecords.createdAt))
-    .limit(1);
-  return row?.id ?? null;
+/** The CRM record of any of these people, in any pipeline: open before closed, then the most recently updated (records.ts findPeopleCrmRecord). */
+async function personRecordFor(personIds: string[]): Promise<string | null> {
+  return (await findPeopleCrmRecord(db, personIds))?.id ?? null;
 }
 
 /** The CRM record a Cal.com booking names; null when none (see the header for the order). */
@@ -114,7 +106,7 @@ export async function matchCrmRecordForBooking(event: CalcomBookingEvent): Promi
       .from(callCampaignContacts)
       .innerJoin(callCampaigns, eq(callCampaigns.id, callCampaignContacts.campaignId))
       .where(and(inOrg(callCampaigns), named));
-    const recordId = await defaultPipelineRecordFor([...new Set(contacts.map((contact) => contact.personId))]);
+    const recordId = await personRecordFor([...new Set(contacts.map((contact) => contact.personId))]);
     if (recordId) return recordId;
   }
 
@@ -123,7 +115,7 @@ export async function matchCrmRecordForBooking(event: CalcomBookingEvent): Promi
       .select({ id: people.id })
       .from(people)
       .where(and(inOrg(people), isNotNull(people.email), inArray(sql`lower(${people.email})`, event.emails)));
-    return defaultPipelineRecordFor(matched.map((person) => person.id));
+    return personRecordFor(matched.map((person) => person.id));
   }
   return null;
 }

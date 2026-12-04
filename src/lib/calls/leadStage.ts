@@ -25,7 +25,8 @@ import {
   type CrmTransaction,
   withCrmTransaction,
 } from "@/lib/crm/repository";
-import { moveRecordStageInTransaction } from "@/lib/crm/operations";
+import { afterStageWrittenInTransaction, moveRecordStageInTransaction } from "@/lib/crm/operations";
+import { loadPipelineSettingsInTransaction } from "@/lib/crm/pipelineSettings";
 import {
   crmCategories,
   crmClassifications,
@@ -35,7 +36,6 @@ import {
   crmKnowledgeDocuments,
   crmPipelines,
   crmRecords,
-  crmSettings,
   crmSubcategories,
   type CrmCategoryKey,
 } from "@/lib/crm/schema";
@@ -204,21 +204,32 @@ async function applyStageInTransaction(
     reason: input.reason,
     eventMeta: input.eventMeta,
   });
+  // A stage that hands off moves the record to another pipeline, and that
+  // move already ended this stage's work and restarted the target stage's
+  // (see operations.ts afterStageWrittenInTransaction); it is not undone here.
+  const handedOff = await afterStageWrittenInTransaction(tx, {
+    record: updated,
+    previousSubcategoryId: record.subcategoryId,
+    actorType: input.actorType,
+    actorRef: input.actorRef,
+  });
 
   // The context moved on, so open drafts were written for a brief that no
   // longer applies (as operations.ts restartRecordWork does); a changed stage
   // also ends the old stage's sequence. Nothing new is started.
-  await tx.update(crmDrafts).set({ status: "stale", updatedAt: new Date() }).where(and(
-    eq(crmDrafts.crmRecordId, updated.id),
-    inArray(crmDrafts.status, ["generating", "awaiting_review", "failed"]),
-    ne(crmDrafts.expectedContextVersion, updated.contextVersion),
-  ));
-  if (changed) {
-    await interruptActiveSequenceRunInTransaction(tx, {
-      recordId: updated.id,
-      reason: "stage_set_from_call",
-      contextVersion: updated.contextVersion,
-    });
+  if (!handedOff) {
+    await tx.update(crmDrafts).set({ status: "stale", updatedAt: new Date() }).where(and(
+      eq(crmDrafts.crmRecordId, updated.id),
+      inArray(crmDrafts.status, ["generating", "awaiting_review", "failed"]),
+      ne(crmDrafts.expectedContextVersion, updated.contextVersion),
+    ));
+    if (changed) {
+      await interruptActiveSequenceRunInTransaction(tx, {
+        recordId: updated.id,
+        reason: "stage_set_from_call",
+        contextVersion: updated.contextVersion,
+      });
+    }
   }
 
   if (input.doNotContact) {
@@ -231,6 +242,8 @@ async function applyStageInTransaction(
     });
   }
 
+  // Follow-ups the hand-off's move scheduled keep the record waiting on them.
+  if (handedOff?.record.workflowState === "waiting") return;
   await transitionWorkflowInTransaction(tx, {
     recordId: updated.id,
     to: "idle",
@@ -388,7 +401,7 @@ async function classifyCallTranscriptUnsafe(callId: string): Promise<void> {
     db.select().from(crmSubcategories)
       .where(and(eq(crmSubcategories.pipelineId, pipelineId), eq(crmSubcategories.active, true)))
       .orderBy(asc(crmSubcategories.sortOrder)),
-    db.select().from(crmSettings).where(eq(crmSettings.pipelineId, pipelineId)).limit(1),
+    loadPipelineSettingsInTransaction(db, pipelineId),
     db.select({
       documentId: crmKnowledgeDocuments.id,
       title: crmKnowledgeDocuments.title,
@@ -406,9 +419,9 @@ async function classifyCallTranscriptUnsafe(callId: string): Promise<void> {
     ? subcategories.find((item) => item.id === current.record?.subcategoryId) ?? null
     : null;
   const policy = {
-    autoApplyConfidence: Number(settings[0]?.autoApplyConfidence ?? "0.85"),
-    reviewOther: settings[0]?.reviewOther ?? true,
-    customerRequiresReview: settings[0]?.customerRequiresReview ?? true,
+    autoApplyConfidence: Number(settings?.autoApplyConfidence ?? "0.85"),
+    reviewOther: settings?.reviewOther ?? true,
+    customerRequiresReview: settings?.customerRequiresReview ?? true,
   };
 
   const transcriptPrompt = await getPromptTemplate("crm/classify-call-transcript");
@@ -448,7 +461,7 @@ async function classifyCallTranscriptUnsafe(callId: string): Promise<void> {
       campaign: { id: campaign.id, name: campaign.name, description: campaign.description },
       knowledge,
       policy,
-      instructions: formatAiInstructions(settings[0]?.classificationInstructions),
+      instructions: formatAiInstructions(settings?.classificationInstructions),
       transcriptTemplate: transcriptPrompt.text,
     }),
     trace: { name: "crm-classify-call", prompts: [transcriptPrompt], sessionId: callId, metadata: { callId } },
@@ -504,6 +517,10 @@ async function applyTranscriptStage(input: {
     // for their current stage; moving them re-plans that thread, which the
     // CRM only does as a person's move. The rep sets it from the picker.
     if (record.latestInboundMessageId) return record.id;
+    // A human-run pipeline: the AI never changes the stage there.
+    const [pipeline] = await tx.select({ aiMovesStages: crmPipelines.aiMovesStages }).from(crmPipelines)
+      .where(and(inOrg(crmPipelines), eq(crmPipelines.id, record.pipelineId))).limit(1);
+    if (pipeline && !pipeline.aiMovesStages) return record.id;
 
     const [proposed, currentSubcategory] = await Promise.all([
       target.subcategoryId

@@ -5,8 +5,8 @@
  *
  * An inbox contact (crm_leads, a legacy name) reaches the CRM through its
  * email: crm_leads.email ↔ people.email, case-insensitively, then the
- * Person's record on the default pipeline — the same join the list query
- * uses. Every active email conversation on that record is with this Person,
+ * Person's record in any pipeline (records.ts personCrmRecordIdSql) — the
+ * same join the list query uses. Every active email conversation on that record is with this Person,
  * so the only question is which thread: prefer the conversation whose Gmail
  * thread id appears on one of the contact's stored messages, then the one
  * keyed by the contact's email, then the one on the contact's mailbox. Read
@@ -19,7 +19,8 @@ import {
   type InboxCrmConversationScope,
   loadInboxCrmContextForConversation,
 } from "@/lib/crm/inboxContext.server";
-import { crmConversations, crmPipelines, crmRecords } from "@/lib/crm/schema";
+import { crmConversations, crmRecords } from "@/lib/crm/schema";
+import { personCrmRecordIdSql } from "@/lib/crm/records";
 import type { InboxCrmContext } from "@/lib/crm/inboxContext";
 import { people } from "@/lib/leads/schema";
 import { inOrg } from "@/lib/tenancy/scope";
@@ -44,8 +45,7 @@ export async function findCrmConversationForInboxContact(
     })
     .from(inboxContacts)
     .innerJoin(people, and(inOrg(people), sql`lower(${people.email}) = lower(${inboxContacts.email})`))
-    .innerJoin(crmPipelines, and(inOrg(crmPipelines), eq(crmPipelines.isDefault, true)))
-    .innerJoin(crmRecords, and(eq(crmRecords.personId, people.id), eq(crmRecords.pipelineId, crmPipelines.id)))
+    .innerJoin(crmRecords, eq(crmRecords.id, personCrmRecordIdSql(people.id)))
     .innerJoin(
       crmConversations,
       and(

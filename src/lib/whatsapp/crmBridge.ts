@@ -8,9 +8,9 @@ import { people } from "@/lib/leads/schema";
 import { ingestInboundReply } from "@/lib/crm/conversations";
 import { quarantineCrmIdentity } from "@/lib/crm/identity";
 import { recordManualOutboundInTransaction } from "@/lib/crm/manualOutbound";
-import { resolvePipelineId } from "@/lib/crm/records";
+import { findPersonCrmRecord } from "@/lib/crm/records";
 import { CrmConflictError, type CrmTransaction, withCrmTransaction } from "@/lib/crm/repository";
-import { crmConversations, crmRecords } from "@/lib/crm/schema";
+import { crmConversations } from "@/lib/crm/schema";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 
 /**
@@ -185,10 +185,8 @@ async function recordForOutbound(tx: CrmTransaction, input: WhatsappCrmMessageIn
     }
     return conversation.crmRecordId;
   }
-  const pipelineId = await resolvePipelineId(tx, undefined);
-  const [record] = await tx.select({ id: crmRecords.id }).from(crmRecords)
-    .where(and(inOrg(crmRecords), eq(crmRecords.personId, input.personId), eq(crmRecords.pipelineId, pipelineId)))
-    .limit(1);
+  // The person's record in any pipeline (it moves between them as one row).
+  const record = await findPersonCrmRecord(tx, input.personId);
   return record?.id ?? null;
 }
 

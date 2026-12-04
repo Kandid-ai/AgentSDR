@@ -159,8 +159,18 @@ export function replyClassificationDecision(
     | "subcategoryReviewRequired"
     | "currentStageRank"
     | "proposedStageRank"
-  > & { proposedSubcategoryKey?: string | null },
+  > & {
+    proposedSubcategoryKey?: string | null;
+    /**
+     * False in a human-run pipeline (crm_pipelines.ai_moves_stages): the
+     * reading is kept for context and the reply drafted from the record's
+     * current stage, but the AI never changes the stage there — out of office
+     * and Do Not Contact included.
+     */
+    aiMovesStages?: boolean;
+  },
 ): ReplyClassificationDecision {
+  if (input.aiMovesStages === false) return "keep_current";
   if (
     input.currentCategoryLocked
     && input.currentCategoryKey === "customer"

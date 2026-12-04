@@ -167,7 +167,7 @@ export async function loadAgentContext(row: SessionRow): Promise<AgentPromptCont
   const timeZone = await organizationTimeZone();
   const [goal, callingInstructions, calls, messages] = await Promise.all([
     loadCampaignGoal(row.campaignContactId),
-    loadCallingInstructions(),
+    loadCallingInstructions({ personId: row.personId }),
     db
       .select({
         at: callSessions.createdAt,

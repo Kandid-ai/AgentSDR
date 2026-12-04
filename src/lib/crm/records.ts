@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import {
   crmClassifications,
   crmConversationMessages,
@@ -25,6 +25,7 @@ import {
 } from "./stateMachine";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { ensureCrmDefaults } from "./defaults";
+import { pickPersonRecord } from "./pipelineRules";
 import { db } from "@/lib/db";
 
 export type CrmRecord = typeof crmRecords.$inferSelect;
@@ -72,6 +73,46 @@ export async function lockCrmRecord(
     .for("update");
   if (!record) throw new CrmNotFoundError("CRM record", recordId);
   return record;
+}
+
+/**
+ * The record that stands for these people, in ANY pipeline: open before
+ * closed, then the most recently updated (pipelineRules.ts pickPersonRecord).
+ * A person's record moves between pipelines as the same row, so anything
+ * that looks up "the person's record" without naming a pipeline — inbound
+ * ingest, WhatsApp outbound, a Cal.com attendee, the inbox, calling — reads
+ * it here. Several people (a Cal.com attendee's email can match more than
+ * one Person) share one choice.
+ */
+export async function findPeopleCrmRecord(
+  executor: CrmExecutor,
+  personIds: readonly string[],
+): Promise<CrmRecord | null> {
+  if (!personIds.length) return null;
+  const records = await executor
+    .select()
+    .from(crmRecords)
+    .where(and(inOrg(crmRecords), inArray(crmRecords.personId, [...personIds])));
+  return pickPersonRecord(records);
+}
+
+/** The person's record in any pipeline; see findPeopleCrmRecord. */
+export function findPersonCrmRecord(executor: CrmExecutor, personId: string): Promise<CrmRecord | null> {
+  return findPeopleCrmRecord(executor, [personId]);
+}
+
+/**
+ * SQL for the id of the person's record in any pipeline — the same choice as
+ * findPeopleCrmRecord, for queries that join it (the Master Inbox lists).
+ * Organization-scoped; `personId` is the outer query's person id column.
+ */
+export function personCrmRecordIdSql(personId: AnyColumn | SQL): SQL {
+  return sql`(
+    SELECT r.id FROM crm_records r
+     WHERE r.organization_id = ${currentOrganizationId()} AND r.person_id = ${personId}
+     ORDER BY (r.workflow_state = 'closed') ASC, r.updated_at DESC, r.id ASC
+     LIMIT 1
+  )`;
 }
 
 /** The given pipeline (it must be active), else the active default one. */
@@ -160,15 +201,35 @@ export async function getOrCreateCrmRecordForCall(
   return result;
 }
 
+/**
+ * With a pipeline: the person's record there, created if missing. Without
+ * one: the person's record in ANY pipeline (findPersonCrmRecord), and only
+ * when they have none, a new one in the default pipeline. A record created
+ * here gets its pipeline's default owner.
+ */
 async function upsertCrmRecord(
   tx: CrmTransaction,
   personId: string,
   requestedPipelineId: string | undefined,
 ): Promise<{ record: CrmRecord; created: boolean }> {
+  if (!requestedPipelineId) {
+    const existing = await findPersonCrmRecord(tx, personId);
+    if (existing) return { record: existing, created: false };
+  }
   const pipelineId = await resolvePipelineId(tx, requestedPipelineId);
+  const [pipeline] = await tx
+    .select({ defaultOwnerUserId: crmPipelines.defaultOwnerUserId })
+    .from(crmPipelines)
+    .where(and(inOrg(crmPipelines), eq(crmPipelines.id, pipelineId)))
+    .limit(1);
   const [created] = await tx
     .insert(crmRecords)
-    .values({ organizationId: currentOrganizationId(), personId, pipelineId })
+    .values({
+      organizationId: currentOrganizationId(),
+      personId,
+      pipelineId,
+      ownerUserId: pipeline?.defaultOwnerUserId ?? null,
+    })
     .onConflictDoNothing({ target: [crmRecords.personId, crmRecords.pipelineId] })
     .returning();
 
@@ -293,6 +354,14 @@ export type SetRecordClassificationInput = ClassificationTarget & {
   eventMeta?: Record<string, unknown>;
 };
 
+/**
+ * Writes the record's stage. A caller that changes the stage then calls
+ * operations.ts afterStageWrittenInTransaction BEFORE restarting any work:
+ * it runs the stage hook and the stage's hand-off to another pipeline, and
+ * when it hands off, the caller returns the move's result instead of
+ * restarting this stage's work (see there for why the hand-off is not done
+ * in here).
+ */
 export async function setRecordClassificationInTransaction(
   tx: CrmTransaction,
   input: SetRecordClassificationInput,
@@ -401,7 +470,14 @@ export type RecordAiClassificationInput = ClassificationTarget & {
 export async function recordAiClassificationInTransaction(
   tx: CrmTransaction,
   input: RecordAiClassificationInput,
-): Promise<{ classification: CrmClassification; record: CrmRecord; applied: boolean; stale: boolean }> {
+): Promise<{
+  classification: CrmClassification;
+  record: CrmRecord;
+  applied: boolean;
+  stale: boolean;
+  /** The record's stage changed to the AI's reading (operations.ts afterStageWrittenInTransaction follows). */
+  moved: boolean;
+}> {
   assertCategoryKey(input.categoryKey);
   if (input.confidence < 0 || input.confidence > 1) {
     throw new Error("Classification confidence must be between 0 and 1");
@@ -447,6 +523,8 @@ export async function recordAiClassificationInTransaction(
         record,
         applied: duplicate.status === "auto_applied",
         stale: duplicate.status === "stale",
+        // An idempotent replay: whatever the first run moved was handled then.
+        moved: false,
       };
     }
   }
@@ -454,11 +532,20 @@ export async function recordAiClassificationInTransaction(
   const stale = record.contextVersion !== input.expectedContextVersion
     || record.latestInboundMessageId !== input.messageId;
   if (stale) {
-    await validateSubcategory(tx, {
-      ...input,
-      pipelineId: record.pipelineId,
-      requireActive: false,
-    });
+    let proposedSubcategoryId = input.subcategoryId;
+    try {
+      await validateSubcategory(tx, {
+        ...input,
+        pipelineId: record.pipelineId,
+        requireActive: false,
+      });
+    } catch (error) {
+      // The record moved to another pipeline while the reply was being read,
+      // so the proposal names a stage of the old one. It is kept as stale
+      // (it never applies), without that stage.
+      if (!(error instanceof CrmConflictError)) throw error;
+      proposedSubcategoryId = null;
+    }
     const values: typeof crmClassifications.$inferInsert = {
         crmRecordId: record.id,
         messageId: input.messageId,
@@ -466,7 +553,7 @@ export async function recordAiClassificationInTransaction(
         previousCategoryKey: record.categoryKey,
         previousSubcategoryId: record.subcategoryId,
         proposedCategoryKey: input.categoryKey,
-        proposedSubcategoryId: input.subcategoryId,
+        proposedSubcategoryId,
         confidence: String(input.confidence),
         reasoning: input.reasoning,
         status: "stale",
@@ -497,10 +584,15 @@ export async function recordAiClassificationInTransaction(
       },
       contextVersion: record.contextVersion,
     });
-    return { classification, record, applied: false, stale: true };
+    return { classification, record, applied: false, stale: true, moved: false };
   }
 
   const subcategory = await validateSubcategory(tx, { ...input, pipelineId: record.pipelineId });
+  const [pipeline] = await tx
+    .select({ aiMovesStages: crmPipelines.aiMovesStages })
+    .from(crmPipelines)
+    .where(and(inOrg(crmPipelines), eq(crmPipelines.id, record.pipelineId)))
+    .limit(1);
   const [currentSubcategory] = record.subcategoryId
     ? await tx.select({ stageRank: crmSubcategories.stageRank }).from(crmSubcategories)
       .where(eq(crmSubcategories.id, record.subcategoryId)).limit(1)
@@ -513,6 +605,9 @@ export async function recordAiClassificationInTransaction(
     currentStageRank: currentSubcategory?.stageRank ?? null,
     proposedStageRank: subcategory?.stageRank ?? null,
     proposedSubcategoryKey: subcategory?.key ?? null,
+    // A human-run pipeline: the reading is stored and the reply drafted from
+    // the record's current stage, but the stage stays where people put it.
+    aiMovesStages: pipeline?.aiMovesStages ?? true,
   });
   // keep_current takes effect like an applied reading — the reply is drafted
   // straight away — with the record's own stage as the applied one.
@@ -585,7 +680,7 @@ export async function recordAiClassificationInTransaction(
     meta: { decision, confidence: input.confidence, reasoning: input.reasoning ?? null },
     contextVersion: nextContextVersion,
   });
-  return { classification, record: updated, applied, stale: false };
+  return { classification, record: updated, applied, stale: false, moved };
 }
 
 export function recordAiClassification(input: RecordAiClassificationInput) {

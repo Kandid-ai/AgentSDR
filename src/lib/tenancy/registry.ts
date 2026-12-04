@@ -50,6 +50,7 @@ export const SCOPED_TABLES: readonly ScopedTable[] = [
   snake("crm_meetings"),
   snake("crm_referrals"),
   snake("crm_board_views"),
+  snake("crm_record_tasks"),
   // Legacy email CRM (Master Inbox)
   snake("crm_leads"),
   snake("crm_notes"),
@@ -97,6 +98,9 @@ export const INHERITED: Readonly<Record<string, string>> = {
   crm_sequence_versions: "crm_sequences",
   crm_sequence_steps: "crm_sequence_versions",
   crm_subcategory_sequence_assignments: "crm_subcategories",
+  // Carries organization_id too (NOT NULL, indexed) for direct queries, but
+  // its scope is its stage's: a definition cannot outlive its subcategory.
+  crm_stage_tasks: "crm_subcategories",
   crm_record_sequence_overrides: "crm_records",
   crm_sequence_step_runs: "crm_sequence_runs",
   crm_drafts: "crm_records",

@@ -430,7 +430,9 @@ const EXPECTED_CONSTRAINTS = [
   "crm_conversation_messages_conversation_identity_fk",
   "crm_classifications_message_context_uq",
   "crm_events_record_person_fk",
-  "crm_events_record_pipeline_fk",
+  // crm_events_record_pipeline_fk is dropped by scripts/add-crm-multi-pipeline.ts:
+  // a record moves between pipelines, and its events keep the pipeline they
+  // were written under.
 ] as const;
 const EXPECTED_TRIGGERS = [
   "crm_classifications_validate_scope_trg",

@@ -162,6 +162,48 @@ export async function interruptActiveSequenceRunInTransaction(
 }
 
 /**
+ * Ends the record's active and paused runs for good (a move to another
+ * pipeline): their unsent steps are cancelled, their drafts go stale, and
+ * each run is `cancelled`, with a `sequence.cancelled` event.
+ */
+export async function cancelRecordSequenceRunsInTransaction(
+  tx: CrmTransaction,
+  input: { recordId: string; reason: string; contextVersion: number },
+): Promise<CrmSequenceRun[]> {
+  const runs = await tx
+    .select()
+    .from(crmSequenceRuns)
+    .where(and(eq(crmSequenceRuns.crmRecordId, input.recordId), inArray(crmSequenceRuns.status, ["active", "paused"])))
+    .for("update");
+  if (!runs.length) return [];
+  const now = new Date();
+  const record = await lockCrmRecord(tx, input.recordId);
+  const cancelled: CrmSequenceRun[] = [];
+  for (const run of runs) {
+    await cancelUnsentRunWork(tx, run.id, now);
+    const [updated] = await tx
+      .update(crmSequenceRuns)
+      .set({ status: "cancelled", updatedAt: now })
+      .where(eq(crmSequenceRuns.id, run.id))
+      .returning();
+    if (!updated) throw new Error("CRM sequence cancellation did not return a row");
+    cancelled.push(updated);
+    await appendCrmEvent(tx, {
+      personId: record.personId,
+      crmRecordId: record.id,
+      pipelineId: record.pipelineId,
+      eventType: "sequence.cancelled",
+      actorType: "system",
+      fromData: { sequenceRunId: run.id, status: run.status },
+      toData: { sequenceRunId: run.id, status: "cancelled" },
+      meta: { reason: input.reason },
+      contextVersion: input.contextVersion,
+    });
+  }
+  return cancelled;
+}
+
+/**
  * Frees a step run's slot in crm_drafts_step_run_uq (one draft per step) from
  * any draft other than `keepDraftId`. A step reset by pausing used to clear
  * its own `draftId` but leave the stale draft pointing back at it, so the

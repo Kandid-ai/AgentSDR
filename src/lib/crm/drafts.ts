@@ -38,12 +38,12 @@ import {
   crmSequences,
   crmSequenceStepRuns,
   crmSequenceSteps,
-  crmSettings,
   crmSubcategories,
 } from "./schema";
 import { assertCurrentCrmContext } from "./stateMachine";
 import { inOrg } from "@/lib/tenancy/scope";
 import { loadDraftCalendar, resolveMeetingOutput, type DraftCalendarContext } from "./calendar.server";
+import { loadPipelineSettingsInTransaction } from "./pipelineSettings";
 
 export type CrmDraft = typeof crmDrafts.$inferSelect;
 
@@ -139,11 +139,8 @@ async function loadDraftSubject(
   const now = await loadDraftNow();
   const meetingStartAt = await openMeetingStartAtInTransaction(tx, record.id);
   const meeting = meetingStartAt ? draftNow(meetingStartAt, now.timeZone) : null;
-  const [settings] = await tx
-    .select({ draftInstructions: crmSettings.draftInstructions, bookingUrl: crmSettings.bookingUrl })
-    .from(crmSettings)
-    .where(eq(crmSettings.pipelineId, record.pipelineId))
-    .limit(1);
+  // The record's pipeline, falling back to the default pipeline's (pipelineSettings.ts).
+  const settings = await loadPipelineSettingsInTransaction(tx, record.pipelineId);
 
   return {
     knowledge: retrieved.entries,

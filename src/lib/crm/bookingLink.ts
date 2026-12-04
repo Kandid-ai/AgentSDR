@@ -25,16 +25,16 @@ import {
   replaceBookingLinkTokenInHtml,
 } from "./bookingLinkToken";
 import { CrmConflictError, CrmNotFoundError, type CrmExecutor, type CrmTransaction } from "./repository";
-import { crmRecords, crmSettings } from "./schema";
+import { crmRecords } from "./schema";
+import { loadPipelineSettingsInTransaction } from "./pipelineSettings";
 
-/** The pipeline's booking page; null when none is set. crm_settings is reached through the record's (scoped) pipeline. */
+/**
+ * The pipeline's booking page, else the default pipeline's (pipelineSettings.ts);
+ * null when neither sets one. crm_settings is reached through the record's (scoped) pipeline.
+ */
 export async function crmBookingUrl(executor: CrmExecutor, pipelineId: string): Promise<string | null> {
-  const [row] = await executor
-    .select({ bookingUrl: crmSettings.bookingUrl })
-    .from(crmSettings)
-    .where(eq(crmSettings.pipelineId, pipelineId))
-    .limit(1);
-  return row?.bookingUrl?.trim() || null;
+  const settings = await loadPipelineSettingsInTransaction(executor, pipelineId);
+  return settings?.bookingUrl?.trim() || null;
 }
 
 /**
