@@ -529,6 +529,30 @@ show up? (no recording)" without a recording (`fathomWaitSql`,
 `actionGroups.server.ts`). Meetings and Fathom invitees fill a person's
 missing name (`fillMissingPersonNames`).
 
+**Meetings log and AI notes** (`docs/crm/meetings-log-plan.md`, schema
+`scripts/add-meeting-notes.ts`). `log.ts` is one raw SQL over three kinds of
+entry — `ev:` calendar events with an outside attendee, deduped across
+calendars by (iCalUID, else Google id) + start; `mt:` CRM meetings no event
+stands for; `rec:` recordings matching neither — keyset-paged on (start, entry
+id) with per-tab counts (`/api/meetings/log`). `logLinks.ts` links / unlinks
+(every copy of the event; recordings via `linkRecordingToRecord`; unlink
+cancels a Google meeting made from it and is refused once its outcome is
+answered; Cal.com bookings never move). `notes.ts`: after a new recording is
+processed (background, one at a time, `PAUSE_MEETING_NOTES`), on link when
+notes lacked that lead (`ai_notes_record_id`), on Regenerate and by
+`scripts/generate-meeting-notes.ts`: Fathom transcript once (kept trimmed in
+`transcript_text`), prompt `meetings/call-notes`, one structured call traced
+`meeting-call-notes`; `notesRules.ts` keeps only offered stages (forward /
+sideways / hand-off pipeline, never Do Not Contact), known deal fields with
+valid values, ≤ 6 steps. Apply: tasks, stage (changeRecordStage /
+moveRecordToPipeline / setStageWithoutReply), fields; tracked in
+`ai_notes.applied`. A recording folds into its event's row only through
+`call_recordings.calendar_event_id`: `recordingEvents.ts` sets it (rule in
+`recordingEventRules.ts`: outside email or call link shared, ±30 min, not
+cancelled / all-day, ambiguous → nothing) after a recording is processed and
+after an event syncs, for recordings with no event and no CRM meeting;
+`scripts/link-recordings-to-events.ts` did existing data.
+
 ## Drizzle is the only ORM
 
 The LinkedIn subsystem was migrated from Prisma to Drizzle. Prisma is gone —

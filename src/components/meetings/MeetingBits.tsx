@@ -1,6 +1,6 @@
 "use client";
 
-import { RiCalendarLine, RiExternalLinkLine, RiPlayCircleLine, RiVideoOnLine } from "@remixicon/react";
+import { RiCalendarLine, RiExternalLinkLine, RiPlayCircleLine, RiRecordCircleLine, RiVideoOnLine } from "@remixicon/react";
 import * as Badge from "@/components/alignui/badge";
 import * as Button from "@/components/alignui/button";
 import { cn } from "@/utils/cn";
@@ -8,7 +8,7 @@ import { SOURCE_LABELS, type MeetingSource } from "./meetingView";
 
 const GOOGLE_LOGO = "/Integrations - Icon/google.svg";
 
-/** Where a meeting came from: Google's mark for a calendar meeting, a calendar for Cal.com. */
+/** Where a meeting came from: Google's mark for a calendar meeting, a calendar for Cal.com, a record mark for a Fathom recording with no calendar event. */
 export function MeetingSourceIcon({ provider, className }: { provider: MeetingSource; className?: string }) {
   const label = `From ${SOURCE_LABELS[provider]}`;
   return (
@@ -16,7 +16,9 @@ export function MeetingSourceIcon({ provider, className }: { provider: MeetingSo
       {provider === "google_calendar"
         // eslint-disable-next-line @next/next/no-img-element -- a static brand asset from public/
         ? <img src={GOOGLE_LOGO} alt={label} className="size-3" />
-        : <RiCalendarLine className="size-3 text-text-sub-600" aria-label={label} />}
+        : provider === "fathom"
+          ? <RiRecordCircleLine className="size-3 text-text-sub-600" aria-label={label} />
+          : <RiCalendarLine className="size-3 text-text-sub-600" aria-label={label} />}
     </span>
   );
 }

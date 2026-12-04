@@ -2,12 +2,13 @@ import "server-only";
 
 /**
  * Fathom's public API (https://api.fathom.ai/external/v1, `X-Api-Key`): the
- * few calls a connection makes — list meetings, create and delete its
- * webhook. Rate limits are 60 requests a minute, and as few as 5–30 for the
+ * few calls a connection makes — list meetings, read a transcript, create
+ * and delete its webhook. Rate limits are 60 requests a minute, and as few as 5–30 for the
  * heavy ones (summaries, action items); a 429 is retried after its
  * Retry-After, a bounded number of times.
  */
 import { FATHOM_API_BASE, retryAfterMs, type FathomMeetingsPage } from "./fathomRules";
+import type { FathomTranscriptItem } from "./notesRules";
 
 export class FathomApiError extends Error {
   constructor(
@@ -126,4 +127,14 @@ export async function deleteFathomWebhook(apiKey: string, webhookId: string): Pr
     if (error instanceof FathomApiError && error.status === 404) return;
     throw error;
   }
+}
+
+/**
+ * `GET /recordings/{id}/transcript` (synchronous: no destination_url). A
+ * heavy request (as few as 30 a minute): the caller spaces them
+ * (notes.ts). A 429 is retried after its Retry-After like every call here.
+ */
+export async function getFathomTranscript(apiKey: string, recordingId: string): Promise<FathomTranscriptItem[]> {
+  const body = await fathomRequest<{ transcript?: FathomTranscriptItem[] | null }>(apiKey, `/recordings/${encodeURIComponent(recordingId)}/transcript`);
+  return Array.isArray(body?.transcript) ? body.transcript : [];
 }

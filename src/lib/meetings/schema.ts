@@ -22,7 +22,7 @@ import { sql } from "drizzle-orm";
 import { organizations, users } from "@/lib/auth/schema";
 import { crmMeetings, crmRecords } from "@/lib/crm/schema";
 import { people } from "@/lib/leads/schema";
-import type { MemberConnectionProvider, MemberConnectionStatus } from "./types";
+import type { MeetingNotes, MeetingNotesStatus, MemberConnectionProvider, MemberConnectionStatus } from "./types";
 
 /**
  * What a connection remembers between syncs. Google: the calendar and its
@@ -110,6 +110,9 @@ export const calendarEvents = pgTable(
     uniqueIndex("calendar_events_connection_event_uq").on(table.connectionId, table.googleEventId),
     index("calendar_events_org_start_idx").on(table.organizationId, table.startAt),
     index("calendar_events_org_pending_idx").on(table.organizationId, table.startAt.desc()).where(sql`${table.reviewState} = 'pending'`),
+    // The meetings log (log.ts): one meeting on several calendars, and events pointing at a CRM meeting. scripts/add-meeting-notes.ts.
+    index("calendar_events_org_identity_idx").on(table.organizationId, sql`(coalesce(${table.icalUid}, ${table.googleEventId}))`, table.startAt),
+    index("calendar_events_org_meeting_idx").on(table.organizationId, table.crmMeetingId).where(sql`${table.crmMeetingId} IS NOT NULL`),
     check("calendar_events_status_chk", sql`${table.status} IN ('confirmed', 'tentative', 'cancelled')`),
     check("calendar_events_review_state_chk", sql`${table.reviewState} IN ('none', 'pending', 'ignored', 'added')`),
   ],
@@ -125,7 +128,7 @@ export type CallRecordingActionItem = {
   playbackUrl: string | null;
 };
 
-/** Recorded calls (Fathom). Written from slice 2; the table exists now so slice 2 adds no schema. */
+/** Recorded calls (Fathom), with their AI notes (scripts/add-meeting-notes.ts). */
 export const callRecordings = pgTable(
   "call_recordings",
   {
@@ -155,11 +158,30 @@ export const callRecordings = pgTable(
     calendarEventId: uuid("calendar_event_id").references(() => calendarEvents.id, { onDelete: "set null" }),
     historical: boolean("historical").notNull().default(false),
     processedAt: timestamp("processed_at", { withTimezone: true }),
+    /**
+     * AI notes of the call (notes.ts; docs/crm/meetings-log-plan.md).
+     * scripts/add-meeting-notes.ts. Status NULL = never generated.
+     */
+    aiNotes: jsonb("ai_notes").$type<MeetingNotes>(),
+    aiNotesStatus: text("ai_notes_status").$type<MeetingNotesStatus>(),
+    aiNotesError: text("ai_notes_error"),
+    aiNotesAt: timestamp("ai_notes_at", { withTimezone: true }),
+    aiNotesModel: text("ai_notes_model"),
+    /** The CRM record whose context the notes were written with; NULL = without a lead. */
+    aiNotesRecordId: uuid("ai_notes_record_id"),
+    /** Fathom's transcript was asked for (once); transcriptText keeps it, trimmed. */
+    transcriptFetched: boolean("transcript_fetched").notNull().default(false),
+    transcriptText: text("transcript_text"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     uniqueIndex("call_recordings_org_provider_recording_uq").on(table.organizationId, table.provider, table.providerRecordingId),
     check("call_recordings_provider_chk", sql`${table.provider} IN ('fathom')`),
+    check("call_recordings_ai_notes_status_chk", sql`${table.aiNotesStatus} IS NULL OR ${table.aiNotesStatus} IN ('pending', 'ready', 'failed', 'skipped')`),
+    check("call_recordings_ai_notes_object_chk", sql`${table.aiNotes} IS NULL OR jsonb_typeof(${table.aiNotes}) = 'object'`),
+    index("call_recordings_org_event_idx").on(table.organizationId, table.calendarEventId).where(sql`${table.calendarEventId} IS NOT NULL`),
+    index("call_recordings_org_meeting_idx").on(table.organizationId, table.crmMeetingId).where(sql`${table.crmMeetingId} IS NOT NULL`),
+    index("call_recordings_org_notes_status_idx").on(table.organizationId, table.aiNotesStatus),
   ],
 );

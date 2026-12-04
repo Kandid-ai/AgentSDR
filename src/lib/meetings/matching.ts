@@ -155,8 +155,13 @@ async function updateEvent(eventId: string, set: Partial<typeof calendarEvents.$
     .where(and(inOrg(calendarEvents), eq(calendarEvents.id, eventId)));
 }
 
-/** Matches one synced event and applies it to the lead's meetings. Idempotent: re-running it changes nothing. */
-export async function processCalendarEvent(eventId: string): Promise<CalendarMatchOutcome> {
+/**
+ * Matches one synced event and applies it to the lead's meetings. Idempotent:
+ * re-running it changes nothing. `recordId`: the record a person linked the
+ * meeting to (the meetings log), used when the event has no meeting yet in
+ * place of the person's record in any pipeline.
+ */
+export async function processCalendarEvent(eventId: string, options: { recordId?: string } = {}): Promise<CalendarMatchOutcome> {
   const event = await loadEvent(eventId);
   if (!event) throw new CrmNotFoundError("Calendar event", eventId);
   const live = isLiveLeadEvent(event);
@@ -227,6 +232,7 @@ export async function processCalendarEvent(eventId: string): Promise<CalendarMat
         .limit(1);
       recordId = meeting?.recordId ?? null;
     }
+    if (!recordId && options.recordId && live) recordId = options.recordId;
     if (!recordId) {
       if (!live || !personId) {
         await tx

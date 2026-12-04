@@ -1,22 +1,19 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useMemo, useState } from "react";
-import {
-  RiArrowDownSLine,
-  RiCheckboxBlankCircleLine,
-  RiCheckboxCircleFill,
-  RiPlayCircleLine,
-  RiVideoOnLine,
-} from "@remixicon/react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { RiArrowDownSLine, RiCheckLine, RiPlayCircleLine, RiVideoOnLine } from "@remixicon/react";
 import * as Button from "@/components/alignui/button";
 import { Frame, FrameHeader, FramePanel } from "@/components/analytics/kit/Frame";
 import { formatMeetingRange, MeetingOutcomeButtons } from "@/components/crm/ActionRowTools";
 import { crmFetch, formatDate } from "@/components/crm/crm-utils";
 import { cn } from "@/utils/cn";
 import { MeetingLinks, MeetingOutcomeChip, MeetingSourceIcon } from "./MeetingBits";
+import { MeetingNotesView } from "./MeetingNotesView";
+import { NO_NOTES, notesStateOf, parseRecordingNotesMap, type NotesState } from "./meetingLog";
+import { fetchLogEntry } from "./meetingLogApi";
 import { parseRecordCalls, safeUrl, type EarlierMeetingItem, type RecordedCallItem } from "./meetingView";
-import { SimpleMarkdown } from "./SimpleMarkdown";
+import { ActionItemsList, Collapsible, FathomSummary } from "./RecordingParts";
 import { useMeetingConnections } from "./useMeetingConnections";
 
 type Data = Record<string, unknown>;
@@ -72,26 +69,41 @@ function parseRecordMeetings(list: Data[]): RecordMeeting[] {
  * calendar meetings from before the calendar was connected. Hidden until
  * there is something to show.
  */
-export function RecordMeetingsCard({ recordId, meetings: rawMeetings, linkSentCount, linkFirstSentAt, onAction }: {
+export function RecordMeetingsCard({ recordId, meetings: rawMeetings, linkSentCount, linkFirstSentAt, onAction, onChanged }: {
   recordId: string;
   meetings: Data[];
   linkSentCount: number;
   linkFirstSentAt: unknown;
   onAction: RecordAction;
+  /** An AI-notes Apply changed the lead (stage, fields, tasks): reload it. */
+  onChanged?: () => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [now] = useState(() => Date.now());
   const [calls, setCalls] = useState<{ recordings: RecordedCallItem[]; earlierMeetings: EarlierMeetingItem[] } | null>(null);
   const [callsError, setCallsError] = useState(false);
+  const [notesById, setNotesById] = useState<ReadonlyMap<string, NotesState>>(() => new Map());
+  const [applied, setApplied] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
     setCalls(null);
     setCallsError(false);
     crmFetch<unknown>(`/records/${recordId}/calls`)
-      .then((body) => { if (live) setCalls(parseRecordCalls(body)); })
+      .then((body) => { if (live) { setCalls(parseRecordCalls(body)); setNotesById(parseRecordingNotesMap(body)); } })
       .catch(() => { if (live) setCallsError(true); });
     return () => { live = false; };
+  }, [recordId]);
+
+  const setNotes = useCallback((recordingId: string, state: NotesState) => {
+    setNotesById((current) => new Map(current).set(recordingId, state));
+  }, []);
+
+  /** Reads one recording's notes again: from the record's calls, else from the meetings log. */
+  const pollNotes = useCallback(async (recordingId: string): Promise<NotesState | null> => {
+    const fromCalls = parseRecordingNotesMap(await crmFetch<unknown>(`/records/${recordId}/calls`)).get(recordingId);
+    if (fromCalls) return fromCalls;
+    return notesStateOf(await fetchLogEntry(`rec:${recordingId}`), recordingId);
   }, [recordId]);
 
   const meetings = useMemo(() => parseRecordMeetings(rawMeetings), [rawMeetings]);
@@ -171,8 +183,23 @@ export function RecordMeetingsCard({ recordId, meetings: rawMeetings, linkSentCo
         {recordings.length > 0 && (
           <div>
             <h3 className="bg-bg-weak-50 px-4 py-1.5 text-label-xs text-text-sub-600">Recorded calls</h3>
+            {applied && (
+              <p role="status" className="flex items-center gap-1.5 border-b border-stroke-soft-200 px-4 py-2 text-paragraph-xs text-success-dark">
+                <RiCheckLine className="size-3.5" aria-hidden="true" />{applied}
+              </p>
+            )}
             <ul className="divide-y divide-stroke-soft-200">
-              {recordings.map((recording) => <RecordedCall key={recording.id} recording={recording} />)}
+              {recordings.map((recording, index) => (
+                <RecordedCall
+                  key={recording.id}
+                  recording={recording}
+                  notes={notesById.get(recording.id) ?? NO_NOTES}
+                  notesOpen={index === 0}
+                  onNotes={(state) => setNotes(recording.id, state)}
+                  pollNotes={() => pollNotes(recording.id)}
+                  onApplied={(message) => { setApplied(message); onChanged?.(); }}
+                />
+              ))}
             </ul>
           </div>
         )}
@@ -187,12 +214,19 @@ export function RecordMeetingsCard({ recordId, meetings: rawMeetings, linkSentCo
   );
 }
 
-function RecordedCall({ recording: r }: { recording: RecordedCallItem }) {
-  const [open, setOpen] = useState(false);
+function RecordedCall({ recording: r, notes, notesOpen, onNotes, pollNotes, onApplied }: {
+  recording: RecordedCallItem;
+  notes: NotesState;
+  /** The newest call's notes start open; the rest are folded. */
+  notesOpen: boolean;
+  onNotes: (state: NotesState) => void;
+  pollNotes: () => Promise<NotesState | null>;
+  onApplied: (message: string) => void;
+}) {
   const when = r.startedAt ? formatMeetingRange(r.startedAt, r.endedAt ?? r.startedAt) : null;
-  const done = r.actionItems.filter((item) => item.completed).length;
+  const notesMeta = notes.status === "pending" ? " · writing…" : notes.status === "failed" ? " · failed" : null;
   return (
-    <li className="px-4 py-3">
+    <li className="space-y-2 px-4 py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="flex min-w-0 items-center gap-2 text-label-sm text-text-strong-950">
@@ -211,41 +245,14 @@ function RecordedCall({ recording: r }: { recording: RecordedCallItem }) {
         )}
       </div>
 
-      {r.summaryMarkdown && (
-        <div className="mt-2">
-          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="inline-flex items-center gap-1 text-label-xs text-text-sub-600 hover:text-text-strong-950">
-            <RiArrowDownSLine className={cn("size-4 transition-transform", open && "rotate-180")} aria-hidden="true" />
-            {open ? "Hide summary" : "Show summary"}
-          </button>
-          {open && <SimpleMarkdown source={r.summaryMarkdown} className="mt-2 space-y-2 rounded-lg bg-bg-weak-50 p-3 text-paragraph-sm text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200" />}
+      <Collapsible label="AI notes" defaultOpen={notesOpen} meta={notesMeta}>
+        <div className="rounded-lg p-3 ring-1 ring-inset ring-stroke-soft-200">
+          <MeetingNotesView recordingId={r.id} state={notes} onState={onNotes} poll={pollNotes} onApplied={onApplied} canApply />
         </div>
-      )}
+      </Collapsible>
 
-      {r.actionItems.length > 0 && (
-        <div className="mt-2">
-          <p className="text-label-xs text-text-sub-600">Action items <span className="tabular-nums text-text-soft-400">· {done} of {r.actionItems.length} done</span></p>
-          <ul className="mt-1 space-y-1">
-            {r.actionItems.map((item, index) => {
-              const Icon = item.completed ? RiCheckboxCircleFill : RiCheckboxBlankCircleLine;
-              const who = item.assigneeName || item.assigneeEmail;
-              return (
-                <li key={index} className="flex items-start gap-2 text-paragraph-sm">
-                  <Icon className={cn("mt-0.5 size-4 shrink-0", item.completed ? "text-success-base" : "text-text-soft-400")} aria-label={item.completed ? "Done" : "Open"} />
-                  <span className={cn("min-w-0 flex-1", item.completed ? "text-text-soft-400 line-through" : "text-text-strong-950")}>
-                    {item.description}
-                    {who && <span className="text-paragraph-xs text-text-sub-600 no-underline"> · {who}</span>}
-                  </span>
-                  {item.playbackUrl && (
-                    <a href={item.playbackUrl} target="_blank" rel="noreferrer" className="shrink-0 text-text-soft-400 hover:text-primary-base" title="Play this moment" aria-label="Play this moment in the recording">
-                      <RiPlayCircleLine className="size-4" aria-hidden="true" />
-                    </a>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
+      {r.summaryMarkdown && <FathomSummary markdown={r.summaryMarkdown} />}
+      <ActionItemsList items={r.actionItems} />
     </li>
   );
 }

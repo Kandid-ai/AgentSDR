@@ -1,0 +1,41 @@
+---
+title: "Meetings"
+description: "Every meeting with someone outside your team, past and upcoming, with its recording, notes and the lead it belongs to."
+icon: "calendar-check"
+---
+
+**CRM → Meetings** lists every meeting with someone outside your team, past and upcoming, with all history. One row is one meeting, and its recording and booking are folded into it. Meetings come from:
+
+- Google Calendar events. The same meeting on several teammates' calendars shows once.
+- Cal.com bookings that have no calendar event.
+- Fathom recordings that have no calendar event (impromptu calls).
+
+## Find a meeting
+
+- **Upcoming**, **Needs an answer**, **Past** and **Not linked** are the tabs. Needs an answer holds meetings that ended with no answer to **Did they show up?**. While [Fathom](/integrations/fathom) is connected, it waits 2 hours after the end for the recording to answer it.
+- Search matches the title, the people and the company.
+- Filter by pipeline, by whether there is a recording, by the team member whose calendar or Fathom it came from, and by date range. The list shows 50 per page.
+
+## Open a meeting
+
+A meeting shows:
+
+- When it is, and the attendees (ours and theirs).
+- The lead it belongs to, or **Link to lead**.
+- **Join**, **Calendar** and **Recording** links.
+- The outcome, Fathom's summary and action items, and the [AI notes](/integrations/fathom#ai-notes-for-each-call) with their **Apply** buttons.
+
+## Link a meeting to a lead
+
+**Link to lead** lets you search an existing lead, or create a new lead from one of the attendees.
+
+- Every teammate's copy of the event is linked.
+- A meeting that is not history (it ended after the calendar was connected) becomes the lead's CRM meeting exactly as automatic matching does, and the lead moves to **Meeting Booked**.
+- Its recordings join the lead's history, answer **Did they show up?**, and turn our action items into tasks (not for history).
+- A Cal.com booking stays on the lead that booked it.
+
+**Unlink** puts the meeting back in **Not linked**. A Google meeting created from it is cancelled, and the stage goes back as for any cancellation. Unlink is refused once **Did they show up?** has been answered. What was already written on the lead's history stays.
+
+## On the lead
+
+The lead's record page shows the same meetings, notes and **Apply** buttons on its **Meetings & calls** card.

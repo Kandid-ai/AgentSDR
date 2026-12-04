@@ -57,6 +57,9 @@ import {
   type RecordingMeetingCandidate,
 } from "./fathomRules";
 import { fillMissingPersonNames, matchPersonForEmails } from "./matching";
+import { requestRecordingNotes, wantsNotesAfterProcessing } from "./notes";
+import { linkRecordingToCalendarEvent } from "./recordingEvents";
+import { readStoredNotes } from "./notesRules";
 import { internalDomainsFrom } from "./rules";
 import { calendarEvents, callRecordings, memberConnections } from "./schema";
 import type { EarlierMeetingView, RecordCallsResponse, RecordedCallView } from "./types";
@@ -221,10 +224,39 @@ const running = new Set<string>();
 export async function processRecording(recordingId: string, now: Date = new Date()): Promise<RecordingOutcome> {
   if (running.has(recordingId)) return "matched";
   running.add(recordingId);
+  let outcome: RecordingOutcome;
   try {
-    return await processRecordingOnce(recordingId, now);
+    outcome = await processRecordingOnce(recordingId, now);
   } finally {
     running.delete(recordingId);
+  }
+  if (outcome !== "internal") {
+    await linkCalendarEventQuietly(recordingId);
+    await queueNotesIfNew(recordingId);
+  }
+  return outcome;
+}
+
+/**
+ * The calendar event the call was, when it matched no CRM meeting (history
+ * included): so the meetings log shows the meeting once. Changes nothing on
+ * the lead; never fails processing.
+ */
+async function linkCalendarEventQuietly(recordingId: string): Promise<void> {
+  try {
+    await linkRecordingToCalendarEvent(recordingId);
+  } catch (error) {
+    console.warn(`[fathom] recording ${recordingId}: calendar event not linked: ${errorMessage(error)}`);
+  }
+}
+
+/** A new call with someone outside the team gets AI notes in the background (notes.ts); never fails processing. */
+async function queueNotesIfNew(recordingId: string): Promise<void> {
+  try {
+    const recording = await loadRecording(recordingId);
+    if (recording && wantsNotesAfterProcessing(recording)) await requestRecordingNotes(recordingId);
+  } catch (error) {
+    console.warn(`[fathom] recording ${recordingId}: notes not queued: ${errorMessage(error)}`);
   }
 }
 
@@ -263,7 +295,6 @@ async function processRecordingOnce(recordingId: string, now: Date): Promise<Rec
     }
   }
 
-  const startedAt = recordingStartedAt(recording);
   const endedAt = recordingEndedAt(recording) ?? now;
 
   // 3. Link it, and write it on the lead's history (once).
@@ -286,61 +317,7 @@ async function processRecordingOnce(recordingId: string, now: Date): Promise<Rec
     const record = recordId ? await lockCrmRecord(tx, recordId) : null;
     const eventPersonId = record?.personId ?? personId;
     if (!eventPersonId) return null;
-
-    await tx
-      .update(callRecordings)
-      .set({
-        personId: eventPersonId,
-        crmRecordId: record?.id ?? null,
-        crmMeetingId: meeting?.meetingId ?? null,
-        calendarEventId: meeting?.calendarEventId ?? null,
-        updatedAt: new Date(),
-      })
-      .where(and(inOrg(callRecordings), eq(callRecordings.id, recording.id)));
-    if (meeting) {
-      await tx
-        .update(crmMeetings)
-        .set({ recordingId: recording.id, updatedAt: new Date() })
-        .where(and(inOrg(crmMeetings), eq(crmMeetings.id, meeting.meetingId), or(isNull(crmMeetings.recordingId), eq(crmMeetings.recordingId, recording.id))));
-    }
-
-    const toData = callRecordedEventData({
-      id: recording.id,
-      title: recording.title,
-      startedAt,
-      shareUrl: recording.shareUrl ?? recording.url,
-      summaryMarkdown: recording.summaryMarkdown,
-      actionItems: recording.actionItems,
-    });
-    const [existingEvent] = await tx
-      .select({ id: crmEvents.id })
-      .from(crmEvents)
-      .where(and(
-        inOrg(crmEvents),
-        eq(crmEvents.eventType, CALL_RECORDED_EVENT),
-        eq(crmEvents.personId, eventPersonId),
-        sql`${crmEvents.toData}->>'recordingId' = ${recording.id}`,
-      ))
-      .orderBy(desc(crmEvents.createdAt))
-      .limit(1);
-    // crm_events is append-only (a trigger refuses UPDATE): once the call is on
-    // the history it stays as written. A later, fuller copy of the recording
-    // still lands in call_recordings, which the record's calls card reads.
-    if (!existingEvent) {
-      await appendCrmEvent(tx, {
-        personId: eventPersonId,
-        crmRecordId: record?.id ?? null,
-        pipelineId: record?.pipelineId ?? null,
-        eventType: CALL_RECORDED_EVENT,
-        actorType: "integration",
-        actorRef: ACTOR,
-        toData,
-        meta: { provider: "fathom", providerRecordingId: recording.providerRecordingId, historical: recording.historical },
-        contextVersion: record?.contextVersion ?? null,
-        // Dated when the call ended, so the history reads in the order things happened.
-        createdAt: endedAt.getTime() <= now.getTime() ? endedAt : undefined,
-      });
-    }
+    await writeRecordingOnLeadInTransaction(tx, recording, { record, personId: eventPersonId, meeting }, now);
     return { recordId: record?.id ?? null, closed: record?.workflowState === "closed" };
   });
 
@@ -361,6 +338,137 @@ async function processRecordingOnce(recordingId: string, now: Date): Promise<Rec
   }
   await markProcessed(recording.id);
   return "matched";
+}
+
+type LeadRecord = Awaited<ReturnType<typeof lockCrmRecord>>;
+
+/**
+ * Links the recording to its lead (person, record, meeting, event), points
+ * the meeting at it, and puts the call on the lead's history once
+ * (`call.recorded`, never doubled). In the caller's transaction, with the
+ * recording row locked by the caller.
+ */
+async function writeRecordingOnLeadInTransaction(
+  tx: Parameters<Parameters<typeof withCrmTransaction>[0]>[0],
+  recording: CallRecordingRow,
+  lead: { record: LeadRecord | null; personId: string; meeting: { meetingId: string; calendarEventId: string | null } | null },
+  now: Date,
+): Promise<void> {
+  const { record, meeting } = lead;
+  const eventPersonId = lead.personId;
+  const startedAt = recordingStartedAt(recording);
+  const endedAt = recordingEndedAt(recording) ?? now;
+  await tx
+    .update(callRecordings)
+    .set({
+      personId: eventPersonId,
+      crmRecordId: record?.id ?? null,
+      // A meeting found now replaces the link; none keeps what the recording had (a calendar event of history).
+      crmMeetingId: meeting?.meetingId ?? recording.crmMeetingId,
+      calendarEventId: meeting?.calendarEventId ?? recording.calendarEventId,
+      updatedAt: new Date(),
+    })
+    .where(and(inOrg(callRecordings), eq(callRecordings.id, recording.id)));
+  if (meeting) {
+    await tx
+      .update(crmMeetings)
+      .set({ recordingId: recording.id, updatedAt: new Date() })
+      .where(and(inOrg(crmMeetings), eq(crmMeetings.id, meeting.meetingId), or(isNull(crmMeetings.recordingId), eq(crmMeetings.recordingId, recording.id))));
+  }
+
+  const toData = callRecordedEventData({
+    id: recording.id,
+    title: recording.title,
+    startedAt,
+    shareUrl: recording.shareUrl ?? recording.url,
+    summaryMarkdown: recording.summaryMarkdown,
+    actionItems: recording.actionItems,
+  });
+  const [existingEvent] = await tx
+    .select({ id: crmEvents.id })
+    .from(crmEvents)
+    .where(and(
+      inOrg(crmEvents),
+      eq(crmEvents.eventType, CALL_RECORDED_EVENT),
+      eq(crmEvents.personId, eventPersonId),
+      sql`${crmEvents.toData}->>'recordingId' = ${recording.id}`,
+    ))
+    .orderBy(desc(crmEvents.createdAt))
+    .limit(1);
+  // crm_events is append-only (a trigger refuses UPDATE): once the call is on
+  // the history it stays as written. A later, fuller copy of the recording
+  // still lands in call_recordings, which the record's calls card reads.
+  if (!existingEvent) {
+    await appendCrmEvent(tx, {
+      personId: eventPersonId,
+      crmRecordId: record?.id ?? null,
+      pipelineId: record?.pipelineId ?? null,
+      eventType: CALL_RECORDED_EVENT,
+      actorType: "integration",
+      actorRef: ACTOR,
+      toData,
+      meta: { provider: "fathom", providerRecordingId: recording.providerRecordingId, historical: recording.historical },
+      contextVersion: record?.contextVersion ?? null,
+      // Dated when the call ended, so the history reads in the order things happened.
+      createdAt: endedAt.getTime() <= now.getTime() ? endedAt : undefined,
+    });
+  }
+}
+
+/**
+ * A person linked the meeting to a lead from the meetings log
+ * (logLinks.ts): the recording joins that record (and the meeting, when the
+ * meeting has one), the call goes on the record's history once, an open
+ * "Did they show up?" is answered by Fathom, and — for a call after Fathom
+ * was connected — our open action items become tasks. Idempotent.
+ */
+export async function linkRecordingToRecord(
+  recordingId: string,
+  recordId: string,
+  meeting: { meetingId: string; calendarEventId: string | null; cancelled: boolean } | null,
+  now: Date = new Date(),
+): Promise<void> {
+  const recording = await loadRecording(recordingId);
+  if (!recording) throw new CrmNotFoundError("Call recording", recordingId);
+  const linked = await withCrmTransaction(async (tx) => {
+    await tx
+      .select({ id: callRecordings.id })
+      .from(callRecordings)
+      .where(and(inOrg(callRecordings), eq(callRecordings.id, recording.id)))
+      .for("update");
+    const record = await lockCrmRecord(tx, recordId);
+    await writeRecordingOnLeadInTransaction(tx, recording, { record, personId: record.personId, meeting }, now);
+    return { closed: record.workflowState === "closed" };
+  });
+  if (meeting && !meeting.cancelled) await answerShowedIfOpen(recordId, meeting.meetingId, now);
+  if (!recording.historical && !linked.closed) await createActionItemTasks(recordId, recording, now);
+  await markProcessed(recording.id);
+}
+
+/**
+ * The recording's link to its lead is undone (logLinks.ts): person, record
+ * and CRM meeting cleared. It stays with its calendar event (`calendarEventId`
+ * when given), so the meeting's row in the log keeps showing it. What it
+ * already wrote (the history event, an answered outcome, tasks) stays:
+ * crm_events is append-only.
+ */
+export async function unlinkRecording(recordingId: string, calendarEventId: string | null = null): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx
+      .update(crmMeetings)
+      .set({ recordingId: null, updatedAt: new Date() })
+      .where(and(inOrg(crmMeetings), eq(crmMeetings.recordingId, recordingId)));
+    await tx
+      .update(callRecordings)
+      .set({
+        personId: null,
+        crmRecordId: null,
+        crmMeetingId: null,
+        calendarEventId: calendarEventId ? sql`coalesce(${callRecordings.calendarEventId}, ${calendarEventId}::uuid)` : callRecordings.calendarEventId,
+        updatedAt: new Date(),
+      })
+      .where(and(inOrg(callRecordings), eq(callRecordings.id, recordingId)));
+  });
 }
 
 /** "Did they show up?" → showed, by Fathom — only while nobody has answered and the meeting has started. */
@@ -498,6 +606,9 @@ export async function listRecordCalls(recordId: string): Promise<RecordCallsResp
       })),
       historical: row.historical,
       crmMeetingId: row.crmMeetingId,
+      notesStatus: row.aiNotesStatus ?? null,
+      notes: readStoredNotes(row.aiNotes),
+      notesError: row.aiNotesError ?? null,
     })),
     earlierMeetings,
   };

@@ -7,7 +7,8 @@
  */
 import { agendaSection, localDayKey, type AgendaMeeting, type AgendaSection } from "@/lib/crm/meetingsAgendaRules";
 
-export type MeetingSource = "calcom" | "google_calendar";
+/** Fathom is a source only in the meetings log (a recording with no calendar event). */
+export type MeetingSource = "calcom" | "google_calendar" | "fathom";
 export type MeetingOutcomeSource = "person" | "fathom";
 
 /** An agenda meeting with the fields the calendar and Fathom integrations add (all optional on the wire). */
@@ -88,7 +89,7 @@ export function meetingTitle(meeting: { title?: string | null; personName?: stri
   return meeting.title?.trim() || `Meeting with ${meeting.personName?.trim() || "a lead"}`;
 }
 
-export const SOURCE_LABELS: Record<MeetingSource, string> = { calcom: "Cal.com", google_calendar: "Google Calendar" };
+export const SOURCE_LABELS: Record<MeetingSource, string> = { calcom: "Cal.com", google_calendar: "Google Calendar", fathom: "Fathom" };
 
 export type MeetingFilters = { search: string; pipeline: string; source: "" | MeetingSource };
 export const EMPTY_MEETING_FILTERS: MeetingFilters = { search: "", pipeline: "", source: "" };

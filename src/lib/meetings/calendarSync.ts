@@ -36,6 +36,7 @@ import {
 import { googleClientForConnection, googleErrorStatus, isInvalidGrant } from "./google";
 import { runFathomReconciliation, type FathomJobSummary } from "./fathomSync";
 import { processCalendarEvent } from "./matching";
+import { attachRecordingsToEvent } from "./recordingEvents";
 import { isHistoricalEvent, parseGoogleEvent, type GoogleEventLike, type ParsedCalendarEvent } from "./rules";
 import { calendarEvents, type MemberConnectionSyncState } from "./schema";
 import type { MeetingSyncResponse } from "./types";
@@ -165,7 +166,13 @@ async function syncGoogleConnectionOnce(connectionId: string, now: Date): Promis
         events++;
         try {
           const eventId = await upsertEvent(connection, parsed);
-          if (eventId) await processCalendarEvent(eventId);
+          if (eventId) {
+            await processCalendarEvent(eventId);
+            // A Fathom recording of this meeting that has no event yet (recordingEvents.ts): the log shows it once.
+            await attachRecordingsToEvent(eventId).catch((error) => {
+              console.warn(`[meetings] event ${eventId}: recordings not linked: ${errorMessage(error)}`);
+            });
+          }
         } catch (error) {
           // One event that cannot be applied must not hold up the calendar.
           failedEvents++;

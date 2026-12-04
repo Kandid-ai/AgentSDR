@@ -85,6 +85,11 @@ export type RecordedCallView = {
   historical: boolean;
   /** The CRM meeting it answered, when it matched one. */
   crmMeetingId: string | null;
+  /** AI notes (docs/crm/meetings-log-plan.md); null status = never generated. */
+  notesStatus: MeetingNotesStatus | null;
+  notes: MeetingNotes | null;
+  /** Why the notes failed or were skipped. */
+  notesError: string | null;
 };
 
 /** A calendar meeting from before the calendar was connected, shown on the lead for reference. */
@@ -153,4 +158,116 @@ export const GOOGLE_CONNECT_ERROR_MESSAGES: Record<GoogleConnectErrorCode, strin
   no_refresh_token: "Google didn't grant offline access. Remove AgentSDR from your Google account's third-party access, then connect again.",
   no_account_email: "Google didn't share the account's email address. Try Connect again.",
   calendar_scope_missing: "Calendar access wasn't granted. Connect again and leave \"See and download any calendar\" ticked.",
+};
+
+// --- meetings log and AI notes (docs/crm/meetings-log-plan.md) ------------------------
+
+export type MeetingNotesStatus = "pending" | "ready" | "failed" | "skipped";
+
+export type MeetingNoteNextStep = {
+  /** Stable within the notes ("s1"…): what Apply names. */
+  id: string;
+  title: string;
+  owner: "us" | "them";
+  dueInDays: number | null;
+  why: string;
+};
+
+export type MeetingNotesSuggestedStage = { subcategoryId: string; name: string; pipelineName: string; why: string };
+export type MeetingNotesSuggestedField = { key: string; name: string; value: string | number; why: string };
+
+/** What has been applied from the notes: next-step ids, the stage, deal field keys. */
+export type MeetingNotesApplied = { tasks: string[]; stage: boolean; fields: string[] };
+
+/** call_recordings.ai_notes */
+export type MeetingNotes = {
+  /** 2–4 sentences, plain. */
+  summary: string;
+  needs: string[];
+  objections: string[];
+  pricing: string | null;
+  /** What we committed to. */
+  promises: string[];
+  decisionMakers: string[];
+  sentiment: "positive" | "neutral" | "negative" | null;
+  nextSteps: MeetingNoteNextStep[];
+  suggestedStage: MeetingNotesSuggestedStage | null;
+  suggestedFields: MeetingNotesSuggestedField[];
+  applied: MeetingNotesApplied;
+};
+
+export const MEETING_LOG_TABS = ["upcoming", "needs_answer", "past", "unlinked"] as const;
+export type MeetingLogTab = (typeof MEETING_LOG_TABS)[number];
+
+export type MeetingLogSource = "google_calendar" | "calcom" | "fathom";
+
+export type MeetingLogAttendee = { email: string; name: string | null; external: boolean };
+
+export type MeetingLogLead = {
+  recordId: string;
+  personId: string;
+  name: string;
+  company: string | null;
+  companyDomain: string | null;
+  stageName: string | null;
+  pipelineName: string | null;
+  ownerUserId: string | null;
+};
+
+export type MeetingLogRecording = {
+  id: string;
+  shareUrl: string | null;
+  summaryMarkdown: string | null;
+  actionItems: RecordedCallActionItemView[];
+  /** null = never generated. */
+  notesStatus: MeetingNotesStatus | null;
+  notes: MeetingNotes | null;
+  /** Why the notes failed or were skipped. */
+  notesError: string | null;
+};
+
+/** One meeting in the log: a calendar event (deduped across calendars), a booking without one, or a recording without either. */
+export type MeetingLogEntry = {
+  /** 'ev:<uuid>' | 'mt:<uuid>' | 'rec:<uuid>' */
+  id: string;
+  startAt: string;
+  endAt: string;
+  title: string | null;
+  source: MeetingLogSource;
+  status: "booked" | "cancelled";
+  /** Before the calendar / Fathom was connected: reference only. */
+  historical: boolean;
+  attendees: MeetingLogAttendee[];
+  /** Whose calendar or Fathom it came from. */
+  connectionUser: { userId: string; name: string } | null;
+  lead: MeetingLogLead | null;
+  /** crm_meetings */
+  meetingId: string | null;
+  outcome: "showed" | "no_show" | null;
+  outcomeSource: "person" | "fathom" | null;
+  meetingUrl: string | null;
+  calendarUrl: string | null;
+  recording: MeetingLogRecording | null;
+};
+
+/** GET /api/meetings/log */
+export type MeetingLogResponse = {
+  entries: MeetingLogEntry[];
+  nextCursor: string | null;
+  counts: { upcoming: number; needsAnswer: number; past: number; unlinked: number };
+};
+
+/** POST /api/meetings/log/:id/link */
+export type MeetingLinkRequest = { recordId: string } | { create: { email: string; name?: string | null; company?: string | null } };
+
+/** POST /api/meetings/recordings/:id/apply */
+export type MeetingNotesApplyRequest = { tasks?: string[]; stage?: boolean; fields?: string[] };
+
+/** GET /api/crm/records/search?q= */
+export type CrmRecordSearchResult = {
+  recordId: string;
+  name: string;
+  company: string | null;
+  stageName: string | null;
+  pipelineName: string | null;
 };

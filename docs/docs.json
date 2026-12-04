@@ -94,6 +94,7 @@
               "crm/action-required",
               "crm/tasks",
               "crm/deal-fields",
+              "crm/meetings",
               "crm/pipeline",
               "crm/sequences",
               "crm/knowledge"

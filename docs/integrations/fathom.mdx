@@ -41,6 +41,28 @@ A copy of AgentSDR running on `localhost` cannot receive Fathom's webhook. The k
 
 While anyone in your organization has Fathom connected, **Did they show up?** waits until 2 hours after a meeting ends (a recording usually answers it first). If none arrived, the row reads **Did they show up? (no recording)**.
 
+## AI notes for each call
+
+For each new recording with someone outside your team, AgentSDR reads Fathom's transcript once (using the connecting person's Fathom API key, trimmed to about 40,000 characters, keeping the start and the end) together with Fathom's summary and action items. When the meeting has a lead, it also reads the lead's context: stage, deal fields and the last 10 or so messages. It writes:
+
+- A 2-4 sentence summary, the needs and objections raised, pricing talk, what we promised, the decision makers and the overall sentiment.
+- Up to 6 recommended next steps (ours or theirs, each with a due day).
+- Suggestions: a stage (only forward or sideways, never backwards; another pipeline only if the lead's pipeline hands off to it; never Do Not Contact) and values for your deal fields (only your organization's fields, with valid values).
+
+Notes are written in the background and never delay the recording reaching the lead. They use your organization's OpenRouter connection and default model (**Settings → AI provider**); without OpenRouter the notes show as failed, with the reason. When Langfuse is connected the prompt is `meetings/call-notes`, and every run is traced as `meeting-call-notes`. **Regenerate** rewrites the notes, and linking a meeting to a lead rewrites notes that were written without one.
+
+**Apply** turns the suggestions into action: each of our next steps becomes a task on the lead (due today plus its days, at 10:00 in your organization's time zone; 2 days by default), the stage suggestion moves the stage as a person would (a stage in another pipeline moves the lead to that pipeline), and deal fields are written as if you edited them on the record. What was applied is remembered, so applying twice does nothing. The stage is refused if the lead has since moved past it. The notes and **Apply** buttons also appear on the lead's **Meetings & calls** card, and on the meeting in [CRM → Meetings](/crm/meetings).
+
+**Older recordings.** An admin can write notes for recordings from before this existed:
+
+```bash
+bun run --conditions=react-server scripts/generate-meeting-notes.ts --org <organization id> [--limit n] [--apply]
+```
+
+Without `--apply` it is a dry run that lists the recordings and estimates the model calls and Fathom transcript requests. It runs one at a time and skips recordings whose notes are ready, so it can be re-run.
+
+Operators: `PAUSE_MEETING_NOTES=true` stops background note writing. The schema comes from `bun run scripts/add-meeting-notes.ts`.
+
 ## Keeping it in sync
 
 Besides the webhook, AgentSDR checks each Fathom connection every hour for recordings it may have missed, and **Sync now** does the same at once. Fathom limits how fast its API can be read, so a large first import can take a few minutes.

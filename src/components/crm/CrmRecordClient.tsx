@@ -367,6 +367,7 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
             linkSentCount={Number(data.bookingLinkSentCount ?? 0)}
             linkFirstSentAt={data.bookingLinkFirstSentAt}
             onAction={mutate}
+            onChanged={() => { announceRecordChanged(recordId); void load(); }}
             recordId={recordId}
           />
           <CallsCard personId={String(person.id ?? data.personId)} refreshKey={callsRefreshKey} />
