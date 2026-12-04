@@ -84,6 +84,19 @@ Sending is blocked for a lead marked Do Not Contact. Clear that status on the re
 
 If the provider cannot confirm a send, the record shows **Delivery needs confirmation**. Check the provider, add a note, then click **Confirm delivered** or **Not delivered**. The note is required, and AgentSDR never resends on its own.
 
+## Call requested
+
+When a lead's reply asks you to phone them, or gives their number to call ("call me on +91 98765 43210", "can we talk on the phone?", "my number is …"), the AI moves them to **Call requested**. A general "let's connect", or a request to book through your link, stays **Meeting Requested**. As with every AI move, a lead already further along the funnel (for example **Meeting Booked**) is not moved back; their reply reaches you as a normal **Reply review**.
+
+When a lead enters Call requested, whether the AI or a person moved them:
+
+- AgentSDR stops its own follow-ups to them. Their sequence is cancelled, and no draft is sent automatically. The stage has no sequence, so nothing new starts. A reply draft is still written for you to send if you want to, for example "Sure, calling you shortly".
+- It looks for a phone number in their latest reply, then in their earlier replies in that conversation. Numbers that look like dates, amounts, or order and reference numbers are ignored, and so are numbers from your own signature. Numbers written without a country code use your **Default phone country** (Settings → General). The number is saved on the lead if they have none. A different number already on the lead is never replaced.
+- A **Call them** task is created, due 15 minutes after the move. Its notes hold the number as a tap-to-call link and the lead's words. The row in this queue reads **Call requested — call +91 98765 43210**.
+- When the AI made the move, a person gets an email at once: the record's owner, otherwise the pipeline's default owner, otherwise every owner and admin of the organization. The subject is "<Name> asked for a call". The email has the lead's words, the number and a link to the record. A record sends at most one alert every 12 hours.
+
+You can change the stage's guidance and its task in **Settings → Lead categories**.
+
 ## Work it from Claude
 
 You can also work this queue from a chat. Connect Claude, Claude Code or any MCP client to AgentSDR and it can read the queue, review and send drafts, correct classifications, move stages, snooze and close, with the same rules the app follows. Sending needs its own permission. See [AI assistants (MCP)](/mcp).

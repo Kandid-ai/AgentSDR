@@ -11,11 +11,20 @@
  * active definition of the new stage is created, due now + due_after_minutes,
  * assigned to the record's owner.
  *
+ * Call requested (callRequested.server.ts): after its tasks exist, the AI's
+ * follow-ups stop, the number in their reply is saved and written into the
+ * "Call them" task with their words, and a person is emailed.
+ *
  * It runs inside the caller's transaction, after the record row already
  * holds the new stage (and, for a pipeline move, the new pipeline and owner).
  * It is called only when the stage actually changed.
  */
+import { eq } from "drizzle-orm";
+import { CALL_REQUESTED_STAGE_KEY } from "./callRequested";
+import { onCallRequestedInTransaction } from "./callRequested.server";
+import type { CrmEventActor } from "./events";
 import type { CrmTransaction } from "./repository";
+import { crmSubcategories } from "./schema";
 import { applyStageTasksInTransaction } from "./tasks";
 
 export type RecordStageEnteredInput = {
@@ -25,6 +34,8 @@ export type RecordStageEnteredInput = {
   /** The stage it is in now. */
   subcategoryId: string | null;
   actorRef?: string | null;
+  /** Who changed the stage; a person's own move into Call requested sends no alert. */
+  actorType?: CrmEventActor;
 };
 
 export async function onRecordStageEnteredInTransaction(
@@ -33,4 +44,11 @@ export async function onRecordStageEnteredInTransaction(
 ): Promise<void> {
   if (input.previousSubcategoryId === input.subcategoryId) return;
   await applyStageTasksInTransaction(tx, input.recordId);
+  if (!input.subcategoryId) return;
+  // The record's own stage (its pipeline is in scope through the record).
+  const [stage] = await tx.select({ key: crmSubcategories.key }).from(crmSubcategories)
+    .where(eq(crmSubcategories.id, input.subcategoryId)).limit(1);
+  if (stage?.key === CALL_REQUESTED_STAGE_KEY) {
+    await onCallRequestedInTransaction(tx, { recordId: input.recordId, actorType: input.actorType, actorRef: input.actorRef });
+  }
 }

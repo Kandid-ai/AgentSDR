@@ -379,6 +379,24 @@ in the conversation the writer was shown. Follow-ups keep going where our
 last message went. The record stays the Person's; the new contact's replies
 on the thread attach to it (`replyBridge.ts`). Both draft editors show To/Cc.
 
+**Call requested** (`src/lib/crm/callRequested.ts` pure, `.server.ts` the
+hook). A reply that asks us to phone them or gives their own number lands in
+the `call_requested` sub-stage (its classification guidance is stage data:
+stock in `defaults.ts`, for an existing organization
+`scripts/set-call-requested-guidance.ts --org <id> [--apply]`; rank-equal to
+Meeting Requested, so a record further up is not moved back). Entering it on
+ANY path (`stageHooks.ts`, after the stage's tasks exist) cancels the
+record's sequence runs and auto-send times (the stage has no sequence; the
+usual reply draft still goes to a person), saves the first number in their
+reply (organization's default phone country; never overwrites a different
+`people.phone`; `person.phone_found`), fills the stage task "Call them" (due
+15 min, a `crm_stage_tasks` definition) with a tel: link and their words, and
+— unless a person made the move — emails the record owner, else the
+pipeline's default owner, else owners/admins (`sendAuthEmail`, Resend), at
+most once per record per 12 h (`alert.call_requested`; sent after commit by an
+in-process timer, production only unless `CRM_CALL_ALERTS=on`, `=off` stops
+it). Action required labels the row "Call requested — call <number>".
+
 **Referrals** (`src/lib/crm/referrals.ts`, `crm_referrals`): people a
 reply points us to, read out after classification and shown in Action
 required ("Referral to review") and on the record. Approving one enrolls the

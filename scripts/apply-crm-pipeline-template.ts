@@ -20,6 +20,14 @@ import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { db } from "../src/lib/db";
 import { DEFAULT_PIPELINE_NAME } from "../src/lib/crm/defaults";
 import {
+  CALL_REQUESTED_DESCRIPTION,
+  CALL_REQUESTED_GUIDANCE,
+  CALL_REQUESTED_STAGE_KEY,
+  CALL_REQUESTED_STAGE_NAME,
+  CALL_TASK_DUE_MINUTES,
+  CALL_TASK_TITLE,
+} from "../src/lib/crm/callRequested";
+import {
   crmPipelines,
   crmRecords,
   crmSettings,
@@ -44,16 +52,17 @@ if (!organizationId) {
 
 const DAY = 24 * 60;
 
-type StageSpec = { key: string; name: string; categoryKey: CrmCategoryKey; rank: number | null; description?: string };
+type StageSpec = { key: string; name: string; categoryKey: CrmCategoryKey; rank: number | null; description?: string; classificationGuidance?: string };
 type PipelineSpec = { name: string; position: number; stages: StageSpec[] };
 
 const PRE_DEMO_NAME = "Pre-demo";
 const CALL_REQUESTED: StageSpec = {
-  key: "call_requested",
-  name: "Call requested",
+  key: CALL_REQUESTED_STAGE_KEY,
+  name: CALL_REQUESTED_STAGE_NAME,
   categoryKey: "interested",
   rank: null, // decided from the pipeline's actual ranks
-  description: "They asked to be called or gave a phone number; a person calls them.",
+  description: CALL_REQUESTED_DESCRIPTION,
+  classificationGuidance: CALL_REQUESTED_GUIDANCE,
 };
 
 const ONBOARDING: PipelineSpec = {
@@ -79,8 +88,9 @@ const CUSTOMERS: PipelineSpec = {
   ],
 };
 
-/** Stage key -> tasks (title, due after N minutes), in order. Keys are unique across Onboarding and Customers. */
+/** Stage key -> tasks (title, due after N minutes), in order. Keys are unique across Call requested, Onboarding and Customers. */
 const TASKS: Record<string, Array<{ title: string; dueAfterMinutes: number }>> = {
+  [CALL_REQUESTED_STAGE_KEY]: [{ title: CALL_TASK_TITLE, dueAfterMinutes: CALL_TASK_DUE_MINUTES }],
   demo_done: [{ title: "Get the app installed", dueAfterMinutes: 1 * DAY }],
   app_installed: [{ title: "Get the plan approved (trial starts)", dueAfterMinutes: 1 * DAY }],
   plan_approved: [
@@ -164,7 +174,8 @@ async function run(tx: Tx): Promise<void> {
   // ---- 2. "Call requested".
   const defaultStages = await stagesOf(tx, defaultPipeline.id);
   const defaultByKey = new Map(defaultStages.map((stage) => [stage.key, stage]));
-  if (defaultByKey.has(CALL_REQUESTED.key)) log(`stage ${CALL_REQUESTED.key}: already present`);
+  let callRequestedStage: StageRow | null = defaultByKey.get(CALL_REQUESTED.key) ?? null;
+  if (callRequestedStage) log(`stage ${CALL_REQUESTED.key}: already present (guidance: scripts/set-call-requested-guidance.ts)`);
   else {
     const interestedRanks = defaultStages
       .filter((stage) => stage.categoryKey === "interested" && stage.stageRank !== null)
@@ -180,15 +191,16 @@ async function run(tx: Tx): Promise<void> {
       : (requestedSort ?? 30) + 1;
     log(`add stage ${CALL_REQUESTED.key} "${CALL_REQUESTED.name}" (interested, rank ${rank}, sort ${sortOrder}; interested rank ${baseRank}, meeting booked rank ${bookedRank ?? "n/a"})`);
     if (apply) {
-      await tx.insert(crmSubcategories).values({
+      [callRequestedStage = null] = await tx.insert(crmSubcategories).values({
         pipelineId: defaultPipeline.id,
         categoryKey: CALL_REQUESTED.categoryKey,
         key: CALL_REQUESTED.key,
         name: CALL_REQUESTED.name,
         description: CALL_REQUESTED.description,
+        classificationGuidance: CALL_REQUESTED.classificationGuidance,
         sortOrder,
         stageRank: rank,
-      }).onConflictDoNothing();
+      }).onConflictDoNothing().returning();
     }
   }
 
@@ -276,6 +288,7 @@ async function run(tx: Tx): Promise<void> {
   // ---- 6. Stage tasks.
   console.log("\nStage tasks");
   const stageByKey = new Map<string, StageRow | null>([
+    [CALL_REQUESTED.key, callRequestedStage],
     ...created[ONBOARDING.name].stages,
     ...created[CUSTOMERS.name].stages,
   ]);
@@ -289,7 +302,7 @@ async function run(tx: Tx): Promise<void> {
         log(`${stageKey}: "${task.title}" already there`);
         continue;
       }
-      log(`${stageKey}: add "${task.title}" due after ${task.dueAfterMinutes / DAY} day(s)`);
+      log(`${stageKey}: add "${task.title}" due after ${task.dueAfterMinutes >= DAY ? `${task.dueAfterMinutes / DAY} day(s)` : `${task.dueAfterMinutes} minutes`}`);
       if (apply && stage) {
         await tx.insert(crmStageTasks).values({
           organizationId: organizationId!,

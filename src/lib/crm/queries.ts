@@ -44,6 +44,7 @@ import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { callSessions } from "@/lib/calls/schema";
 import { TERMINAL_CALL_STATUSES } from "@/lib/calls/contract";
 import { isCallFollowUpRecord, lastCallOf, type LastCall } from "./lastCall";
+import { CALL_REQUESTED_STAGE_KEY, callRequestedActionLabel } from "./callRequested";
 
 /**
  * LinkedIn outreach predates the CRM: the invitation note, the acceptance
@@ -548,6 +549,21 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
     latestFollowUpNotes(rows.map((row) => row.record.id)),
     loadLastCalls(rows.flatMap((row) => isCallFollowUpRecord(row.record) ? [row.record.personId] : [])),
   ]);
+  // Records in Call requested: their open stage task ("Call them"), whose
+  // notes carry the number to call (callRequested.ts).
+  const callRequestedIds = rows.flatMap((row) => row.subcategory?.key === CALL_REQUESTED_STAGE_KEY ? [row.record.id] : []);
+  const callTaskByRecord = new Map((callRequestedIds.length
+    ? await db.selectDistinctOn([crmRecordTasks.crmRecordId], {
+      recordId: crmRecordTasks.crmRecordId, subcategoryId: crmRecordTasks.subcategoryId, notes: crmRecordTasks.notes,
+    }).from(crmRecordTasks)
+      .where(and(
+        inOrg(crmRecordTasks),
+        inArray(crmRecordTasks.crmRecordId, callRequestedIds),
+        eq(crmRecordTasks.status, "open"),
+        sql`${crmRecordTasks.stageTaskId} IS NOT NULL`,
+      ))
+      .orderBy(crmRecordTasks.crmRecordId, asc(crmRecordTasks.dueAt), asc(crmRecordTasks.id))
+    : []).map((task) => [task.recordId, task]));
   // Whether the rep already answered each latest reply from AgentSDR (the
   // rule of `inboundAnsweredFromCrm`); the stage picker defaults on it.
   const latestInboundIds = rows.flatMap((row) => row.record.latestInboundMessageId ? [row.record.latestInboundMessageId] : []);
@@ -586,7 +602,14 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
     // "All follow-ups sent" only when they were: a run also finishes when its
     // follow-ups were skipped (no meeting ahead for a before-meeting step).
     const finishedRun = lastRunByRecord.get(row.record.id);
-    const actionType = row.stage === "exhausted"
+    // A lead who asked for a call: say so, with the number, ahead of the
+    // reply draft or task that put the record here.
+    const callTask = callTaskByRecord.get(row.record.id);
+    const callRequested = callTask && callTask.subcategoryId === row.record.subcategoryId
+      && row.stage !== "exhausted" && row.record.workflowState !== "error" && row.record.workflowState !== "closed"
+      ? callRequestedActionLabel({ taskNotes: callTask.notes, personPhone: row.person.phone ?? null })
+      : null;
+    const actionType = callRequested ? callRequested : row.stage === "exhausted"
       ? finishedRun && Number(finishedRun.followUpsSkipped) > 0 ? "Sequence finished" : "All follow-ups sent"
       : row.stage === "waiting"
       ? row.record.workflowState === "classifying" || row.record.workflowState === "unclassified"

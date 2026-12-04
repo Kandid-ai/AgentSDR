@@ -74,6 +74,10 @@ type Channel = "email" | "linkedin" | "whatsapp";
 type TimelineFilter = "all" | Channel;
 
 const eventLabels: Record<string, string> = {
+  "alert.call_requested": "Asked for a call: alert",
+  "alert.call_requested.sent": "Call request alert emailed",
+  "alert.call_requested.failed": "Call request alert failed",
+  "person.phone_found": "Phone number found in reply",
   "referral.detected": "Referral found",
   "referral.added": "Referral added",
   "referral.updated": "Referral edited",

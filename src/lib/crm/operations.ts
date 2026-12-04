@@ -276,6 +276,7 @@ export async function afterStageWrittenInTransaction(
     previousSubcategoryId: input.previousSubcategoryId,
     subcategoryId: record.subcategoryId,
     actorRef: input.actorRef,
+    actorType: input.actorType,
   });
   return null;
 }
@@ -483,6 +484,7 @@ export async function moveRecordToPipelineInTransaction(tx: CrmTransaction, inpu
     previousSubcategoryId: record.subcategoryId,
     subcategoryId: updated.subcategoryId,
     actorRef: input.actorRef,
+    actorType,
   });
 
   const draftClassificationId = input.next === "reply"
@@ -711,6 +713,7 @@ export async function undoClassification(input: {
         previousSubcategoryId: record.subcategoryId,
         subcategoryId: updated!.subcategoryId,
         actorRef: input.actorRef,
+        actorType: "authenticated_operator",
       });
     }
     return updated!;

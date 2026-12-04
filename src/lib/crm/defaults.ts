@@ -2,13 +2,22 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { slugifySubcategoryKey } from "./categories";
+import {
+  CALL_REQUESTED_DESCRIPTION,
+  CALL_REQUESTED_GUIDANCE,
+  CALL_REQUESTED_STAGE_KEY,
+  CALL_TASK_DUE_MINUTES,
+  CALL_TASK_TITLE,
+  MEETING_REQUESTED_GUIDANCE,
+} from "./callRequested";
 import { seedFollowUpTemplateInTransaction } from "./followUpTemplate";
-import { crmPipelines, crmSettings, crmSubcategories, type CrmCategoryKey } from "./schema";
+import { crmPipelines, crmSettings, crmStageTasks, crmSubcategories, type CrmCategoryKey } from "./schema";
 
 /**
  * The CRM an organization starts with: one default pipeline, its settings row
- * the reply taxonomy and the follow-up template (src/lib/crm/followUpTemplate.ts:
- * a sequence per stage plus a long-term loop; the organization edits them freely).
+ * the reply taxonomy, its stage tasks (DEFAULT_STAGE_TASKS) and the follow-up
+ * template (src/lib/crm/followUpTemplate.ts: a sequence per stage plus a
+ * long-term loop; the organization edits them freely).
  *
  * Created lazily, on the first thing that needs "the default pipeline", so
  * nothing depends on a sign-up hook having run. Idempotent and race-safe: the
@@ -26,6 +35,15 @@ export type DefaultSubcategory = {
   classificationGuidance: string;
   sortOrder: number;
   stageRank: number | null;
+};
+
+/**
+ * Stage tasks a new organization's stages start with (crm_stage_tasks), by
+ * stage key: entering Call Requested creates "Call them", due 15 minutes later
+ * (callRequested.ts). The organization edits or removes them in Settings.
+ */
+export const DEFAULT_STAGE_TASKS: Readonly<Record<string, ReadonlyArray<{ title: string; dueAfterMinutes: number }>>> = {
+  [CALL_REQUESTED_STAGE_KEY]: [{ title: CALL_TASK_TITLE, dueAfterMinutes: CALL_TASK_DUE_MINUTES }],
 };
 
 export const DEFAULT_SUBCATEGORIES: readonly DefaultSubcategory[] = [
@@ -73,8 +91,16 @@ export const DEFAULT_SUBCATEGORIES: readonly DefaultSubcategory[] = [
     categoryKey: "interested",
     name: "Meeting Requested",
     description: "The person wants to schedule a call or meeting and needs a calendar link or available times.",
-    classificationGuidance: "Use when the person asks to book, schedule, or arrange a call or meeting, including requests for availability or a calendar link.",
+    classificationGuidance: MEETING_REQUESTED_GUIDANCE,
     sortOrder: 30,
+    stageRank: 2,
+  },
+  {
+    categoryKey: "interested",
+    name: "Call Requested",
+    description: CALL_REQUESTED_DESCRIPTION,
+    classificationGuidance: CALL_REQUESTED_GUIDANCE,
+    sortOrder: 32,
     stageRank: 2,
   },
   {
@@ -205,7 +231,7 @@ export async function ensureCrmDefaults(): Promise<{ pipelineId: string; created
       .returning({ id: crmPipelines.id });
     if (!pipeline) return null;
     await tx.insert(crmSettings).values({ pipelineId: pipeline.id }).onConflictDoNothing();
-    await tx
+    const stages = await tx
       .insert(crmSubcategories)
       .values(DEFAULT_SUBCATEGORIES.map((entry) => ({
         pipelineId: pipeline.id,
@@ -217,7 +243,16 @@ export async function ensureCrmDefaults(): Promise<{ pipelineId: string; created
         sortOrder: entry.sortOrder,
         stageRank: entry.stageRank,
       })))
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ id: crmSubcategories.id, key: crmSubcategories.key });
+    const stageTasks = stages.flatMap((stage) => (DEFAULT_STAGE_TASKS[stage.key] ?? []).map((task, position) => ({
+      organizationId,
+      subcategoryId: stage.id,
+      title: task.title,
+      dueAfterMinutes: task.dueAfterMinutes,
+      position,
+    })));
+    if (stageTasks.length) await tx.insert(crmStageTasks).values(stageTasks);
     await seedFollowUpTemplateInTransaction(tx, { organizationId, pipelineId: pipeline.id, mode: "new_organization" });
     return pipeline.id;
   });

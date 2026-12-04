@@ -191,6 +191,9 @@ done, First charge → Active) and the onboarding tasks. Reports — never moves
 
 ## Not in Phase 1
 
-Signals API from the Shopify app, "call requested" auto-detection, handoff
-brief, reminder template, health score, stage metrics, per-pipeline
-instructions UI.
+Signals API from the Shopify app, handoff brief, reminder template, health
+score, stage metrics, per-pipeline instructions UI.
+
+"Call requested" auto-detection was built after Phase 1 (4 Dec 2026):
+`src/lib/crm/callRequested.ts`, docs/crm/action-required.mdx "Call requested",
+`scripts/set-call-requested-guidance.ts` for an existing organization.
