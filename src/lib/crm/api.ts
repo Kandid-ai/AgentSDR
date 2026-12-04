@@ -24,3 +24,14 @@ export function requireInteger(value: unknown, label: string): number {
   }
   return Number(value);
 }
+
+/** A pure parser's result, or a 400 (VALIDATION_ERROR) with its message. */
+export function requireParsed<T>(result: { ok: true; value: T } | { ok: false; error: string }): T {
+  if (!result.ok) throw new CrmConfigurationValidationError(result.error);
+  return result.value;
+}
+
+/** How a person's action is attributed on the record timeline (crm_events.actor_ref). */
+export function routeActorRef(ctx: { userName?: string | null; userEmail: string }): string {
+  return ctx.userName?.trim() || ctx.userEmail;
+}

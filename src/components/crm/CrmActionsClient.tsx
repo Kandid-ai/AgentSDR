@@ -58,8 +58,9 @@ import { ErrorState, primaryButtonClass, secondaryButtonClass } from "./CrmLayou
 import { RowsSkeleton } from "./CrmSkeletons";
 import { ReferralRowTools } from "./ReferralCard";
 import type { ReferralSummary } from "@/lib/crm/referralTypes";
-import { CategoryDot, ClassificationPicker, DISCARD_LEAD_REASON, DISCARD_LEAD_SUCCESS, DiscardLeadDialog, HoverPreview, HoverPreviewProvider, FollowUpDialog, followUpSuccessMessage, InlineDraftEditor, MeetingOutcomeTools, UpcomingMeetingBadge, RegenerateDraftDialog, humanize, type RowMutation, type StageChangeExtra } from "./ActionRowTools";
+import { CategoryDot, ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, HoverPreview, HoverPreviewProvider, FollowUpDialog, followUpSuccessMessage, InlineDraftEditor, MeetingOutcomeTools, UpcomingMeetingBadge, RegenerateDraftDialog, humanize, type RowMutation, type StageChangeExtra } from "./ActionRowTools";
 import { asList, asObject, CATEGORY_LABELS, crmFetch, displayName, errorMessage, formatDate, relativeDate, timeAgo } from "./crm-utils";
+import { OWNER_ME, OWNER_UNASSIGNED, RowBadges, RowMetaContext, memberName, pipelineFieldsOf, useMembers, usePipelineCategories, usePipelines, useRowMeta, type RowMeta } from "./PipelineControls";
 import { prefetchRecordWorkspace } from "./recordPrefetch";
 import { useRecordChanged } from "./recordEvents";
 import { publishRecordQueue, withdrawRecordQueue, type RecordQueue } from "./recordQueue";
@@ -120,8 +121,12 @@ export function channelItems() {
   });
 }
 
-type Filters = { category: string; subcategoryId: string; channel: string; actionGroup: string; classificationReview: string; sequenceId: string; error: string; due: string };
-const NO_FILTERS: Filters = { category: "", subcategoryId: "", channel: "", actionGroup: "", classificationReview: "", sequenceId: "", error: "", due: "" };
+type Filters = { category: string; subcategoryId: string; channel: string; actionGroup: string; classificationReview: string; sequenceId: string; error: string; due: string; pipelineId: string; owner: string };
+const NO_FILTERS: Filters = { category: "", subcategoryId: "", channel: "", actionGroup: "", classificationReview: "", sequenceId: "", error: "", due: "", pipelineId: "", owner: "" };
+
+/** The action groups the filter offers: the shared list plus "Task due", which the server adds. */
+const FILTER_GROUP_LABELS: Record<string, string> = { ...CRM_ACTION_GROUP_LABELS, task: "Task due" };
+const FILTER_GROUPS: readonly string[] = [...new Set<string>([...CRM_ACTION_GROUPS, "task"])];
 
 type QueueSummary = { queue: number; needsDecision: number; followUpsDue: number; errors: number; drafts: number | null };
 
@@ -155,9 +160,12 @@ function useQueueSummary() {
 
 export function CrmActionsClient() {
   const [actions, setActions] = useState<Action[]>([]);
-  const [categories, setCategories] = useState<Data[]>([]);
   const [sequences, setSequences] = useState<Data[]>([]);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const { pipelines } = usePipelines();
+  const members = useMembers();
+  const pipelineStages = usePipelineCategories(pipelines);
+  const categories = pipelineStages.merged;
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true); const [error, setError] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
@@ -166,8 +174,7 @@ export function CrmActionsClient() {
   const [total, setTotal] = useState<number | null>(null);
   const [summary, reloadSummary] = useQueueSummary();
   useEffect(() => {
-    void Promise.all([crmFetch("/categories"), crmFetch("/sequences?includeArchived=true")]).then(([categoryResult, sequenceResult]) => {
-      setCategories(asList<Data>(asObject(categoryResult).categories));
+    void crmFetch("/sequences?includeArchived=true").then((sequenceResult) => {
       setSequences(asList<Data>(sequenceResult, ["sequences"]));
     }).catch((cause) => setError(errorMessage(cause)));
   }, []);
@@ -182,6 +189,8 @@ export function CrmActionsClient() {
     if (filters.classificationReview) params.set("classificationReview", filters.classificationReview);
     if (filters.sequenceId) params.set("sequenceId", filters.sequenceId);
     if (filters.error) params.set("error", "true");
+    if (filters.pipelineId) params.set("pipelineId", filters.pipelineId);
+    if (filters.owner) params.set("owner", filters.owner);
     if (filters.due === "overdue") params.set("overdue", "true");
     if (filters.due === "today") params.set("dueBefore", new Date(new Date().setHours(23, 59, 59, 999)).toISOString());
     if (filters.due === "upcoming") params.set("dueAfter", new Date().toISOString());
@@ -219,6 +228,12 @@ export function CrmActionsClient() {
   const activeFilterCount = Object.values(filters).filter(Boolean).length;
   const secondaryFilterCount = [filters.subcategoryId, filters.classificationReview, filters.sequenceId, filters.error].filter(Boolean).length;
   const clearFilters = () => setFilters(NO_FILTERS);
+  const rowMeta = useMemo<RowMeta>(() => ({
+    pipelines,
+    members,
+    showPipeline: !filters.pipelineId && pipelines.length > 1,
+    categoriesFor: (pipelineId) => pipelineId ? pipelineStages.byPipeline.get(pipelineId) ?? null : null,
+  }), [pipelines, members, filters.pipelineId, pipelineStages.byPipeline]);
 
   // A row that leaves the queue changes the counts; one read of the summary a
   // moment after a burst of edits keeps the strip honest without a read per click.
@@ -253,9 +268,11 @@ export function CrmActionsClient() {
 
     <Frame className="mt-5">
       <FrameHeader title="Queue" description={detail} actions={<>
+          {pipelines.length > 1 && <CompactSelect label="Pipeline" placeholder="All pipelines" value={filters.pipelineId} onChange={(value) => setFilter("pipelineId", value)}><Select.Item value="">All pipelines</Select.Item>{pipelines.map((item) => <Select.Item key={item.id} value={item.id}>{item.name}</Select.Item>)}</CompactSelect>}
+          <CompactSelect label="Owner" placeholder="Everyone" value={filters.owner} onChange={(value) => setFilter("owner", value)}><Select.Item value="">Everyone</Select.Item><Select.Item value={OWNER_ME}>Mine</Select.Item><Select.Item value={OWNER_UNASSIGNED}>Unassigned</Select.Item>{members.map((member) => <Select.Item key={member.userId} value={member.userId}>{memberName(members, member.userId)}</Select.Item>)}</CompactSelect>
           <CompactSelect label="Category" placeholder="All categories" value={filters.category} onChange={(value) => setFilter("category", value)}><Select.Item value="">All categories</Select.Item>{categoryItems()}</CompactSelect>
           <CompactSelect label="Channel" placeholder="All channels" value={filters.channel} onChange={(value) => setFilter("channel", value)}><Select.Item value="">All channels</Select.Item>{channelItems()}</CompactSelect>
-          <CompactSelect label="Action type" placeholder="All action types" value={filters.actionGroup} onChange={(value) => setFilter("actionGroup", value)}><Select.Item value="">All action types</Select.Item>{CRM_ACTION_GROUPS.map((group) => <Select.Item key={group} value={group}>{CRM_ACTION_GROUP_LABELS[group]}</Select.Item>)}</CompactSelect>
+          <CompactSelect label="Action type" placeholder="All action types" value={filters.actionGroup} onChange={(value) => setFilter("actionGroup", value)}><Select.Item value="">All action types</Select.Item>{FILTER_GROUPS.map((group) => <Select.Item key={group} value={group}>{FILTER_GROUP_LABELS[group] ?? group}</Select.Item>)}</CompactSelect>
           <CompactSelect label="Due time" placeholder="Any due time" value={filters.due} onChange={(value) => setFilter("due", value)}><Select.Item value="">Any due time</Select.Item><Select.Item value="overdue">Overdue</Select.Item><Select.Item value="today">Due today</Select.Item><Select.Item value="upcoming">Upcoming</Select.Item></CompactSelect>
           <Popover.Root>
             <Popover.Trigger asChild>
@@ -281,7 +298,7 @@ export function CrmActionsClient() {
           : error && !actions.length ? <div className="p-4"><ErrorState message={error} onRetry={() => void load(0)} /></div>
           : <>
             {error && <div className="p-3"><ErrorState message={error} onRetry={() => void load(0)} /></div>}
-            <ActionRows
+            <RowMetaContext.Provider value={rowMeta}><ActionRows
               actions={actions}
               categories={categories}
               onActionsChange={setActions}
@@ -292,7 +309,7 @@ export function CrmActionsClient() {
               empty={activeFilterCount
                 ? { icon: RiFilterOffLine, title: "Nothing matches these filters", detail: "The queue has items, just none that fit every filter you picked.", action: <Button.Root variant="neutral" mode="stroke" size="small" onClick={clearFilters}>Clear filters</Button.Root> }
                 : { icon: RiCheckDoubleLine, title: "You're all caught up", detail: "New replies, drafts to approve and due follow-ups will show up here." }}
-            />
+            /></RowMetaContext.Provider>
             {hasMore && <LoadMoreOnScroll onLoadMore={loadMore} busy={loadingMore} />}
           </>}
       </FramePanel>
@@ -740,6 +757,7 @@ export function describeAction(action: Action, categories: Data[], pipeline: boo
   const followUpNote = String(asObject(action.followUp).note ?? "").replace(/\s+/g, " ").trim();
   const draftState = draftStateOf({ editable: Boolean(editable), draftFull, status: String(draft.status ?? ""), dnc, sendable: sendableDraft, actionText });
   return {
+    ...pipelineFieldsOf(action),
     id, href, record, person, activeRun, inbound, subcategory, classification, category, channel, stage,
     proposedCategoryKey, proposedSubcategoryId, proposedLabel, keepCategoryKey, keepSubcategoryId,
     dueLabel, dueDetail, dueColor, dueIcon, actionText, name, companyDomain, companyLabel,
@@ -796,13 +814,15 @@ export function ProposalInline({ label, busy, onAccept, onKeep, className }: { l
 function ClassificationCell({ row, categories, busy, onClassify }: { row: Row; categories: Data[]; busy: boolean; onClassify: (choice: { categoryKey: string; subcategoryId: string | null }, extra?: StageChangeExtra) => Promise<void> }) {
   const categoryKey = row.category === "unclassified" ? null : row.category;
   const subcategoryName = row.subcategory.name ? String(row.subcategory.name) : null;
+  // A stage change stays inside the record's own pipeline (moving pipelines is on the record page).
+  const pickerCategories = useRowMeta().categoriesFor(row.pipelineId) ?? categories;
   // `contents`: the marker without a box of its own, so it covers the picker
   // and the proposal buttons, not the cell's empty space.
   return <div data-row-tools className="contents">
     <ClassificationPicker
       compact
       quiet
-      categories={categories}
+      categories={pickerCategories}
       categoryKey={categoryKey}
       subcategoryId={row.record.subcategoryId ? String(row.record.subcategoryId) : null}
       subcategoryName={subcategoryName}
@@ -953,6 +973,7 @@ function ActionRow({ action, categories, busy, editing, pipeline, now, onOpen, o
               <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
             </p>}
             {row.nextMeeting && <UpcomingMeetingBadge startAt={row.nextMeeting.startAt} className="mt-1" />}
+            <RowBadges pipelineId={row.pipelineId} ownerUserId={row.ownerUserId} nextTask={row.nextTask} openTaskCount={row.openTaskCount} className="mt-1" />
           </div>
         </div>
       </Table.Cell>
@@ -1024,9 +1045,9 @@ export function RowMenu({ draft, recordId, name, onMutate, label, className }: {
 }) {
   const [regenerateOpen, setRegenerateOpen] = useState(false);
   const [followUpOpen, setFollowUpOpen] = useState(false);
-  const [discardOpen, setDiscardOpen] = useState(false);
+  const [closeOpen, setCloseOpen] = useState(false);
   return <>
-    <DiscardLeadDialog open={discardOpen} onOpenChange={setDiscardOpen} name={name} onConfirm={() => onMutate(`/records/${recordId}/close`, { reason: DISCARD_LEAD_REASON }, "POST", DISCARD_LEAD_SUCCESS)} />
+    <CloseLeadDialog open={closeOpen} onOpenChange={setCloseOpen} name={name} onConfirm={(outcome, reason) => onMutate(`/records/${recordId}/close`, { outcome, reason }, "POST", CLOSE_LEAD_SUCCESS)} />
     <FollowUpDialog open={followUpOpen} onOpenChange={setFollowUpOpen} onSubmit={(at, note, onError) => onMutate(`/records/${recordId}/follow-up`, { at: at.toISOString(), note }, "POST", followUpSuccessMessage(at), onError)} />
     {draft && <RegenerateDraftDialog open={regenerateOpen} onOpenChange={setRegenerateOpen} onSubmit={(feedback) => onMutate(`/drafts/${String(draft.id)}/regenerate`, { feedback }, "POST", "Draft rewritten with your notes")} />}
     <Dropdown.Root>
@@ -1037,7 +1058,7 @@ export function RowMenu({ draft, recordId, name, onMutate, label, className }: {
         <Dropdown.Item onSelect={() => setFollowUpOpen(true)}><Dropdown.ItemIcon as={RiCalendarScheduleLine} />Follow up later…</Dropdown.Item>
         {draft && <Dropdown.Item onSelect={() => setRegenerateOpen(true)}><Dropdown.ItemIcon as={RiRefreshLine} />Regenerate draft…</Dropdown.Item>}
         <Dropdown.Separator />
-        <Dropdown.Item destructive onSelect={() => setDiscardOpen(true)}><Dropdown.ItemIcon as={RiCloseCircleLine} />Discard lead</Dropdown.Item>
+        <Dropdown.Item destructive onSelect={() => setCloseOpen(true)}><Dropdown.ItemIcon as={RiCloseCircleLine} />Close lead…</Dropdown.Item>
       </Dropdown.Content>
     </Dropdown.Root>
   </>;
@@ -1113,6 +1134,7 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
   onClassify: (choice: { categoryKey: string; subcategoryId: string | null }, extra?: StageChangeExtra) => Promise<void>;
 }) {
   const row = describeAction(action, categories, pipeline, now);
+  const meta = useRowMeta();
   const { id, href, record, editable } = row;
   const { arm, cancel } = useRecordPrefetch(id, href);
   const sendable = row.sendableDraft && !busy;
@@ -1149,6 +1171,7 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
           <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
         </p>}
         {row.nextMeeting && <UpcomingMeetingBadge startAt={row.nextMeeting.startAt} className="mt-1" />}
+        <RowBadges pipelineId={row.pipelineId} ownerUserId={row.ownerUserId} nextTask={row.nextTask} openTaskCount={row.openTaskCount} className="mt-1" />
       </div>
       <div data-row-tools className="-mr-1.5 -mt-1">
         <RowMenu
@@ -1167,7 +1190,7 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
       <ClassificationPicker
         compact
         quiet
-        categories={categories}
+        categories={meta.categoriesFor(row.pipelineId) ?? categories}
         categoryKey={row.category === "unclassified" ? null : row.category}
         subcategoryId={record.subcategoryId ? String(record.subcategoryId) : null}
         subcategoryName={row.subcategory.name ? String(row.subcategory.name) : null}

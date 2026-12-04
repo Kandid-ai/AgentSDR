@@ -1,3 +1,4 @@
+import type { CrmCloseOutcome } from "./closeReasons";
 import type { CrmDraftMeetingAction } from "./calendar";
 import type { CrmChannel } from "./channels";
 import type { AiInstructionBlock } from "./ai/instructions";
@@ -295,7 +296,8 @@ export const crmIdentityExceptions = pgTable(
   ],
 );
 
-export type CrmCloseOutcome = "lost" | "churned" | "discarded";
+/** Why a record closed (closeReasons.ts is the one list; the CHECK below repeats it). */
+export type { CrmCloseOutcome } from "./closeReasons";
 
 export type CrmWorkflowState =
   | "unclassified"

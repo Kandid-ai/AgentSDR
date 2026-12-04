@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { authContextErrorResponse, withOrgContext } from "@/lib/auth/context";
 import { db } from "@/lib/db";
+import { crmActionableSql } from "@/lib/crm/actionGroups.server";
 import { currentOrganizationId } from "@/lib/tenancy/scope";
 import type { NavBadges } from "@/components/nav/navConfig";
 
@@ -14,9 +15,18 @@ export async function GET(request: Request) {
   try {
     return await withOrgContext(request, async () => {
     const org = currentOrganizationId();
+    // The Action required queue as its page counts it (actionGroups.server.ts):
+    // drafts and classifications to review, errors, follow-ups and tasks past
+    // due, meetings to answer, referrals, and human-run records with nothing next.
+    const queueCondition = crmActionableSql({
+      id: sql.raw("r.id"),
+      workflowState: sql.raw("r.workflow_state"),
+      nextActionAt: sql.raw("r.next_action_at"),
+      pipelineId: sql.raw("r.pipeline_id"),
+    });
     const [row] = await db.execute<Record<string, number>>(sql`
       SELECT
-        (SELECT count(*) FROM crm_records WHERE organization_id = ${org} AND workflow_state = 'action_required')::int AS action_required,
+        (SELECT count(*) FROM crm_records r WHERE r.organization_id = ${org} AND ${queueCondition})::int AS action_required,
         (SELECT count(*) FROM whatsapp_chats c WHERE c.unread_count > 0
           AND c.account_id IN (SELECT id FROM whatsapp_accounts WHERE organization_id = ${org}))::int AS whatsapp_unread,
         (SELECT count(*) FROM crm_drafts d WHERE d.status = 'awaiting_review'

@@ -4,6 +4,7 @@ import { authContextErrorResponse } from "@/lib/auth/context";
 import { db } from "@/lib/db";
 import { inOrg } from "@/lib/tenancy/scope";
 import { ensureCrmDefaults } from "./defaults";
+import { handoffTargetIssue } from "./pipelineRules";
 import {
   CrmRequestError,
   crmRequestErrorResponse,
@@ -307,6 +308,8 @@ export type UpdateSubcategoryInput = {
   sortOrder?: number;
   stageRank?: number | null;
   active?: boolean;
+  /** A stage of ANOTHER active pipeline that reaching this one moves the record into; null clears it. */
+  handoffSubcategoryId?: string | null;
 };
 
 export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryInput {
@@ -319,6 +322,7 @@ export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryIn
     "sortOrder",
     "stageRank",
     "active",
+    "handoffSubcategoryId",
   ]);
   const parsed: UpdateSubcategoryInput = {};
   if (value.name !== undefined) parsed.name = parseRequiredText(value.name, "name", 120);
@@ -330,6 +334,9 @@ export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryIn
   if (value.sortOrder !== undefined) parsed.sortOrder = parseNonNegativeInteger(value.sortOrder, "sortOrder");
   if (value.stageRank !== undefined) parsed.stageRank = parseStageRank(value.stageRank);
   if (value.active !== undefined) parsed.active = parseBoolean(value.active, "active");
+  if (value.handoffSubcategoryId !== undefined) {
+    parsed.handoffSubcategoryId = value.handoffSubcategoryId === null ? null : parseUuid(value.handoffSubcategoryId, "handoffSubcategoryId");
+  }
   if (Object.keys(parsed).length === 0) {
     throw new CrmConfigurationValidationError("At least one editable field is required");
   }
@@ -339,6 +346,7 @@ export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryIn
 export async function updateSubcategory(id: string, value: unknown) {
   parseUuid(id, "subcategory id");
   const input = parseUpdateSubcategoryInput(value);
+  if (input.handoffSubcategoryId) await assertHandoffTarget(id, input.handoffSubcategoryId);
   const [updated] = await db
     .update(crmSubcategories)
     .set({ ...input, updatedAt: new Date() })
@@ -346,6 +354,34 @@ export async function updateSubcategory(id: string, value: unknown) {
     .returning();
   if (!updated) throw new CrmNotFoundError("CRM subcategory", id);
   return updated;
+}
+
+/**
+ * A hand-off target must be an active stage of another active pipeline of this
+ * organization (pipelineRules.ts handoffTargetIssue — the same rule the move
+ * applies when the stage is reached). Both stages are read through the
+ * organization's own pipelines, so another organization's stage is "not found".
+ */
+async function assertHandoffTarget(sourceId: string, targetId: string) {
+  const stage = (subcategoryId: string) => db
+    .select({ id: crmSubcategories.id, active: crmSubcategories.active, pipelineId: crmPipelines.id, pipelineActive: crmPipelines.active })
+    .from(crmSubcategories)
+    .innerJoin(crmPipelines, eq(crmPipelines.id, crmSubcategories.pipelineId))
+    .where(and(inOrg(crmPipelines), eq(crmSubcategories.id, subcategoryId)))
+    .limit(1)
+    .then((rows) => rows[0] ?? null);
+  const [source, target] = await Promise.all([stage(sourceId), stage(targetId)]);
+  if (!source) throw new CrmNotFoundError("CRM subcategory", sourceId);
+  const issue = handoffTargetIssue({
+    sourcePipelineId: source.pipelineId,
+    target: target && {
+      subcategoryId: target.id,
+      subcategoryActive: target.active,
+      pipelineId: target.pipelineId,
+      pipelineActive: target.pipelineActive,
+    },
+  });
+  if (issue) throw new CrmConfigurationValidationError(issue);
 }
 
 /**

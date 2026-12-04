@@ -4,12 +4,13 @@ import { CRM_ACTION_GROUPS, isCrmActionGroup } from "@/lib/crm/actionGroups";
 import { CRM_CHANNELS, isCrmChannel } from "@/lib/crm/channels";
 import { CRM_PIPELINE_STAGES, listCrmActions, type CrmPipelineStage } from "@/lib/crm/queries";
 import type { CrmCategoryKey, CrmWorkflowState } from "@/lib/crm/schema";
-import { parseBoardFilterParams } from "@/lib/crm/boardViews";
+import { parseBoardFilterParams, resolveOwnerFilter } from "@/lib/crm/boardViews";
+import { CrmConfigurationValidationError } from "@/lib/crm/categories";
 import { withOrgContext } from "@/lib/auth/context";
 
 export async function GET(request: NextRequest) {
   try {
-    return await withOrgContext(request, async () => {
+    return await withOrgContext(request, async (ctx) => {
       const query = request.nextUrl.searchParams;
       const parseDate = (name: string) => {
         const raw = query.get(name);
@@ -27,6 +28,10 @@ export async function GET(request: NextRequest) {
       const actionGroup = rawActionGroup && isCrmActionGroup(rawActionGroup) ? rawActionGroup : undefined;
       if (rawActionGroup && !actionGroup) throw new Error(`actionGroup must be one of ${CRM_ACTION_GROUPS.join(", ")}`);
       const filters = parseBoardFilterParams(query);
+      const rawPipelineId = query.get("pipelineId");
+      if (rawPipelineId && !filters.pipelineId) throw new CrmConfigurationValidationError("pipelineId must be a UUID");
+      const rawOwner = query.get("owner");
+      if (rawOwner && !filters.owner) throw new CrmConfigurationValidationError("owner must be me, unassigned or a user id");
       return Response.json(await listCrmActions({
         recordId: query.get("recordId") ?? undefined,
         scope: query.get("scope") === "pipeline" ? "pipeline" : "actions",
@@ -46,6 +51,9 @@ export async function GET(request: NextRequest) {
         classificationReview: query.has("classificationReview") ? query.get("classificationReview") === "true" : undefined,
         sequenceId: query.get("sequenceId") ?? undefined,
         actionGroup,
+        pipelineId: filters.pipelineId ?? undefined,
+        // "me" is the signed-in person.
+        owner: resolveOwnerFilter(filters.owner, ctx.userId),
         error: query.get("error") === "true" || undefined,
         overdue: query.get("overdue") === "true" || undefined,
         dueAfter: parseDate("dueAfter"),

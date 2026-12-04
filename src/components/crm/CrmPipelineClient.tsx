@@ -34,6 +34,7 @@ import { PipelineBoardCustomize } from "./PipelineBoardCustomize";
 import { COLUMN_CARDS, COLUMN_FRAME, ColumnLoadMore, ColumnSkeleton, PipelineStageBoard, useBoardHeight, groupCountMap, ordered, stageCatalog, type GroupCount } from "./PipelineStageBoard";
 import { useFunnelViews } from "./useFunnelViews";
 import { asList, asObject, crmFetch, errorMessage } from "./crm-utils";
+import { RowMetaContext, useMembers, usePipelineCategories, usePipelines, type RowMeta } from "./PipelineControls";
 
 const STAGES = Object.keys(STAGE_META) as PipelineStage[];
 /** Cards per column per request; a board shows three columns at once. */
@@ -50,7 +51,10 @@ const EMPTY_COPY: Record<PipelineStage | "all", { title: string; detail: string 
 };
 
 function filterQuery(filters: BoardFilters) {
-  return boardFilterParams(filters, new URLSearchParams({ scope: "pipeline" })).toString();
+  const params = boardFilterParams(filters, new URLSearchParams({ scope: "pipeline" }));
+  if (filters.pipelineId) params.set("pipelineId", filters.pipelineId);
+  if (filters.owner) params.set("owner", filters.owner);
+  return params.toString();
 }
 
 type Summary = { total: number | null; statusCounts: Partial<Record<PipelineStage, number>> | null; groupCounts: GroupCount[] | null };
@@ -147,19 +151,30 @@ function usePipelinePage(query: string, pageSize: number, enabled: boolean) {
 export function CrmPipelineClient() {
   const views = useFunnelViews();
   const { config, setConfig } = views;
-  const [categories, setCategories] = useState<Data[]>([]);
-  const [categoryError, setCategoryError] = useState("");
+  const { pipelines } = usePipelines();
+  const members = useMembers();
+  const pipelineStages = usePipelineCategories(pipelines);
+  const categoryError = pipelineStages.error;
   // Below lg the status board shows one column at a time.
   const [mobileStage, setMobileStage] = useState<PipelineStage>("needs_action");
-  useEffect(() => {
-    void crmFetch("/categories").then((result) => setCategories(asList<Data>(asObject(result).categories))).catch((cause) => setCategoryError(errorMessage(cause)));
-  }, []);
 
   // Search is the viewer's own: it narrows the page but is never saved to the view.
   const [search, setSearch] = useState("");
   useEffect(() => { setSearch(""); }, [views.current?.id]);
   const filters = useMemo(() => ({ ...config.filters, search }), [config.filters, search]);
   const base = useMemo(() => filterQuery(filters), [filters]);
+  // A selected pipeline's board has that pipeline's stages; "All" names every pipeline's.
+  const selectedPipelineId = filters.pipelineId ?? "";
+  const categories = useMemo<Data[]>(
+    () => selectedPipelineId ? pipelineStages.byPipeline.get(selectedPipelineId) ?? [] : pipelineStages.merged,
+    [selectedPipelineId, pipelineStages.byPipeline, pipelineStages.merged],
+  );
+  const rowMeta = useMemo<RowMeta>(() => ({
+    pipelines,
+    members,
+    showPipeline: !selectedPipelineId && pipelines.length > 1,
+    categoriesFor: (pipelineId) => pipelineId ? pipelineStages.byPipeline.get(pipelineId) ?? null : null,
+  }), [pipelines, members, selectedPipelineId, pipelineStages.byPipeline]);
   const ready = Boolean(views.current);
   const statusBoard = ready && config.layout === "board" && config.groupBy === "status";
   const stageBoard = ready && config.layout === "board" && config.groupBy === "stage";
@@ -211,11 +226,11 @@ export function CrmPipelineClient() {
   const format = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
   const statusCount = (stage: PipelineStage) => summary.statusCounts ? Number(summary.statusCounts[stage] ?? 0) : null;
 
-  return <>
+  return <RowMetaContext.Provider value={rowMeta}>
     <FunnelHeader views={views} actions={ready && <PipelineBoardCustomize config={config} onChange={setConfig} stages={allStages} counts={stageCounts ?? new Map()} />} />
 
     {ready && <div className="mt-5">
-      <FunnelFilterBar filters={filters} onChange={setFilters} stages={funnelStages} stageCounts={stageCounts} statusCounts={summary.statusCounts} total={summary.total} />
+      <FunnelFilterBar pipelines={pipelines} members={members} filters={filters} onChange={setFilters} stages={funnelStages} stageCounts={stageCounts} statusCounts={summary.statusCounts} total={summary.total} />
     </div>}
     {categoryError && <div className="mt-3"><ErrorState message={categoryError} /></div>}
 
@@ -288,7 +303,7 @@ export function CrmPipelineClient() {
             </>}
         </FramePanel>
       </Frame>}
-  </>;
+  </RowMetaContext.Provider>;
 }
 
 type Page = ReturnType<typeof usePipelinePage>;

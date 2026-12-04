@@ -17,6 +17,7 @@ import {
   crmMeetings,
   crmPersonContactPolicies,
   crmPipelines,
+  crmRecordTasks,
   crmRecords,
   crmReferrals,
   crmSendAttempts,
@@ -37,6 +38,7 @@ import type { CrmActionGroup } from "./actionGroups";
 import { referralsWithEmailOptions } from "./referrals";
 import type { ReferralSummary } from "./referralTypes";
 import { crmActionableSql, crmActionGroupSql } from "./actionGroups.server";
+import { listRecordTasks } from "./tasks";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { callSessions } from "@/lib/calls/schema";
 import { TERMINAL_CALL_STATUSES } from "@/lib/calls/contract";
@@ -155,6 +157,10 @@ export type CrmActionFilters = {
   sequenceId?: string;
   /** One of the queue's action groups; filtered in SQL, so the total stays exact. */
   actionGroup?: CrmActionGroup;
+  /** One pipeline's records; omitted = every pipeline. */
+  pipelineId?: string;
+  /** The owner filter, already resolved ("me" → the viewer; boardViews.ts resolveOwnerFilter). Null/omitted = everyone. */
+  owner?: CrmOwnerCondition | null;
   /** Case-insensitive match on the person's name or email, or their company's name. */
   search?: string;
   error?: boolean;
@@ -164,6 +170,17 @@ export type CrmActionFilters = {
   limit?: number;
   offset?: number;
 };
+
+export type CrmOwnerCondition = { kind: "unassigned" } | { kind: "user"; userId: string };
+
+/** The pipeline and owner filters, shared by the list and the group counts. */
+function pipelineOwnerConditions(input: { pipelineId?: string; owner?: CrmOwnerCondition | null }) {
+  return [
+    input.pipelineId ? eq(crmRecords.pipelineId, input.pipelineId) : undefined,
+    input.owner?.kind === "unassigned" ? isNull(crmRecords.ownerUserId)
+      : input.owner?.kind === "user" ? eq(crmRecords.ownerUserId, input.owner.userId) : undefined,
+  ];
+}
 
 /** `lastContact` on the greatest of last inbound/outbound; a record with neither matches only "any". */
 function lastContactCondition(filter: LastContactFilter | undefined) {
@@ -207,16 +224,21 @@ function personSearchCondition(search: string) {
       where search_company.id = ${people.companyId} and search_company.name ilike ${pattern}))`;
 }
 
-/** How many records the Action required queue holds in each action group. */
-export async function countCrmActionGroups(): Promise<Record<CrmActionGroup, number>> {
+/** How many records the Action required queue holds in each action group, under the pipeline and owner filters. */
+export async function countCrmActionGroups(
+  filters: { pipelineId?: string; owner?: CrmOwnerCondition | null } = {},
+): Promise<Record<CrmActionGroup, number>> {
   // Over an aliased subquery: grouping by the CASE itself fails, because
   // Drizzle prints its columns unqualified in SELECT and qualified in GROUP BY.
-  const r = { id: sql`r.id`, workflowState: sql`r.workflow_state`, nextActionAt: sql`r.next_action_at` };
+  const r = { id: sql`r.id`, workflowState: sql`r.workflow_state`, nextActionAt: sql`r.next_action_at`, pipelineId: sql`r.pipeline_id` };
+  const pipelineCondition = filters.pipelineId ? sql` and r.pipeline_id = ${filters.pipelineId}` : sql``;
+  const ownerCondition = filters.owner?.kind === "unassigned" ? sql` and r.owner_user_id is null`
+    : filters.owner?.kind === "user" ? sql` and r.owner_user_id = ${filters.owner.userId}` : sql``;
   const rows = (await db.execute(sql`select grp, count(*)::int as total from (
       select ${crmActionGroupSql(r)} as grp from crm_records r
-       where r.organization_id = ${currentOrganizationId()} and ${crmActionableSql(r)}
+       where r.organization_id = ${currentOrganizationId()} and ${crmActionableSql(r)}${pipelineCondition}${ownerCondition}
     ) grouped group by grp`)) as unknown as { grp: CrmActionGroup | null; total: number }[];
-  const counts = { reply: 0, follow_up: 0, classification: 0, next_step: 0, meeting_outcome: 0, referral: 0, problem: 0 } satisfies Record<CrmActionGroup, number>;
+  const counts = { reply: 0, follow_up: 0, classification: 0, task: 0, next_step: 0, meeting_outcome: 0, referral: 0, problem: 0 } satisfies Record<CrmActionGroup, number>;
   for (const row of rows) if (row.grp) counts[row.grp] = Number(row.total);
   return counts;
 }
@@ -295,6 +317,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
     input.channels?.length ? inArray(crmRecords.activeChannel, input.channels) : undefined,
     lastContactCondition(input.lastContact),
     input.actionGroup ? sql`${actionGroup} = ${input.actionGroup}` : undefined,
+    ...pipelineOwnerConditions(input),
     input.search?.trim() ? personSearchCondition(input.search) : undefined,
     input.overdue ? sql`${crmRecords.nextActionAt} <= now()` : undefined,
     input.dueAfter ? sql`${crmRecords.nextActionAt} >= ${input.dueAfter}` : undefined,
@@ -379,10 +402,27 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
   }).from(crmReferrals)
     .where(and(inOrg(crmReferrals), inArray(crmReferrals.crmRecordId, pageRecordIds), eq(crmReferrals.status, "pending")))
     .orderBy(crmReferrals.crmRecordId, desc(crmReferrals.createdAt));
-  const [rows, totals, messages, classifications, runs, drafts, policies, stageCounts, lastRuns, dueMeetings, groupCounts, pendingReferrals, nextMeetings] = await Promise.all([
-    db.select({ record: crmRecords, person: personListColumns, company: companies, subcategory: crmSubcategories, stage: pipelineStage })
+  // Each row's open tasks: how many, and the next one due (src/lib/crm/tasks.ts).
+  const openTaskCountsRead = db.select({ recordId: crmRecordTasks.crmRecordId, total: count() }).from(crmRecordTasks)
+    .where(and(inOrg(crmRecordTasks), inArray(crmRecordTasks.crmRecordId, pageRecordIds), eq(crmRecordTasks.status, "open")))
+    .groupBy(crmRecordTasks.crmRecordId);
+  const nextTasksRead = db.selectDistinctOn([crmRecordTasks.crmRecordId], {
+    recordId: crmRecordTasks.crmRecordId, title: crmRecordTasks.title, dueAt: crmRecordTasks.dueAt,
+  }).from(crmRecordTasks)
+    .where(and(inOrg(crmRecordTasks), inArray(crmRecordTasks.crmRecordId, pageRecordIds), eq(crmRecordTasks.status, "open")))
+    .orderBy(crmRecordTasks.crmRecordId, asc(crmRecordTasks.dueAt), asc(crmRecordTasks.id));
+  const [rows, totals, messages, classifications, runs, drafts, policies, stageCounts, lastRuns, dueMeetings, groupCounts, pendingReferrals, nextMeetings, openTaskCounts, nextTasks] = await Promise.all([
+    db.select({
+      record: crmRecords,
+      person: personListColumns,
+      company: companies,
+      subcategory: crmSubcategories,
+      stage: pipelineStage,
+      pipeline: { id: crmPipelines.id, name: crmPipelines.name, aiMovesStages: crmPipelines.aiMovesStages },
+    })
       .from(crmRecords)
       .innerJoin(people, eq(people.id, crmRecords.personId))
+      .innerJoin(crmPipelines, eq(crmPipelines.id, crmRecords.pipelineId))
       .leftJoin(companies, eq(companies.id, people.companyId))
       .leftJoin(crmSubcategories, eq(crmSubcategories.id, crmRecords.subcategoryId))
       .where(pageWhere)
@@ -453,7 +493,11 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       : Promise.resolve([]),
     pendingReferralsRead,
     nextMeetingsRead,
+    openTaskCountsRead,
+    nextTasksRead,
   ]);
+  const openTaskCountByRecord = new Map(openTaskCounts.map((row) => [row.recordId, Number(row.total)]));
+  const nextTaskByRecord = new Map(nextTasks.map((row) => [row.recordId, { title: row.title, dueAt: row.dueAt.toISOString() }]));
   // Which step each open draft was written for: a follow-up on someone's desk
   // is not an immediate reply, and the row has to say so.
   const draftStepRunIds = drafts.flatMap((draft) => draft.sequenceStepRunId ? [draft.sequenceStepRunId] : []);
@@ -504,6 +548,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
     }) ? { dueAt: scheduled.dueAt, note: scheduled.note, actorRef: scheduled.actorRef, createdAt: scheduled.createdAt } : null;
     const draftStep = draft?.sequenceStepRunId ? draftStepByRunId.get(draft.sequenceStepRunId) ?? null : null;
     const aiChanged = Boolean(classification && !classification.acknowledgedAt);
+    const nextTask = nextTaskByRecord.get(row.record.id) ?? null;
     // Same precedence as crmActionGroupSql: an error or a send to reconcile
     // first, then a meeting nobody has said they showed up to.
     const dueMeeting = row.record.workflowState !== "closed" ? dueMeetingByRecord.get(row.record.id) ?? null : null;
@@ -538,6 +583,8 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
           : draft?.status === "awaiting_review"
             // A draft written from a scheduled follow-up's note has no step.
             ? draftStep?.stepType === "follow_up" || (followUp && !draft.sequenceStepRunId) ? "Follow-up review" : "Reply review"
+            : nextTask && new Date(nextTask.dueAt) <= new Date()
+              ? `Task due: ${nextTask.title}`
             : row.record.nextActionAt && row.record.nextActionAt <= new Date()
               // Due from WhatsApp Calling (calls/crmFollowUp.ts) — a call-only
               // record, with no reply on it: the rep calls or messages them;
@@ -546,6 +593,9 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
               ? isCallFollowUpRecord(row.record)
                 ? "Follow-up call due"
                 : "Due follow-up"
+              // A human-run pipeline: no AI decides what comes next there.
+              : !row.pipeline.aiMovesStages && !nextTask && !draft
+                ? "Add a next step"
               : !run
                 ? "No sequence assigned"
                 : "Human review";
@@ -553,6 +603,11 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       ...row,
       id: row.record.id,
       recordId: row.record.id,
+      // CrmActionRowPipelineFields (pipelineTypes.ts).
+      pipelineId: row.record.pipelineId,
+      ownerUserId: row.record.ownerUserId,
+      openTaskCount: openTaskCountByRecord.get(row.record.id) ?? 0,
+      nextTask,
       // NULL is genuinely "not classified yet", which is not the same thing as
       // the Other category — collapsing them is what hid 61 held records.
       category: row.record.categoryKey,
@@ -631,10 +686,18 @@ export async function getCrmRecordWorkspace(recordId: string) {
   const referralsRead = db.select().from(crmReferrals)
     .where(and(inOrg(crmReferrals), eq(crmReferrals.crmRecordId, recordId)))
     .orderBy(desc(crmReferrals.createdAt), asc(crmReferrals.id));
-  const [headers, conversations, messages, classifications, events, runs, drafts, stepRuns, citations, attempts, linkedinHistory, linkedinAccounts, emailOutreach, inboxHistory, meetings, referralRows] = await Promise.all([
-    db.select({ record: crmRecords, person: people, company: companies, subcategory: crmSubcategories, policy: crmPersonContactPolicies })
+  const [headers, conversations, messages, classifications, events, runs, drafts, stepRuns, citations, attempts, linkedinHistory, linkedinAccounts, emailOutreach, inboxHistory, meetings, referralRows, openTasks] = await Promise.all([
+    db.select({
+      record: crmRecords,
+      person: people,
+      company: companies,
+      subcategory: crmSubcategories,
+      policy: crmPersonContactPolicies,
+      pipeline: { id: crmPipelines.id, name: crmPipelines.name, aiMovesStages: crmPipelines.aiMovesStages },
+    })
       .from(crmRecords)
       .innerJoin(people, eq(people.id, crmRecords.personId))
+      .innerJoin(crmPipelines, eq(crmPipelines.id, crmRecords.pipelineId))
       .leftJoin(companies, eq(companies.id, people.companyId))
       .leftJoin(crmSubcategories, eq(crmSubcategories.id, crmRecords.subcategoryId))
       .leftJoin(crmPersonContactPolicies, eq(crmPersonContactPolicies.personId, people.id))
@@ -717,6 +780,8 @@ export async function getCrmRecordWorkspace(recordId: string) {
       .orderBy(asc(inboxMessages.sentAt)),
     meetingsRead,
     referralsRead,
+    // The record's open tasks, the next due first (src/lib/crm/tasks.ts).
+    listRecordTasks(recordId, { openOnly: true }),
   ]);
   const header = headers[0];
   if (!header) throw new CrmNotFoundError("CRM record", recordId);
@@ -952,6 +1017,10 @@ export async function getCrmRecordWorkspace(recordId: string) {
     referrals: await referralsWithEmailOptions(referralRows),
     /** For a call-only record (no reply on any channel): the call it follows up, else null. */
     lastCall,
+    /** The pipeline the record is in (record.pipelineId); aiMovesStages false = human-run. */
+    pipeline: header.pipeline,
+    /** Open tasks, the next due first (CrmRecordTask, pipelineTypes.ts). */
+    tasks: openTasks,
   };
 }
 

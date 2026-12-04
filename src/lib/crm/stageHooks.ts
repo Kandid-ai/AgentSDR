@@ -5,17 +5,18 @@
  * (a person's, or a stage's hand-off). See operations.ts
  * afterStageWrittenInTransaction and moveRecordToPipelineInTransaction.
  *
- * Phase 1 slice B fills this in (docs/crm/multi-pipeline-plan.md, "Tasks"):
- * cancel the record's open tasks that came from the previous stage's
- * definitions, and create one per active definition of the new stage, due
- * now + due_after_minutes, assigned to the record's owner. Until then it does
- * nothing.
+ * Tasks (docs/crm/multi-pipeline-plan.md, "Tasks"; tasks.ts
+ * applyStageTasksInTransaction): the record's open tasks that came from other
+ * stages' definitions are cancelled (hand-made ones stay), and one task per
+ * active definition of the new stage is created, due now + due_after_minutes,
+ * assigned to the record's owner.
  *
  * It runs inside the caller's transaction, after the record row already
  * holds the new stage (and, for a pipeline move, the new pipeline and owner).
  * It is called only when the stage actually changed.
  */
 import type { CrmTransaction } from "./repository";
+import { applyStageTasksInTransaction } from "./tasks";
 
 export type RecordStageEnteredInput = {
   recordId: string;
@@ -27,8 +28,9 @@ export type RecordStageEnteredInput = {
 };
 
 export async function onRecordStageEnteredInTransaction(
-  _tx: CrmTransaction,
-  _input: RecordStageEnteredInput,
+  tx: CrmTransaction,
+  input: RecordStageEnteredInput,
 ): Promise<void> {
-  // Slice B: stage tasks.
+  if (input.previousSubcategoryId === input.subcategoryId) return;
+  await applyStageTasksInTransaction(tx, input.recordId);
 }

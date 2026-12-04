@@ -19,10 +19,13 @@ import { CHANNEL_META } from "@/components/analytics/theme";
 import { STAGE_META } from "./CrmActionsClient";
 import { CATEGORY_LABELS, categoryColor, type CrmCategory } from "./crm-utils";
 import type { ColumnDef } from "./PipelineStageBoard";
+import { OWNER_ME, OWNER_UNASSIGNED, memberName } from "./PipelineControls";
+import type { CrmMember, CrmPipelineSummary } from "@/lib/crm/pipelineTypes";
 
 export function activeFilterCount(filters: BoardFilters) {
   return (filters.stages.length ? 1 : 0) + (filters.statuses.length ? 1 : 0) + (filters.channels.length ? 1 : 0)
-    + (filters.search.trim() ? 1 : 0) + (filters.lastContact !== "any" ? 1 : 0);
+    + (filters.search.trim() ? 1 : 0) + (filters.lastContact !== "any" ? 1 : 0)
+    + (filters.pipelineId ? 1 : 0) + (filters.owner ? 1 : 0);
 }
 
 /** A filter's button: its name, and what is picked once something is. */
@@ -58,6 +61,15 @@ function ClearRow({ onClear, disabled }: { onClear: () => void; disabled: boolea
   </div>;
 }
 
+function RadioList({ name, value, onChange, options }: { name: string; value: string; onChange: (value: string) => void; options: { value: string; label: string }[] }) {
+  return <div role="radiogroup" aria-label={name}>
+    {options.map((option) => <label key={option.value} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-paragraph-sm text-text-strong-950 hover:bg-bg-weak-50">
+      <input type="radio" name={`funnel-${name}`} className="size-4 accent-[var(--color-primary-base,currentColor)]" checked={value === option.value} onChange={() => onChange(option.value)} />
+      <span className="truncate">{option.label}</span>
+    </label>)}
+  </div>;
+}
+
 function toggle<T>(list: readonly T[], item: T, on: boolean): T[] {
   return on ? [...list.filter((value) => value !== item), item] : list.filter((value) => value !== item);
 }
@@ -68,7 +80,10 @@ function toggle<T>(list: readonly T[], item: T, on: boolean): T[] {
  * leads every option holds under the other filters. Nothing picked means
  * everything. The count of leads the filters leave sits at the end.
  */
-export function FunnelFilterBar({ filters, onChange, stages, stageCounts, statusCounts, total }: {
+export function FunnelFilterBar({ filters, onChange, stages, stageCounts, statusCounts, total, pipelines = [], members = [] }: {
+  /** Active pipelines in order; the Pipeline filter shows when there are two or more. */
+  pipelines?: CrmPipelineSummary[];
+  members?: CrmMember[];
   filters: BoardFilters;
   onChange: (filters: BoardFilters) => void;
   /** Every stage, in funnel order. */
@@ -107,6 +122,14 @@ export function FunnelFilterBar({ filters, onChange, stages, stageCounts, status
       <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search leads" aria-label="Search by name, email or company" title="Search by name, email or company" className="min-w-0 flex-1 bg-transparent text-paragraph-sm text-text-strong-950 outline-none placeholder:text-text-soft-400" />
       {search && <button type="button" onClick={() => setSearch("")} aria-label="Clear search" className="text-text-soft-400 hover:text-text-strong-950"><RiCloseLine className="size-4" /></button>}
     </label>
+
+    {pipelines.length > 1 && <FilterButton label="Pipeline" value={pipelines.find((item) => item.id === filters.pipelineId)?.name} active={Boolean(filters.pipelineId)} className="w-56">
+      <RadioList name="pipeline" value={filters.pipelineId ?? ""} onChange={(value) => set({ pipelineId: value || null, stages: [] })} options={[{ value: "", label: "All pipelines" }, ...pipelines.map((item) => ({ value: item.id, label: item.name }))]} />
+    </FilterButton>}
+
+    <FilterButton label="Owner" value={filters.owner === OWNER_ME ? "Mine" : filters.owner === OWNER_UNASSIGNED ? "Unassigned" : filters.owner ? memberName(members, filters.owner) : undefined} active={Boolean(filters.owner)} className="w-56">
+      <RadioList name="owner" value={filters.owner} onChange={(value) => set({ owner: value })} options={[{ value: "", label: "Everyone" }, { value: OWNER_ME, label: "Mine" }, { value: OWNER_UNASSIGNED, label: "Unassigned" }, ...members.map((member) => ({ value: member.userId, label: memberName(members, member.userId) }))]} />
+    </FilterButton>
 
     <FilterButton label="Stage" value={stageValue} active={filters.stages.length > 0} className="w-72">
       {categoryKeys.map((categoryKey) => {

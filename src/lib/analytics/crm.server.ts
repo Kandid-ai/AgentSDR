@@ -31,7 +31,7 @@ export const STAGE_CHANGE_EVENTS = sql`('classification.changed', 'stage.moved',
  * Follow-ups waiting on a person — the Follow-ups due figure on Action required
  * (getCrmOverview), from the same grouping.
  */
-export const OVERDUE_SQL = sql`(${crmActionGroupSql({ id: sql.raw("r.id"), workflowState: sql.raw("r.workflow_state"), nextActionAt: sql.raw("r.next_action_at") })} = 'follow_up')`;
+export const OVERDUE_SQL = sql`(${crmActionGroupSql({ id: sql.raw("r.id"), workflowState: sql.raw("r.workflow_state"), nextActionAt: sql.raw("r.next_action_at"), pipelineId: sql.raw("r.pipeline_id") })} = 'follow_up')`;
 
 const titleCase = (value: string) =>
   value.split("_").filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");

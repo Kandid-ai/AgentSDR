@@ -43,7 +43,9 @@ describe("AgentSDR MCP server", () => {
     const tools = result!.tools as Tool[];
     const names = tools.map((tool) => tool.name).sort();
     expect(names).toEqual([
+      "crm_add_task",
       "crm_close_record",
+      "crm_complete_task",
       "crm_discard_draft",
       "crm_get_call",
       "crm_get_knowledge",
@@ -51,6 +53,7 @@ describe("AgentSDR MCP server", () => {
       "crm_get_writing_guide",
       "crm_list_records",
       "crm_list_stages",
+      "crm_list_tasks",
       "crm_move_stage",
       "crm_regenerate_draft",
       "crm_review_classification",
@@ -75,6 +78,7 @@ describe("AgentSDR MCP server", () => {
       "crm_get_writing_guide",
       "crm_list_records",
       "crm_list_stages",
+      "crm_list_tasks",
     ]);
     // Sending reaches outside AgentSDR and cannot be taken back.
     expect(byName.get("crm_send_draft")!.annotations).toMatchObject({ destructiveHint: true, openWorldHint: true });
@@ -90,6 +94,7 @@ describe("AgentSDR MCP server", () => {
       "crm_get_writing_guide",
       "crm_list_records",
       "crm_list_stages",
+      "crm_list_tasks",
     ]);
     const send = await rpc(
       "tools/call",

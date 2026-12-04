@@ -396,6 +396,26 @@ them, and stop their outreach; a colleague merely copied in still joins the
 lead's conversation. `scripts/e2e/referral-campaign-thread.ts`
 proves it.
 
+**Several pipelines, owners, tasks** (`docs/crm/multi-pipeline-plan.md`).
+An organization has ordered pipelines (`crm_pipelines.position`); replies land
+in the default one. A person's ONE record moves between pipelines as the same
+row (`moveRecordToPipelineInTransaction`, `record.pipeline_moved`); events keep
+the pipeline they were written under. Anything that looks up "the person's
+record" without a pipeline finds it in any pipeline (`findPersonCrmRecord`,
+`upsertCrmRecord`) — never assume the default pipeline. A stage may hand off
+(`crm_subcategories.handoff_subcategory_id`, one hop): every stage write calls
+`afterStageWrittenInTransaction` before its own restart, and a hand-off's
+restart wins. `ai_moves_stages = false` makes a pipeline human-run: the AI
+still classifies and drafts, but never changes the stage there. Settings fall
+back field by field to the default pipeline (`loadPipelineSettingsInTransaction`).
+Records have an owner (`owner_user_id`; a pipeline's `default_owner_user_id`
+on entry). Rep tasks are `crm_record_tasks`, not sequence steps (a reply would
+cancel those): stage definitions (`crm_stage_tasks`) are created on entering
+the stage (`stageHooks.ts`) and cancelled on leaving it, close or Do Not
+Contact; a due task is the Action required group `task`. Closing needs an
+outcome + reason (`closeReasons.ts`). `scripts/apply-crm-pipeline-template.ts`
+sets up Pre-demo → Onboarding → Customers for an organization.
+
 An **out-of-office** reply needs no answer and never reaches Action required
 (`src/lib/crm/outOfOffice.ts`). Ingest still stops the person's outreach on
 arrival, but first writes down what it stopped (`outreach.paused_by_reply`

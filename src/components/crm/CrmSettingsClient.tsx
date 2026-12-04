@@ -10,6 +10,7 @@ import {
   RiEditLine,
   RiMoreLine,
   RiPriceTag3Line,
+  RiRouteLine,
 } from "@remixicon/react";
 import * as Badge from "@/components/alignui/badge";
 import * as Button from "@/components/alignui/button";
@@ -27,6 +28,9 @@ import { Callout, Field } from "@/components/settings/SettingsKit";
 import { CategoriesSkeleton } from "@/components/settings/SettingsSkeletons";
 import { cn } from "@/utils/cn";
 import { useDialogs } from "@/components/DialogProvider";
+import type { CrmPipelinesResponse, CrmPipelineSummary } from "@/lib/crm/pipelineTypes";
+import { PipelineBar, StageAutomationDialog } from "./PipelineSettings";
+import { useMembers, usePipelineCategories } from "./PipelineControls";
 import { BOOKING_LINK_TOKEN, parseBookingUrl } from "@/lib/crm/bookingLinkToken";
 import {
   asList,
@@ -156,6 +160,22 @@ export default function CrmSettingsClient() {
   const [items, setItems] = useState<Category[]>([]);
   const [sequences, setSequences] = useState<Sequence[]>([]);
   const [pipelineId, setPipelineId] = useState("");
+  const [pipelines, setPipelines] = useState<CrmPipelineSummary[]>([]);
+  const [pipelinesLoaded, setPipelinesLoaded] = useState(false);
+  const [selectedId, setSelectedId] = useState("");
+  const [automationFor, setAutomationFor] = useState<Category | null>(null);
+  const members = useMembers();
+  const stageLists = usePipelineCategories(pipelines);
+  const handoffNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const pipeline of pipelines) {
+      for (const category of stageLists.byPipeline.get(pipeline.id) ?? []) {
+        for (const sub of asList<Category>(category.subcategories)) names.set(String(sub.id), `${pipeline.name} · ${String(sub.name)}`);
+      }
+    }
+    return names;
+  }, [pipelines, stageLists.byPipeline]);
+  const handoffLabel = (item: Category) => item.handoffSubcategoryId ? handoffNames.get(String(item.handoffSubcategoryId)) ?? "Another pipeline" : null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -171,12 +191,23 @@ export default function CrmSettingsClient() {
     });
   const [busyKey, setBusyKey] = useState("");
 
+  /** The pipeline tabs; `select` opens that one, else the open tab stays (or the default opens first). */
+  const loadPipelines = useCallback(async (select?: string) => {
+    try {
+      const result = await crmFetch<CrmPipelinesResponse>("/pipelines");
+      const list = asList<CrmPipelineSummary>(result, ["pipelines"]).filter((item) => item.active !== false).sort((a, b) => a.position - b.position);
+      setPipelines(list);
+      setSelectedId((current) => select && list.some((item) => item.id === select) ? select : current && list.some((item) => item.id === current) ? current : (list.find((item) => item.isDefault) ?? list[0])?.id ?? "");
+    } catch { /* without pipelines the page shows the default one, as before */ } finally { setPipelinesLoaded(true); }
+  }, []);
+  useEffect(() => { void loadPipelines(); }, [loadPipelines]);
+
   const load = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true);
     setError("");
     try {
       const [categoryResult, sequenceResult] = await Promise.all([
-        crmFetch("/categories"),
+        crmFetch(selectedId ? `/categories?pipelineId=${encodeURIComponent(selectedId)}` : "/categories"),
         crmFetch("/sequences?includeArchived=true"),
       ]);
       const config = asObject(categoryResult);
@@ -195,11 +226,11 @@ export default function CrmSettingsClient() {
     } finally {
       if (showLoading) setLoading(false);
     }
-  }, []);
+  }, [selectedId]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (pipelinesLoaded) void load();
+  }, [load, pipelinesLoaded]);
 
   const openAdd = (category: CategoryKey) => {
     setOpenCategories((current) => new Set(current).add(category));
@@ -224,7 +255,7 @@ export default function CrmSettingsClient() {
         await crmFetch("/subcategories", {
           method: "POST",
           body: JSON.stringify({
-            pipelineId,
+            pipelineId: selectedId || pipelineId,
             categoryKey: editor.category,
             name: values.name.trim(),
             description,
@@ -320,6 +351,14 @@ export default function CrmSettingsClient() {
   return (
     <div className="space-y-4">
       <BookingLinkSection />
+      {pipelines.length > 0 && <PipelineBar
+        pipelines={pipelines}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        members={members}
+        onChanged={async (select) => { await loadPipelines(select); }}
+        onError={setError}
+      />}
       {error && (
         <Callout
           tone="error"
@@ -363,12 +402,25 @@ export default function CrmSettingsClient() {
               busyKey={busyKey}
               onAdd={() => openAdd(category)}
               onEdit={(item) => setEditor({ mode: "edit", item })}
+              onAutomation={setAutomationFor}
+              handoffLabel={handoffLabel}
               onSetActive={setActive}
               onDelete={remove}
               onAssign={assign}
             />
           ))}
         </>
+      )}
+
+      {automationFor && (
+        <StageAutomationDialog
+          key={itemId(automationFor)}
+          stage={automationFor}
+          pipelines={pipelines}
+          currentPipelineId={selectedId || pipelineId}
+          onClose={() => setAutomationFor(null)}
+          onChanged={() => load(false)}
+        />
       )}
 
       {editor && (
@@ -394,10 +446,14 @@ function CategorySection({
   busyKey,
   onAdd,
   onEdit,
+  onAutomation,
+  handoffLabel,
   onSetActive,
   onDelete,
   onAssign,
 }: {
+  onAutomation: (item: Category) => void;
+  handoffLabel: (item: Category) => string | null;
   category: CategoryKey;
   items: Category[];
   sequences: Sequence[];
@@ -483,6 +539,8 @@ function CategorySection({
                     sequences={sequences}
                     busyKey={busyKey}
                     onEdit={onEdit}
+                    onAutomation={onAutomation}
+                    handoffLabel={handoffLabel(item)}
                     onSetActive={onSetActive}
                     onDelete={onDelete}
                     onAssign={onAssign}
@@ -502,10 +560,15 @@ function SubcategoryRow({
   sequences,
   busyKey,
   onEdit,
+  onAutomation,
+  handoffLabel,
   onSetActive,
   onDelete,
   onAssign,
 }: {
+  onAutomation: (item: Category) => void;
+  /** "Pipeline · Stage" this stage hands leads to, if any. */
+  handoffLabel: string | null;
   item: Category;
   sequences: Sequence[];
   busyKey: string;
@@ -533,6 +596,9 @@ function SubcategoryRow({
         <p className="mt-1 text-paragraph-xs text-text-sub-600">
           {records.toLocaleString("en-US")} active {records === 1 ? "record" : "records"} · {stageRank != null ? `Stage ${stageRank}` : "Not a funnel stage"}
         </p>
+        <button type="button" onClick={() => onAutomation(item)} disabled={Boolean(busyKey)} className="mt-1 max-w-full truncate rounded text-paragraph-xs text-primary-base outline-none hover:underline focus-visible:ring-2 focus-visible:ring-primary-base">
+          {handoffLabel ? `Hands off to ${handoffLabel}` : "Hand-off and tasks"}
+        </button>
       </Table.Cell>
       <Table.Cell className="px-4 py-3 align-top">
         {description ? (
@@ -568,6 +634,10 @@ function SubcategoryRow({
               <Dropdown.Item onSelect={() => onEdit(item)}>
                 <Dropdown.ItemIcon as={RiEditLine} />
                 Edit
+              </Dropdown.Item>
+              <Dropdown.Item onSelect={() => onAutomation(item)}>
+                <Dropdown.ItemIcon as={RiRouteLine} />
+                Hand-off and tasks…
               </Dropdown.Item>
               {/* Archiving is gone, but rows archived before it was removed
                   would otherwise have no way back. */}

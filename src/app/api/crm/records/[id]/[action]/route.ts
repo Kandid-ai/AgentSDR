@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
-import { crmOperationErrorResponse } from "@/lib/crm/api";
+import { crmOperationErrorResponse, routeActorRef } from "@/lib/crm/api";
+import { parseCrmClose } from "@/lib/crm/closeReasons";
 import { assertExactKeys, assertObject, CrmConfigurationValidationError, parseRequiredText, parseUuid, readCrmJson } from "@/lib/crm/categories";
 import { FOLLOW_UP_NOTE_MAX, followUpNoteError } from "@/lib/crm/followUpNote";
 import { requireCrmMutationContext } from "@/lib/crm/http";
@@ -16,7 +17,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       if (action === "pause") return Response.json({ result: await pauseSequence({ recordId }) });
       if (action === "resume") return Response.json({ result: await resumeSequence({ recordId }) });
       if (action === "skip") return Response.json({ result: await skipCurrentSequenceStep({ recordId }) });
-      if (action === "reopen") return Response.json({ record: await reopenCrmRecord({ recordId }) });
+      if (action === "reopen") return Response.json({ record: await reopenCrmRecord({ recordId, actorRef: routeActorRef(ctx) }) });
       const value = await readCrmJson(request);
       assertObject(value);
       if (action === "snooze") {
@@ -33,10 +34,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         return Response.json({ record: await scheduleFollowUpOn({ recordId, at: new Date(value.at), note }) });
       }
       if (action === "close") {
-        assertExactKeys(value, ["reason"]);
+        // { outcome: "lost" | "churned" | "discarded", reason } — both required (closeReasons.ts).
+        assertExactKeys(value, ["outcome", "reason"]);
+        const close = parseCrmClose(value);
+        if (!close.ok) throw new CrmConfigurationValidationError(close.error);
         return Response.json({ record: await closeCrmRecord({
           recordId,
-          reason: value.reason === undefined ? "Closed by operator" : parseRequiredText(value.reason, "reason", 2_000),
+          outcome: close.outcome,
+          reason: close.reason,
+          actorRef: routeActorRef(ctx),
         }) });
       }
       return Response.json({ error: "Unknown CRM record action", code: "NOT_FOUND" }, { status: 404 });

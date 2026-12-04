@@ -11,6 +11,7 @@ import {
   type CrmWorkflowState,
 } from "./schema";
 import { appendCrmEvent, type CrmEventActor } from "./events";
+import type { CrmCloseOutcome } from "./closeReasons";
 import {
   CrmConflictError,
   CrmNotFoundError,
@@ -281,6 +282,8 @@ export type TransitionWorkflowInput = {
   expectedContextVersion?: number;
   nextActionAt?: Date | null;
   closedReason?: string | null;
+  /** With `to: "closed"`: why, beside closedReason (closeReasons.ts). Kept on reopen like closedReason. */
+  closeOutcome?: CrmCloseOutcome | null;
 };
 
 export async function transitionWorkflowInTransaction(
@@ -310,6 +313,7 @@ export async function transitionWorkflowInTransaction(
       contextVersion: nextContextVersion,
       nextActionAt,
       closedReason: input.to === "closed" ? input.closedReason!.trim() : record.closedReason,
+      closeOutcome: input.to === "closed" && input.closeOutcome ? input.closeOutcome : record.closeOutcome,
       updatedAt: new Date(),
     })
     .where(eq(crmRecords.id, record.id))
@@ -324,7 +328,11 @@ export async function transitionWorkflowInTransaction(
     actorType: input.actorType,
     actorRef: input.actorRef,
     fromData: { workflowState: record.workflowState, nextActionAt: record.nextActionAt },
-    toData: { workflowState: updated.workflowState, nextActionAt: updated.nextActionAt },
+    toData: {
+      workflowState: updated.workflowState,
+      nextActionAt: updated.nextActionAt,
+      ...(input.to === "closed" ? { closeOutcome: updated.closeOutcome, closedReason: updated.closedReason } : {}),
+    },
     meta: input.reason ? { reason: input.reason } : null,
     contextVersion: nextContextVersion,
   });

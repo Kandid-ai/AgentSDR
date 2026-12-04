@@ -2,17 +2,45 @@ import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { CrmActionGroup } from "./actionGroups";
 
 /** The crm_records columns the grouping reads — Drizzle columns, or raw `r.<column>` under an alias. */
-export type CrmRecordColumns = { id: SQLWrapper; workflowState: SQLWrapper; nextActionAt: SQLWrapper };
+export type CrmRecordColumns = { id: SQLWrapper; workflowState: SQLWrapper; nextActionAt: SQLWrapper; pipelineId: SQLWrapper };
 
 /**
  * The Action required condition: a draft or classification to review, an
- * error to clear, or a follow-up that has come due. Records mid-flight
- * (classifying, waiting on a future step) are not actionable yet.
+ * error to clear, a follow-up or a task that has come due, or a record of a
+ * human-run pipeline with nothing next. Records mid-flight (classifying,
+ * waiting on a future step) are not actionable yet.
  */
 export function crmActionableSql(r: CrmRecordColumns): SQL {
   return sql`(${r.workflowState} in ('action_required', 'error')
     or (${r.workflowState} = 'waiting' and ${r.nextActionAt} <= now())
-    or (${r.workflowState} <> 'closed' and (${crmMeetingOutcomeDueSql(r)} or ${crmReferralPendingSql(r)})))`;
+    or (${r.workflowState} <> 'closed' and (${crmMeetingOutcomeDueSql(r)} or ${crmReferralPendingSql(r)} or ${crmTaskDueSql(r)}))
+    or ${crmHumanRunNeedsNextStepSql(r)})`;
+}
+
+/**
+ * The record has an open task past its due time (crm_record_tasks,
+ * src/lib/crm/tasks.ts). Reached through the record, which the caller scopes
+ * to the organization; uncorrelated for the reason given below.
+ */
+export function crmTaskDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
+  return sql`${r.id} in (select due_task.crm_record_id from crm_record_tasks due_task
+    where due_task.status = 'open' and due_task.due_at <= now())`;
+}
+
+/**
+ * A record of a human-run pipeline (crm_pipelines.ai_moves_stages = false)
+ * that nothing will move on: open, not mid-flight or paused, no open task, no
+ * open draft and no scheduled next action. There the AI never decides what
+ * comes next, so a person must (docs/crm/multi-pipeline-plan.md, "Action
+ * required"). Uncorrelated subqueries, for the same reason as below.
+ */
+export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
+  return sql`(${r.workflowState} in ('idle', 'waiting', 'action_required')
+    and ${r.nextActionAt} is null
+    and ${r.pipelineId} in (select human_pipeline.id from crm_pipelines human_pipeline where human_pipeline.ai_moves_stages = false)
+    and ${r.id} not in (select open_task.crm_record_id from crm_record_tasks open_task where open_task.status = 'open')
+    and ${r.id} not in (select open_draft.crm_record_id from crm_drafts open_draft
+      where open_draft.status in ('generating', 'awaiting_review', 'failed', 'delivery_uncertain')))`;
 }
 
 /**
@@ -53,7 +81,8 @@ function deliveryUncertainSql(r: Pick<CrmRecordColumns, "id">): SQL {
  * The record's CrmActionGroup, or NULL when it is not in the queue. Mirrors the
  * precedence listCrmActions uses to name each row's action — error (or a
  * delivery to reconcile), then a meeting to answer "Did they show up?" for,
- * then a pending referral, then a proposed classification, then the newest open draft, then the schedule — so
+ * then a pending referral, then a proposed classification, then the newest open draft, then a task past
+ * due, then the schedule (a follow-up past due, else "Needs a next step") — so
  * a count or filter on a group agrees with the labels the rows show. Only the
  * newest open draft counts, and a failed one falls through to the schedule.
  *
@@ -78,7 +107,9 @@ export function crmActionGroupSql(r: CrmRecordColumns): SQL<CrmActionGroup | nul
            left join crm_sequence_steps st on st.id = sr.sequence_step_id
           where d.crm_record_id = ${r.id} and d.status in ('awaiting_review', 'failed', 'delivery_uncertain')
           order by d.updated_at desc limit 1),
-        case when ${r.nextActionAt} <= now() then 'follow_up' else 'next_step' end)
+        case when ${crmTaskDueSql(r)} then 'task'
+          when ${r.nextActionAt} <= now() then 'follow_up'
+          else 'next_step' end)
     end
   end`;
 }

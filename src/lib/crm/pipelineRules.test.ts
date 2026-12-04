@@ -3,6 +3,9 @@ import { describe, it } from "node:test";
 import {
   handoffTargetIssue,
   mergePipelineSettings,
+  parseCreatePipeline,
+  parseUpdatePipeline,
+  pipelineUpdateIssue,
   pickPersonRecord,
   type HandoffTarget,
   type PipelineSettingsFields,
@@ -178,5 +181,31 @@ describe("replyClassificationDecision in a human-run pipeline", () => {
   it("behaves as before when the AI moves stages (or the flag is absent)", () => {
     assert.equal(replyClassificationDecision({ ...base, aiMovesStages: true }), "auto_apply");
     assert.equal(replyClassificationDecision(base), "auto_apply");
+  });
+});
+
+describe("pipeline requests", () => {
+  it("create needs a name, trimmed and collapsed", () => {
+    assert.deepEqual(parseCreatePipeline({ name: "  Onboarding   flow " }), { ok: true, value: { name: "Onboarding flow" } });
+    assert.equal(parseCreatePipeline({ name: " " }).ok, false);
+    assert.equal(parseCreatePipeline({ name: "x".repeat(81) }).ok, false);
+    assert.equal(parseCreatePipeline({ name: "A", extra: 1 }).ok, false);
+  });
+
+  it("update takes any of the editable fields, validated", () => {
+    assert.deepEqual(parseUpdatePipeline({ aiMovesStages: false, defaultOwnerUserId: null }), {
+      ok: true,
+      value: { aiMovesStages: false, defaultOwnerUserId: null },
+    });
+    assert.equal(parseUpdatePipeline({ position: -1 }).ok, false);
+    assert.equal(parseUpdatePipeline({ defaultOwnerUserId: "bob" }).ok, false);
+    assert.equal(parseUpdatePipeline({ active: "yes" }).ok, false);
+    assert.equal(parseUpdatePipeline({}).ok, false);
+  });
+
+  it("the default pipeline cannot be deactivated", () => {
+    assert.equal(pipelineUpdateIssue({ isDefault: true }, { active: false }), "The default pipeline cannot be deactivated");
+    assert.equal(pipelineUpdateIssue({ isDefault: true }, { name: "Pre-demo" }), null);
+    assert.equal(pipelineUpdateIssue({ isDefault: false }, { active: false }), null);
   });
 });

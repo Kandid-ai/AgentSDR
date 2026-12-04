@@ -318,14 +318,17 @@ export async function handleClassificationJob(
           : { value: result.response },
       });
       // The reading moved the stage: the stage hook, and the stage's hand-off
-      // to another pipeline, whose move restarts the work there (follow-ups,
-      // no reply drafted) — so a hand-off ends this job's work below.
+      // to another pipeline, whose move restarts the work there — with this
+      // reply's draft written from the target stage's sequence (next = reply;
+      // not for a stop request) — so a hand-off ends this job's work below.
       const handedOff = appliedResult.moved
         ? await afterStageWrittenInTransaction(tx, {
           record: appliedResult.record,
           previousSubcategoryId: appliedResult.classification.previousSubcategoryId,
           actorType: "ai",
           actorRef: result.model,
+          handoffNext: context.dncIntent ? "follow_up" : "reply",
+          handoffClassificationId: appliedResult.classification.id,
         })
         : null;
       // An explicit "stop contacting me" is the person's own request, so it

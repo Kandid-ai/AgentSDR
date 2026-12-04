@@ -19,6 +19,7 @@ import {
   crmDrafts,
   crmJobs,
   crmPipelines,
+  crmRecordSequenceOverrides,
   crmRecords,
   crmSendAttempts,
   crmSequenceRuns,
@@ -36,6 +37,9 @@ import { stageChangeRoute } from "./stageChange";
 import { STAGE_MOVED_EVENT, type StageMoveNext } from "./stageMove";
 import { onRecordStageEnteredInTransaction } from "./stageHooks";
 import { handoffTargetIssue } from "./pipelineRules";
+import { cancelOpenRecordTasksInTransaction, reassignOpenTasksInTransaction } from "./tasks";
+import type { CrmCloseOutcome } from "./closeReasons";
+import { isOrgMember } from "@/lib/auth/members";
 import { assertCurrentCrmContext } from "./stateMachine";
 import { inOrg } from "@/lib/tenancy/scope";
 
@@ -231,8 +235,8 @@ type RestartedRecordWork = Awaited<ReturnType<typeof restartRecordWorkInTransact
  * draft whose step the move had cancelled. So each caller calls this right
  * after its stage write and BEFORE its own restart, and when it returns a
  * result the caller returns that result and skips its restart: the move's
- * own restart (the target stage's follow-ups, next = follow_up) is the one
- * that stands. (records.ts cannot do this itself: operations.ts imports it.)
+ * own restart (the target stage's follow-ups, or with `handoffNext:
+ * "reply"` a reply draft) is the one that stands. (records.ts cannot do this itself: operations.ts imports it.)
  *
  * The hand-off is one hop (the target stage's own hand-off is not followed),
  * runs in a savepoint, and never fails the stage write: a target that is
@@ -240,23 +244,48 @@ type RestartedRecordWork = Awaited<ReturnType<typeof restartRecordWorkInTransact
  * move the CRM refuses, is logged and the caller carries on as before.
  * Called only when the stage changed.
  */
+export type AfterStageWrittenInput = {
+  record: CrmRecord;
+  previousSubcategoryId: string | null;
+  actorType: CrmEventActor;
+  actorRef?: string | null;
+  /**
+   * What a hand-off's move starts in the target stage. `follow_up` (default):
+   * its follow-ups. `reply`: the reply that triggered the stage write still
+   * gets a draft, from the target stage's sequence — the AI's reading of a
+   * reply hands off this way, so the reply is never left unanswered.
+   */
+  handoffNext?: StageMoveNext;
+  /** With `handoffNext: "reply"`: the classification the draft job is keyed on. */
+  handoffClassificationId?: string | null;
+};
+
 export async function afterStageWrittenInTransaction(
   tx: CrmTransaction,
-  input: {
-    record: CrmRecord;
-    previousSubcategoryId: string | null;
-    actorType: CrmEventActor;
-    actorRef?: string | null;
-  },
+  input: AfterStageWrittenInput,
 ): Promise<RestartedRecordWork | null> {
   const { record } = input;
   if (record.subcategoryId === input.previousSubcategoryId) return null;
+  // The hand-off first: when it moves the record, the move's own stage hook
+  // cancels every stage task not of the target stage and creates the
+  // target's, so this stage's tasks are never created only to be cancelled.
+  const handedOff = await handOffInTransaction(tx, input);
+  if (handedOff) return handedOff;
   await onRecordStageEnteredInTransaction(tx, {
     recordId: record.id,
     previousSubcategoryId: input.previousSubcategoryId,
     subcategoryId: record.subcategoryId,
     actorRef: input.actorRef,
   });
+  return null;
+}
+
+/** The stage's hand-off to another pipeline, if it has one that can be followed; see afterStageWrittenInTransaction. */
+async function handOffInTransaction(
+  tx: CrmTransaction,
+  input: AfterStageWrittenInput,
+): Promise<RestartedRecordWork | null> {
+  const { record } = input;
   if (!record.subcategoryId) return null;
   const [stage] = await tx
     .select({ handoffSubcategoryId: crmSubcategories.handoffSubcategoryId })
@@ -286,6 +315,8 @@ export async function afterStageWrittenInTransaction(
       actorType: input.actorType,
       actorRef: input.actorRef,
       handoffFromSubcategoryId: record.subcategoryId,
+      next: input.handoffNext,
+      classificationId: input.handoffClassificationId,
     }));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -326,6 +357,16 @@ export type MoveRecordToPipelineInput = {
   actorType?: CrmEventActor;
   /** Set by a hand-off: the stage that handed the record off. */
   handoffFromSubcategoryId?: string | null;
+  /**
+   * What starts in the target stage. `follow_up` (default — a person's move,
+   * a meeting outcome): its follow-ups, no reply drafted. `reply`: the record's
+   * latest reply gets a draft from the target stage's sequence (the AI's
+   * reading of a reply handing off). Without a classification of the latest
+   * reply to key the draft job on, `reply` falls back to `follow_up`.
+   */
+  next?: StageMoveNext;
+  /** With `next: "reply"`: the classification of the latest reply; looked up when omitted. */
+  classificationId?: string | null;
 };
 
 /**
@@ -336,9 +377,10 @@ export type MoveRecordToPipelineInput = {
  * acknowledged. Then ONE update sets pipeline, stage (category_source
  * 'human') and owner (the target pipeline's default owner, when it has one)
  * and bumps context_version; `record.pipeline_moved` is appended under the
- * new pipeline; the stage hook runs (slice B: the old stage's tasks
- * cancelled, the new stage's created); and the target stage's work restarts
- * with next = follow_up — its sequence's follow-ups, no reply drafted.
+ * new pipeline; the stage hook runs (stage tasks of the old pipeline
+ * cancelled, the target stage's created); and the target stage's work
+ * restarts with `next` — by default its sequence's follow-ups, no reply
+ * drafted. A record sequence override from the old pipeline is cleared.
  *
  * Every refusal is checked before anything is written.
  */
@@ -376,6 +418,12 @@ export async function moveRecordToPipelineInTransaction(tx: CrmTransaction, inpu
   await tx.update(crmClassifications).set({ acknowledgedAt: now, updatedAt: now }).where(and(
     eq(crmClassifications.crmRecordId, record.id),
     isNull(crmClassifications.acknowledgedAt),
+  ));
+  // A sequence chosen for this record in the old pipeline must not drive the
+  // new one. Cleared, not deleted: cleared rows are the override's history.
+  await tx.update(crmRecordSequenceOverrides).set({ clearedAt: now, updatedAt: now }).where(and(
+    eq(crmRecordSequenceOverrides.crmRecordId, record.id),
+    isNull(crmRecordSequenceOverrides.clearedAt),
   ));
 
   const categoryKey = target.subcategory.categoryKey as CrmCategoryKey;
@@ -427,7 +475,23 @@ export async function moveRecordToPipelineInTransaction(tx: CrmTransaction, inpu
     actorRef: input.actorRef,
   });
 
-  return restartRecordWorkInTransaction(tx, updated, { draftJob: null, actorRef: input.actorRef });
+  const draftClassificationId = input.next === "reply"
+    ? input.classificationId ?? await latestReplyClassificationId(tx, updated)
+    : null;
+  return restartRecordWorkInTransaction(tx, updated, {
+    draftJob: draftClassificationId ? { entityId: draftClassificationId, requeueCompleted: true } : null,
+    actorRef: input.actorRef,
+  });
+}
+
+/** The newest classification of the record's latest reply, which a reply draft job is keyed on. */
+async function latestReplyClassificationId(tx: CrmTransaction, record: CrmRecord): Promise<string | null> {
+  if (!record.latestInboundMessageId) return null;
+  const [classification] = await tx.select({ id: crmClassifications.id }).from(crmClassifications)
+    .where(and(eq(crmClassifications.crmRecordId, record.id), eq(crmClassifications.messageId, record.latestInboundMessageId)))
+    .orderBy(desc(crmClassifications.createdAt))
+    .limit(1);
+  return classification?.id ?? null;
 }
 
 export function moveRecordToPipeline(input: MoveRecordToPipelineInput) {
@@ -664,13 +728,20 @@ export async function assignSequenceToRecord(input: {
   });
 }
 
+/**
+ * Closes a record with an outcome and a reason (docs/crm/multi-pipeline-plan.md,
+ * "Closing"): its sequence stops and every open task is cancelled. The UI and
+ * the API require both; `outcome` defaults to `discarded` for internal closes.
+ */
 export async function closeCrmRecord(input: {
   recordId: string;
   reason: string;
+  outcome?: CrmCloseOutcome;
   actorRef?: string | null;
 }) {
   return withCrmTransaction(async (tx) => {
     const record = await lockCrmRecord(tx, input.recordId);
+    await cancelOpenRecordTasksInTransaction(tx, record.id);
     await interruptActiveSequenceRunInTransaction(tx, {
       recordId: record.id,
       reason: "record_closed",
@@ -685,7 +756,43 @@ export async function closeCrmRecord(input: {
       actorRef: input.actorRef,
       reason: "human_close",
       closedReason: input.reason,
+      closeOutcome: input.outcome ?? "discarded",
     });
+  });
+}
+
+/** The event a change of owner appends. */
+export const RECORD_OWNER_CHANGED_EVENT = "record.owner_changed";
+
+/**
+ * Sets (or clears, with null) who works the record. The owner must be a member
+ * of the organization in scope. Open tasks that were the old owner's, or
+ * nobody's, follow the new owner. The context version is not bumped: nothing
+ * about the conversation changed, so drafts and classifications stay current.
+ */
+export async function setRecordOwner(input: { recordId: string; ownerUserId: string | null; actorRef?: string | null; actorType?: CrmEventActor }) {
+  return withCrmTransaction(async (tx) => {
+    const record = await lockCrmRecord(tx, input.recordId);
+    if (input.ownerUserId && !(await isOrgMember(input.ownerUserId, tx))) {
+      throw new CrmConflictError("The owner must be a member of this organization");
+    }
+    if (record.ownerUserId === input.ownerUserId) return record;
+    const [updated] = await tx.update(crmRecords).set({ ownerUserId: input.ownerUserId, updatedAt: new Date() })
+      .where(eq(crmRecords.id, record.id)).returning();
+    if (!updated) throw new Error("CRM owner update did not return a row");
+    await reassignOpenTasksInTransaction(tx, { recordId: record.id, fromUserId: record.ownerUserId, toUserId: input.ownerUserId });
+    await appendCrmEvent(tx, {
+      personId: record.personId,
+      crmRecordId: record.id,
+      pipelineId: record.pipelineId,
+      eventType: RECORD_OWNER_CHANGED_EVENT,
+      actorType: input.actorType ?? "authenticated_operator",
+      actorRef: input.actorRef,
+      fromData: { ownerUserId: record.ownerUserId },
+      toData: { ownerUserId: updated.ownerUserId },
+      contextVersion: record.contextVersion,
+    });
+    return updated;
   });
 }
 

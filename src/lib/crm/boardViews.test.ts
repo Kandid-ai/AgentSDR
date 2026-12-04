@@ -5,6 +5,7 @@ import {
   normalizeViewConfig,
   normalizeViewName,
   parseBoardFilterParams,
+  resolveOwnerFilter,
 } from "./boardViews";
 
 const A = "11111111-1111-4111-8111-111111111111";
@@ -28,7 +29,7 @@ describe("normalizeViewConfig", () => {
     });
     expect(config.layout).toBe("list");
     expect(config.groupBy).toBe("stage");
-    expect(config.filters).toEqual({ stages: [A, "none:interested"], statuses: ["waiting"], channels: ["email"], search: "acme", lastContact: "7d" });
+    expect(config.filters).toEqual({ stages: [A, "none:interested"], statuses: ["waiting"], channels: ["email"], search: "acme", lastContact: "7d", pipelineId: null, owner: "" });
     expect(config.columnOrder).toEqual([B]);
     expect(config.hiddenFields).toEqual(["draft"]);
     expect(config.showEmptyColumns).toBe(true);
@@ -48,13 +49,33 @@ describe("normalizeViewConfig", () => {
 
 describe("filter params", () => {
   test("round trip", () => {
-    const filters = { stages: [A, "none:customer"], statuses: ["needs_action" as const], channels: ["email" as const, "whatsapp" as const], search: "jo", lastContact: "over_30d" as const };
+    const filters = { stages: [A, "none:customer"], statuses: ["needs_action" as const], channels: ["email" as const, "whatsapp" as const], search: "jo", lastContact: "over_30d" as const, pipelineId: B, owner: "me" };
     expect(parseBoardFilterParams(boardFilterParams(filters))).toEqual(filters);
+  });
+
+  test("pipeline and owner: a uuid, me or unassigned survive; junk is dropped", () => {
+    const parsed = parseBoardFilterParams(new URLSearchParams({ pipelineId: "nope", owner: "someone" }));
+    expect(parsed.pipelineId).toBeNull();
+    expect(parsed.owner).toBe("");
+    expect(parseBoardFilterParams(new URLSearchParams({ owner: "unassigned" })).owner).toBe("unassigned");
+    expect(parseBoardFilterParams(new URLSearchParams({ owner: A.toUpperCase(), pipelineId: B.toUpperCase() }))).toMatchObject({ owner: A, pipelineId: B });
+    expect(normalizeViewConfig({ filters: { pipelineId: A, owner: "me" } }).filters).toMatchObject({ pipelineId: A, owner: "me" });
   });
 
   test("empty filters leave no params and parse back empty", () => {
     const params = boardFilterParams(parseBoardFilterParams(new URLSearchParams()));
     expect([...params.keys()]).toEqual([]);
+  });
+});
+
+describe("resolveOwnerFilter", () => {
+  test("everyone, unassigned, me and a user id", () => {
+    expect(resolveOwnerFilter("", A)).toBeNull();
+    expect(resolveOwnerFilter("junk", A)).toBeNull();
+    expect(resolveOwnerFilter("unassigned", A)).toEqual({ kind: "unassigned" });
+    expect(resolveOwnerFilter("me", A)).toEqual({ kind: "user", userId: A });
+    expect(resolveOwnerFilter("me", null)).toBeNull();
+    expect(resolveOwnerFilter(B, A)).toEqual({ kind: "user", userId: B });
   });
 });
 

@@ -526,6 +526,9 @@ CREATE TRIGGER crm_sequence_steps_require_draft_trg
   BEFORE INSERT OR UPDATE OR DELETE ON crm_sequence_steps
   FOR EACH ROW EXECUTE FUNCTION crm_sequence_steps_require_draft();
 
+-- Superseded by scripts/add-crm-multi-pipeline.ts, which replaces this body so
+-- an UPDATE checks only the columns that changed (a record may move pipeline).
+-- Re-running this script restores the old body: run add-crm-multi-pipeline.ts after it.
 CREATE OR REPLACE FUNCTION crm_sequence_runs_validate_scope()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE record_pipeline uuid; conversation_channel text;

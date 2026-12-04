@@ -11,6 +11,7 @@ import {
   withCrmTransaction,
 } from "./repository";
 import { assertWorkflowTransition } from "./stateMachine";
+import { cancelOpenRecordTasksInTransaction } from "./tasks";
 import { inOrg } from "@/lib/tenancy/scope";
 
 export type CrmContactPolicy = typeof crmPersonContactPolicies.$inferSelect;
@@ -159,6 +160,8 @@ export async function setPersonDoNotContactInTransaction(
         eq(crmDrafts.crmRecordId, record.id),
         inArray(crmDrafts.status, ["generating", "awaiting_review", "failed"]),
       ));
+    // Nothing more is to be done with this person: every open task goes too.
+    await cancelOpenRecordTasksInTransaction(tx, record.id);
     await appendCrmEvent(tx, {
       personId: record.personId,
       crmRecordId: record.id,

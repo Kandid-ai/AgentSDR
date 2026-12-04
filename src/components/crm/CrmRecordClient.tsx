@@ -51,8 +51,12 @@ import {
 } from "./CrmLayout";
 import { RecordBody } from "./CrmSkeletons";
 import { asList, asObject, crmFetch, displayName, errorMessage, formatDate, relativeDate } from "./crm-utils";
-import { ClassificationPicker, DISCARD_LEAD_REASON, DISCARD_LEAD_SUCCESS, DiscardLeadDialog, formatMeetingRange, MeetingOutcomeButtons, FollowUpDialog, followUpSuccessMessage, DraftMeetingChip, RegenerateDraftDialog, humanize } from "./ActionRowTools";
+import { ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, formatMeetingRange, MeetingOutcomeButtons, FollowUpDialog, followUpSuccessMessage, DraftMeetingChip, RegenerateDraftDialog, humanize } from "./ActionRowTools";
 import { ReferralCard } from "./ReferralCard";
+import { CRM_CLOSE_OUTCOME_LABELS, isCrmCloseOutcome } from "@/lib/crm/closeReasons";
+import type { CrmRecordTask } from "@/lib/crm/pipelineTypes";
+import { useMembers, usePipelines } from "./PipelineControls";
+import { MovePipelineMenu, OwnerPicker, PipelineName, RecordTasksCard } from "./RecordPipelineTools";
 import type { Referral } from "@/lib/crm/referralTypes";
 import { ContactAvatar } from "./ContactAvatar";
 import { takeRecordWorkspace } from "./recordPrefetch";
@@ -113,6 +117,7 @@ const eventLabels: Record<string, string> = {
   "record.follow_up_scheduled": "Follow-up scheduled",
   "record.reopened": "Record reopened",
   "stage.moved": "Stage moved",
+  "record.pipeline_moved": "Moved to another pipeline",
 };
 
 function text(value: unknown, fallback = ""): string {
@@ -155,7 +160,18 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
   // Shared by the stage controls in the reply header and the AI-proposal
   // notice, which both resolve subcategory names from it.
   const [categories, setCategories] = useState<Data[]>([]);
-  useEffect(() => { void crmFetch("/categories").then((result) => setCategories(asList<Data>(asObject(result).categories))).catch(() => setCategories([])); }, []);
+  const { pipelines } = usePipelines();
+  const members = useMembers();
+  // The record's own pipeline's stages: the stage picker changes stage inside it.
+  const recordPipelineId = data.id ? String(data.pipelineId ?? "") : null;
+  useEffect(() => {
+    if (recordPipelineId === null) return;
+    let live = true;
+    void crmFetch(recordPipelineId ? `/categories?pipelineId=${encodeURIComponent(recordPipelineId)}` : "/categories")
+      .then((result) => { if (live) setCategories(asList<Data>(asObject(result).categories)); })
+      .catch(() => { if (live) setCategories([]); });
+    return () => { live = false; };
+  }, [recordPipelineId]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -229,6 +245,13 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
   const lastMessage = ([...messages] as Data[]).filter((message) => message.direction === "inbound")
     .sort((a, b) => String(b.sentAt ?? b.createdAt).localeCompare(String(a.sentAt ?? a.createdAt)))[0];
 
+  const pipelineName = text(asObject(data.pipeline).name) || pipelines.find((item) => item.id === recordPipelineId)?.name || "";
+  const closeOutcome = isCrmCloseOutcome(data.closeOutcome) ? data.closeOutcome : null;
+  const closedNote = data.workflowState === "closed" && (closeOutcome || text(data.closedReason))
+    ? [closeOutcome ? CRM_CLOSE_OUTCOME_LABELS[closeOutcome] : "Closed", text(data.closedReason)].filter(Boolean).join(" · ")
+    : null;
+  const tasks = asList<CrmRecordTask>(data.tasks);
+
   const referrals = asList<Referral>(data.referrals);
   const pendingReferral = referrals.some((referral) => referral.status === "pending");
   const referralCard = <ReferralCard recordId={recordId} referrals={referrals} onChanged={(message) => { setNotice(message); announceRecordChanged(recordId); void load(); }} />;
@@ -278,7 +301,13 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
 
       {pendingReferral && referralCard}
       <RecordStatusLine
-        stage={<ClassificationSelect record={data} categories={categories} onAction={mutate} />}
+        stage={<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <ClassificationSelect record={data} categories={categories} onAction={mutate} />
+          {pipelineName && <PipelineName name={pipelineName} />}
+          <MovePipelineMenu record={data} currentPipelineId={recordPipelineId || null} pipelines={pipelines} onAction={mutate} />
+          <OwnerPicker record={data} members={members} onAction={mutate} />
+        </div>}
+        closedNote={closedNote}
         stageNotice={<ProposedClassificationNotice record={data} categories={categories} onAction={mutate} />}
         last={callFollowUp
           ? { icon: RiPhoneLine, label: lastCall.at ? `Last call ${[lastCallOutcome, relativeDate(lastCall.at).replace(" overdue", " ago")].filter(Boolean).join(" · ")}` : "No call yet", hint: lastCall.at ? [formatDate(lastCall.at), lastCallSummary].filter(Boolean).join(" — ") : undefined }
@@ -308,6 +337,7 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
         </div>
         <div className="order-4 space-y-5 empty:hidden">
           {!pendingReferral && referralCard}
+          <RecordTasksCard recordId={recordId} tasks={tasks} onAction={mutate} />
           <MeetingsCard
             meetings={asList<Data>(data.meetings)}
             linkSentCount={Number(data.bookingLinkSentCount ?? 0)}
@@ -336,8 +366,10 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
  * already says what the sequence is, the avatar's badge the channel, and the
  * draft below is the next step.
  */
-function RecordStatusLine({ stage, stageNotice, last }: {
+function RecordStatusLine({ stage, stageNotice, closedNote, last }: {
   stage: React.ReactNode;
+  /** Outcome and reason of a closed record. */
+  closedNote?: string | null;
   stageNotice: React.ReactNode;
   last: { icon: React.ComponentType<{ className?: string }>; label: string; hint?: string };
 }) {
@@ -351,6 +383,7 @@ function RecordStatusLine({ stage, stageNotice, last }: {
           <span className="truncate">{last.label}</span>
         </span>
       </div>
+      {closedNote && <p className="flex items-center gap-1.5 text-paragraph-xs text-text-sub-600"><RiCloseCircleLine className="size-3.5 shrink-0 text-text-soft-400" aria-hidden="true" /><span className="min-w-0 truncate" title={closedNote}>Closed: {closedNote}</span></p>}
       <div className="empty:hidden">{stageNotice}</div>
     </section>
   );
@@ -478,7 +511,7 @@ function RecordHeader({ back, stacked, data, person, name, avatarUrl, currentSte
 }) {
   const id = String(data.id);
   const [followUpOpen, setFollowUpOpen] = useState(false);
-  const [discardOpen, setDiscardOpen] = useState(false);
+  const [closeOpen, setCloseOpen] = useState(false);
   const personId = String(person.id ?? data.personId);
   const dnc = Boolean(data.dnc);
   const workflowState = String(data.workflowState ?? "");
@@ -528,7 +561,7 @@ function RecordHeader({ back, stacked, data, person, name, avatarUrl, currentSte
         aria-label="Skip step"><Button.Icon as={RiSkipForwardLine} /><span className="hidden sm:inline">Skip step</span></Button.Root>}
         <div className="ml-auto flex items-center gap-2">
         {activity}
-        <DiscardLeadDialog open={discardOpen} onOpenChange={setDiscardOpen} name={name} onConfirm={async () => { await onAction(`/records/${id}/close`, { reason: DISCARD_LEAD_REASON }, "POST", DISCARD_LEAD_SUCCESS); return true; }} />
+        <CloseLeadDialog open={closeOpen} onOpenChange={setCloseOpen} name={name} onConfirm={(outcome, reason) => onAction(`/records/${id}/close`, { outcome, reason }, "POST", CLOSE_LEAD_SUCCESS)} />
         <FollowUpDialog open={followUpOpen} onOpenChange={setFollowUpOpen} onSubmit={(at, note, onError) => onAction(`/records/${id}/follow-up`, { at: at.toISOString(), note }, "POST", followUpSuccessMessage(at), onError)} />
         <Dropdown.Root>
           <Dropdown.Trigger asChild>
@@ -549,8 +582,8 @@ function RecordHeader({ back, stacked, data, person, name, avatarUrl, currentSte
             <Dropdown.Item onSelect={() => void onAction(`/people/${personId}/dnc`, { enabled: !dnc }, "POST", dnc ? "Do not contact removed" : "Contact marked as do not contact")}>
               <Dropdown.ItemIcon as={RiUserLine} />{dnc ? "Clear do not contact" : "Mark do not contact"}
             </Dropdown.Item>
-            <Dropdown.Item destructive={!closed} onSelect={() => { if (closed) void onAction(`/records/${id}/reopen`, {}, "POST", "Record reopened"); else setDiscardOpen(true); }}>
-              <Dropdown.ItemIcon as={closed ? RiPlayLine : RiCloseCircleLine} />{closed ? "Reopen record" : "Discard lead"}
+            <Dropdown.Item destructive={!closed} onSelect={() => { if (closed) void onAction(`/records/${id}/reopen`, {}, "POST", "Record reopened"); else setCloseOpen(true); }}>
+              <Dropdown.ItemIcon as={closed ? RiPlayLine : RiCloseCircleLine} />{closed ? "Reopen record" : "Close lead…"}
             </Dropdown.Item>
           </Dropdown.Content>
         </Dropdown.Root>

@@ -10,6 +10,7 @@ import {
   RiCalendarScheduleLine,
   RiCalendarEventLine,
   RiCheckLine,
+  RiCloseCircleLine,
   RiDeleteBinLine,
   RiErrorWarningLine,
   RiRefreshLine,
@@ -27,6 +28,7 @@ import { defaultStageChangeNext, STAGE_CHANGE_NOTE_MAX, type StageChangeNext } f
 import { followUpNoteError, FOLLOW_UP_NOTE_MAX } from "@/lib/crm/followUpNote";
 import { daysBetween, followUpDateError, followUpDueIn, followUpDueOn, FOLLOW_UP_PRESETS, MAX_FOLLOW_UP_DAYS, toDateInputValue } from "@/lib/crm/followUpDate";
 import { describeMeetingAction, type CrmDraftMeetingAction } from "@/lib/crm/calendar";
+import { CRM_CLOSE_OUTCOMES, CRM_CLOSE_OUTCOME_LABELS, CRM_CLOSE_REASONS, CRM_CLOSE_REASON_MAX_LENGTH, type CrmCloseOutcome } from "@/lib/crm/closeReasons";
 import { asList, asObject, CATEGORY_COLOR, categoryColor, formatDate } from "./crm-utils";
 
 type Data = Record<string, unknown>;
@@ -541,45 +543,68 @@ export function RegenerateDraftDialog({ open, onOpenChange, onSubmit, busy }: {
   );
 }
 
-/** The reason a discard records (crm_records.closed_reason), from every place a rep can discard. */
-export const DISCARD_LEAD_REASON = "Discarded by operator";
-export const DISCARD_LEAD_SUCCESS = "Lead discarded — it comes back if they reply";
+export const CLOSE_LEAD_SUCCESS = "Lead closed — it comes back if they reply";
 
 /**
- * Confirms "Discard lead" — one misclick otherwise drops a live lead off the
- * queue and throws away its draft. Discarding closes the record; a new reply
- * reopens it, and the Closed view can reopen it by hand.
+ * "Close lead": an outcome (lost, churned, not a lead) and a reason, both
+ * required. Closing takes the record off Action required, drops its draft and
+ * stops follow-ups and tasks; a new reply reopens it, and the Closed view can
+ * reopen it by hand.
  */
-export function DiscardLeadDialog({ open, onOpenChange, onConfirm, name }: {
+export function CloseLeadDialog({ open, onOpenChange, onConfirm, name }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Resolves true when the lead was discarded; the dialog closes itself then. */
-  onConfirm: () => Promise<boolean>;
+  /** Resolves true when the lead was closed; the dialog closes itself then. */
+  onConfirm: (outcome: CrmCloseOutcome, reason: string) => Promise<boolean>;
   /** The lead's name, for the title; omitted reads "this lead". */
   name?: string | null;
 }) {
   const [working, setWorking] = useState(false);
-  useEffect(() => { if (!open) setWorking(false); }, [open]);
+  const [outcome, setOutcome] = useState<CrmCloseOutcome | null>(null);
+  const [reason, setReason] = useState("");
+  useEffect(() => { if (!open) { setWorking(false); setOutcome(null); setReason(""); } }, [open]);
+  const pickOutcome = (next: CrmCloseOutcome) => {
+    setOutcome(next);
+    // A suggested reason of another outcome no longer fits; typed text stays.
+    if (CRM_CLOSE_OUTCOMES.some((key) => key !== next && CRM_CLOSE_REASONS[key].includes(reason))) setReason("");
+  };
+  const valid = outcome !== null && reason.trim().length > 0 && reason.trim().length <= CRM_CLOSE_REASON_MAX_LENGTH;
   const confirm = async () => {
-    if (working) return;
+    if (working || !outcome || !valid) return;
     setWorking(true);
-    const ok = await onConfirm();
+    const ok = await onConfirm(outcome, reason.trim());
     setWorking(false);
     if (ok) onOpenChange(false);
   };
   return (
     // Portaled, but React still bubbles clicks into a table row: swallow them.
-    <div className="contents" onClick={(event) => event.stopPropagation()}>
+    <div className="contents" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
     <Modal.Root open={open} onOpenChange={(next) => { if (!working) onOpenChange(next); }}>
       <Modal.Content size="max-w-md">
-        <Modal.Header icon={RiDeleteBinLine}>
-          <Modal.Title>Discard {name?.trim() || "this lead"}?</Modal.Title>
-          <Modal.Description>It leaves Action required, its draft is thrown away and no follow-ups go out. If they reply again it comes back on its own; you can also reopen it from Closed.</Modal.Description>
+        <Modal.Header icon={RiCloseCircleLine}>
+          <Modal.Title>Close {name?.trim() || "this lead"}?</Modal.Title>
+          <Modal.Description>It leaves Action required, its draft is thrown away and no follow-ups or tasks continue. If they reply again it comes back; you can also reopen it from Closed.</Modal.Description>
         </Modal.Header>
+        <Modal.Body className="space-y-3">
+          <div role="radiogroup" aria-label="Outcome" className="grid grid-cols-3 gap-2">
+            {CRM_CLOSE_OUTCOMES.map((key) => {
+              const selected = outcome === key;
+              return <button key={key} type="button" role="radio" aria-checked={selected} disabled={working} onClick={() => pickOutcome(key)} className={cn("h-9 rounded-lg px-2 text-label-sm ring-1 ring-inset transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stroke-strong-950 disabled:opacity-60", selected ? "bg-bg-soft-200 text-text-strong-950 ring-stroke-sub-300" : "bg-bg-white-0 text-text-sub-600 ring-stroke-soft-200 hover:bg-bg-weak-50")}>{CRM_CLOSE_OUTCOME_LABELS[key]}</button>;
+            })}
+          </div>
+          <div>
+            <span className="text-label-xs text-text-sub-600">Reason</span>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {outcome ? CRM_CLOSE_REASONS[outcome].map((chip) => <button key={chip} type="button" disabled={working} onClick={() => setReason(chip)} className={cn("rounded-full px-2.5 py-1 text-label-xs ring-1 ring-inset transition disabled:opacity-60", reason === chip ? "bg-bg-soft-200 text-text-strong-950 ring-stroke-sub-300" : "bg-bg-weak-50 text-text-sub-600 ring-stroke-soft-200 hover:bg-bg-soft-200 hover:text-text-strong-950")}>{chip}</button>)
+                : <span className="text-paragraph-xs text-text-soft-400">Pick an outcome first.</span>}
+            </div>
+            <input value={reason} maxLength={CRM_CLOSE_REASON_MAX_LENGTH} disabled={working || !outcome} onChange={(event) => setReason(event.target.value)} placeholder="Or write your own" aria-label="Reason" className={cn(fieldClass, "mt-2")} />
+          </div>
+        </Modal.Body>
         <Modal.Footer>
           <Modal.Close asChild><button type="button" className={secondaryButtonClass} disabled={working} autoFocus>Cancel</button></Modal.Close>
-          <button type="button" className={dangerButtonClass} disabled={working} onClick={() => void confirm()}>
-            <RiDeleteBinLine className="size-4" aria-hidden="true" />{working ? "Discarding…" : "Discard lead"}
+          <button type="button" className={dangerButtonClass} disabled={working || !valid} onClick={() => void confirm()}>
+            <RiCloseCircleLine className="size-4" aria-hidden="true" />{working ? "Closing…" : "Close lead"}
           </button>
         </Modal.Footer>
       </Modal.Content>

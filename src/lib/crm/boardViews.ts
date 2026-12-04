@@ -48,7 +48,15 @@ export type BoardFilters = {
   channels: BoardChannel[];
   search: string;
   lastContact: LastContactFilter;
+  /** One pipeline's records; null = every pipeline. */
+  pipelineId: string | null;
+  /** "" = everyone, "me" (the viewer), "unassigned", or a member's user id. */
+  owner: string;
 };
+
+/** The owner filter's two words; anything else is a user id. */
+export const OWNER_FILTER_ME = "me";
+export const OWNER_FILTER_UNASSIGNED = "unassigned";
 
 /** The icons a view can wear (src/components/crm/viewIcons.tsx draws them). */
 export const VIEW_ICON_KEYS = [
@@ -78,7 +86,7 @@ export type BoardView = {
   updatedAt: string;
 };
 
-export const EMPTY_FILTERS: BoardFilters = { stages: [], statuses: [], channels: [], search: "", lastContact: "any" };
+export const EMPTY_FILTERS: BoardFilters = { stages: [], statuses: [], channels: [], search: "", lastContact: "any", pipelineId: null, owner: "" };
 
 export const DEFAULT_VIEW_CONFIG: BoardViewConfig = {
   icon: "",
@@ -91,6 +99,7 @@ export const DEFAULT_VIEW_CONFIG: BoardViewConfig = {
 };
 
 export const VIEW_NAME_MAX = 60;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const COLUMN_KEY_PATTERN = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|none:(?:customer|interested|not_interested|other|unclassified))$/i;
 
 function strings(value: unknown, limit = 200): string[] {
@@ -112,7 +121,32 @@ export function normalizeFilters(value: unknown): BoardFilters {
     channels: strings(raw.channels).filter((key): key is BoardChannel => oneOf(key, BOARD_CHANNELS)),
     search: typeof raw.search === "string" ? raw.search.slice(0, 200) : "",
     lastContact: oneOf(raw.lastContact, Object.keys(LAST_CONTACT_FILTERS) as LastContactFilter[]) ? raw.lastContact : "any",
+    pipelineId: typeof raw.pipelineId === "string" && UUID_PATTERN.test(raw.pipelineId) ? raw.pipelineId.toLowerCase() : null,
+    owner: normalizeOwnerFilter(raw.owner),
   };
+}
+
+/** "me", "unassigned", a user id (lower-cased), else "" (everyone). */
+export function normalizeOwnerFilter(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const owner = value.trim();
+  if (owner === OWNER_FILTER_ME || owner === OWNER_FILTER_UNASSIGNED) return owner;
+  return UUID_PATTERN.test(owner) ? owner.toLowerCase() : "";
+}
+
+/**
+ * The owner filter as the query reads it: null = everyone, `{ unassigned }`,
+ * or one user — "me" resolved to the viewer (no viewer, e.g. an API key: everyone).
+ */
+export function resolveOwnerFilter(owner: string, viewerUserId: string | null):
+  | null
+  | { kind: "unassigned" }
+  | { kind: "user"; userId: string } {
+  const clean = normalizeOwnerFilter(owner);
+  if (!clean) return null;
+  if (clean === OWNER_FILTER_UNASSIGNED) return { kind: "unassigned" };
+  if (clean === OWNER_FILTER_ME) return viewerUserId ? { kind: "user", userId: viewerUserId } : null;
+  return { kind: "user", userId: clean };
 }
 
 /** Any stored or posted value as a valid view config; what is missing takes the default. */
@@ -145,6 +179,8 @@ export function boardFilterParams(filters: BoardFilters, params = new URLSearchP
   if (filters.channels.length) params.set("channels", filters.channels.join(","));
   if (filters.search.trim()) params.set("search", filters.search.trim());
   if (filters.lastContact !== "any") params.set("lastContact", filters.lastContact);
+  if (filters.pipelineId) params.set("pipelineId", filters.pipelineId);
+  if (filters.owner) params.set("owner", filters.owner);
   return params;
 }
 
@@ -156,6 +192,8 @@ export function parseBoardFilterParams(params: URLSearchParams): BoardFilters {
     channels: list("channels"),
     search: params.get("search") ?? "",
     lastContact: params.get("lastContact") ?? "any",
+    pipelineId: params.get("pipelineId"),
+    owner: params.get("owner") ?? "",
   });
 }
 

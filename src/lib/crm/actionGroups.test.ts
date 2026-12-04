@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { crmActionGroupSql } from "./actionGroups.server";
+import { crmActionableSql, crmActionGroupSql } from "./actionGroups.server";
+import { CRM_ACTION_GROUP_LABELS, CRM_ACTION_GROUPS } from "./actionGroups";
+import { ACTION_GROUP_LABELS } from "@/lib/mcp/format";
 import { crmRecords } from "./schema";
 
 describe("crmActionGroupSql", () => {
@@ -17,5 +19,36 @@ describe("crmActionGroupSql", () => {
     expect(sql).toContain('"crm_records"."id" in (select pending_referral.crm_record_id');
     expect(sql.indexOf("then 'meeting_outcome'")).toBeLessThan(sql.indexOf("then 'referral'"));
     expect(sql.indexOf("then 'referral'")).toBeLessThan(sql.indexOf("= 'proposed' then 'classification'"));
+  });
+
+  test("a task past due is its own group, after the open draft and before the schedule", () => {
+    const { sql } = new PgDialect().sqlToQuery(crmActionGroupSql(crmRecords));
+    expect(sql).toContain("from crm_record_tasks due_task");
+    expect(sql).toContain("due_task.status = 'open' and due_task.due_at <= now()");
+    const draft = sql.indexOf("from crm_drafts d");
+    const task = sql.indexOf("then 'task'");
+    const followUp = sql.lastIndexOf("then 'follow_up'");
+    expect(draft).toBeGreaterThan(-1);
+    expect(task).toBeGreaterThan(draft);
+    expect(followUp).toBeGreaterThan(task);
+    expect(sql.indexOf("else 'next_step'")).toBeGreaterThan(followUp);
+  });
+
+  test("a human-run pipeline's record with nothing next is in the queue", () => {
+    const { sql } = new PgDialect().sqlToQuery(crmActionableSql(crmRecords));
+    expect(sql).toContain("human_pipeline.ai_moves_stages = false");
+    expect(sql).toContain('"crm_records"."pipeline_id" in (select human_pipeline.id');
+    expect(sql).toContain("open_task.status = 'open'");
+    expect(sql).toContain('"crm_records"."next_action_at" is null');
+  });
+});
+
+describe("action groups", () => {
+  test("every group has a label, in the client list and the MCP list", () => {
+    for (const group of CRM_ACTION_GROUPS) {
+      expect(CRM_ACTION_GROUP_LABELS[group]).toBeTruthy();
+      expect(ACTION_GROUP_LABELS[group] as string).toBe(CRM_ACTION_GROUP_LABELS[group]);
+    }
+    expect(CRM_ACTION_GROUP_LABELS.task).toBe("Task due");
   });
 });
