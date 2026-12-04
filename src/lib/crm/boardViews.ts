@@ -36,8 +36,43 @@ export const CARD_FIELDS = [
   { key: "lastContact", label: "Last contact", detail: "When either side last wrote, and who" },
   { key: "status", label: "Status", detail: "What is due or scheduled next" },
   { key: "sequence", label: "Follow-ups", detail: "How many of the sequence's follow-ups have gone out" },
+  { key: "nextStep", label: "Next step", detail: "The next open task, and when it is due" },
+  { key: "owner", label: "Owner", detail: "Who owns the lead" },
 ] as const;
 export type CardField = (typeof CARD_FIELDS)[number]["key"];
+
+/**
+ * The list layout's columns (the Funnel's list and Action required). The lead
+ * (avatar, name, company) is always first and the ⋯ menu always last; these
+ * are the ones a person picks and orders.
+ */
+export const LIST_COLUMNS = [
+  { key: "stage", label: "Stage", detail: "The stage picker, and the AI's proposed change" },
+  { key: "pipeline", label: "Pipeline", detail: "Which pipeline the lead is in" },
+  { key: "owner", label: "Owner", detail: "Who owns the lead" },
+  { key: "nextStep", label: "Next step", detail: "The next open task; add one, mark it done or move it" },
+  { key: "nextStepDue", label: "Due", detail: "When the next step is due" },
+  { key: "reply", label: "Latest reply", detail: "Their last message, or the call a call-only lead follows" },
+  { key: "draft", label: "Draft", detail: "The waiting draft and whether it is ready to send" },
+  { key: "sequence", label: "Sequence", detail: "The sequence running, follow-ups sent and the next one" },
+  { key: "status", label: "Status", detail: "What is due or scheduled next" },
+  { key: "lastContact", label: "Last contact", detail: "When either side last wrote, and who" },
+  { key: "company", label: "Company", detail: "Company as its own column (instead of under the name)" },
+  { key: "channel", label: "Channel", detail: "Email, LinkedIn or WhatsApp" },
+] as const;
+export type ListColumnKey = (typeof LIST_COLUMNS)[number]["key"];
+const LIST_COLUMN_KEYS: readonly ListColumnKey[] = LIST_COLUMNS.map((column) => column.key);
+
+/** The Funnel list's columns until a view picks its own. */
+export const DEFAULT_LIST_COLUMNS: readonly ListColumnKey[] = ["stage", "nextStep", "nextStepDue", "reply", "draft", "status"];
+/** Action required's columns until the viewer picks their own. */
+export const DEFAULT_ACTIONS_COLUMNS: readonly ListColumnKey[] = ["stage", "nextStep", "reply", "draft"];
+
+/** A stored column list: unknown and repeated keys dropped, order kept; not a list = `fallback`. */
+export function normalizeListColumns(value: unknown, fallback: readonly ListColumnKey[] = DEFAULT_LIST_COLUMNS): ListColumnKey[] {
+  if (!Array.isArray(value)) return [...fallback];
+  return [...new Set(value.filter((key): key is ListColumnKey => oneOf(key, LIST_COLUMN_KEYS)))];
+}
 
 export type BoardFilters = {
   /** Column keys; empty = every stage. */
@@ -74,6 +109,8 @@ export type BoardViewConfig = {
   /** Column keys in the order last arranged; columns it does not name follow, in funnel order. */
   columnOrder: string[];
   hiddenFields: CardField[];
+  /** The list layout's columns, in order (all shown). */
+  listColumns: ListColumnKey[];
   showEmptyColumns: boolean;
 };
 
@@ -95,6 +132,7 @@ export const DEFAULT_VIEW_CONFIG: BoardViewConfig = {
   filters: EMPTY_FILTERS,
   columnOrder: [],
   hiddenFields: [],
+  listColumns: [...DEFAULT_LIST_COLUMNS],
   showEmptyColumns: false,
 };
 
@@ -159,6 +197,7 @@ export function normalizeViewConfig(value: unknown): BoardViewConfig {
     filters: normalizeFilters(raw.filters),
     columnOrder: strings(raw.columnOrder).filter((key) => COLUMN_KEY_PATTERN.test(key)),
     hiddenFields: strings(raw.hiddenFields).filter((key): key is CardField => oneOf(key, CARD_FIELD_KEYS)),
+    listColumns: normalizeListColumns(raw.listColumns),
     showEmptyColumns: raw.showEmptyColumns === true,
   };
 }

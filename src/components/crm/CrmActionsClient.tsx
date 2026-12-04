@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   RiAlarmWarningFill,
   RiArchiveStackFill,
+  RiArrowRightLine,
   RiCalendarScheduleLine,
   RiCloseCircleLine,
   RiCheckboxCircleFill,
@@ -39,6 +40,7 @@ import {
   RiHistoryLine,
   RiTimeLine,
   RiTimerLine,
+  RiUserLine,
   RiWhatsappFill,
 } from "@remixicon/react";
 import * as Badge from "@/components/alignui/badge";
@@ -60,13 +62,15 @@ import { ReferralRowTools } from "./ReferralCard";
 import type { ReferralSummary } from "@/lib/crm/referralTypes";
 import { CategoryDot, ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, HoverPreview, HoverPreviewProvider, FollowUpDialog, followUpSuccessMessage, InlineDraftEditor, MeetingOutcomeTools, UpcomingMeetingBadge, RegenerateDraftDialog, humanize, type RowMutation, type StageChangeExtra } from "./ActionRowTools";
 import { asList, asObject, CATEGORY_LABELS, crmFetch, displayName, errorMessage, formatDate, relativeDate, timeAgo } from "./crm-utils";
-import { OWNER_ME, OWNER_UNASSIGNED, RowBadges, RowMetaContext, memberName, pipelineFieldsOf, useMembers, usePipelineCategories, usePipelines, useRowMeta, type RowMeta } from "./PipelineControls";
+import { OWNER_ME, OWNER_UNASSIGNED, RowMetaContext, memberName, pipelineFieldsOf, useMembers, usePipelineCategories, usePipelines, useRowMeta, type RowMeta } from "./PipelineControls";
+import { ChangeOwnerDialog, MovePipelineDialog, NextStepControl, NextStepDue, OwnerControl } from "./RowPipelineTools";
+import { ListColumnsButton, useStoredListColumns } from "./ListColumnsPicker";
 import { prefetchRecordWorkspace } from "./recordPrefetch";
 import { useRecordChanged } from "./recordEvents";
 import { publishRecordQueue, withdrawRecordQueue, type RecordQueue } from "./recordQueue";
 import { CRM_DUE_STATE_LABELS, type CrmDueState } from "@/lib/crm/stateMachine";
 import { CRM_ACTION_GROUP_LABELS, CRM_ACTION_GROUPS } from "@/lib/crm/actionGroups";
-import type { CardField } from "@/lib/crm/boardViews";
+import { DEFAULT_ACTIONS_COLUMNS, DEFAULT_LIST_COLUMNS, LIST_COLUMNS, type CardField, type ListColumnKey } from "@/lib/crm/boardViews";
 
 export type Data = Record<string, unknown>;
 export type Action = Data;
@@ -173,6 +177,7 @@ export function CrmActionsClient() {
   const [hasMore, setHasMore] = useState(false);
   const [total, setTotal] = useState<number | null>(null);
   const [summary, reloadSummary] = useQueueSummary();
+  const [columns, setColumns] = useStoredListColumns("crm.actions.columns", DEFAULT_ACTIONS_COLUMNS);
   useEffect(() => {
     void crmFetch("/sequences?includeArchived=true").then((sequenceResult) => {
       setSequences(asList<Data>(sequenceResult, ["sequences"]));
@@ -292,6 +297,7 @@ export function CrmActionsClient() {
             </Popover.Content>
           </Popover.Root>
           {activeFilterCount > 0 && <Button.Root variant="neutral" mode="ghost" size="xsmall" onClick={clearFilters}><Button.Icon as={RiCloseLine} />Clear {activeFilterCount === 1 ? "filter" : `${activeFilterCount} filters`}</Button.Root>}
+          <ListColumnsButton value={columns} onChange={setColumns} />
       </>} />
       <FramePanel className="overflow-hidden p-0 sm:p-0">
         {!loaded && loading ? <RowsSkeleton rows={8} />
@@ -300,6 +306,7 @@ export function CrmActionsClient() {
             {error && <div className="p-3"><ErrorState message={error} onRetry={() => void load(0)} /></div>}
             <RowMetaContext.Provider value={rowMeta}><ActionRows
               actions={actions}
+              columns={columns}
               categories={categories}
               onActionsChange={setActions}
               onMutated={onMutated}
@@ -478,8 +485,10 @@ type RowsProps = {
   actions: Action[];
   categories: Data[];
   onActionsChange: React.Dispatch<React.SetStateAction<Action[]>>;
-  /** Rows from the Pipeline: they stay after being acted on, and the last column reads as a status. */
+  /** Rows from the Pipeline: they stay after being acted on, and the status column reads as a stage. */
   pipeline?: boolean;
+  /** The table's columns between the lead and the ⋯ menu, in order (LIST_COLUMNS). */
+  columns?: readonly ListColumnKey[];
   /** A refetch is under way: the rows stay, dimmed, instead of blanking. */
   refreshing?: boolean;
   onMutated?: () => void;
@@ -489,7 +498,34 @@ type RowsProps = {
   onLoadMore?: () => void;
 };
 
-export function ActionRows({ actions, categories, onActionsChange, pipeline, refreshing, onMutated, empty, hasMore, onLoadMore }: RowsProps) {
+/** Widths of the list's columns: fixed in rem, or flexible ones sharing what is left (with a floor). */
+const COLUMN_WIDTHS: Record<ListColumnKey, { rem: number } | { min: number }> = {
+  stage: { rem: 11 },
+  pipeline: { rem: 8 },
+  owner: { rem: 8 },
+  nextStep: { rem: 12 },
+  nextStepDue: { rem: 6.5 },
+  reply: { min: 14 },
+  draft: { min: 16 },
+  sequence: { rem: 12 },
+  status: { rem: 9.5 },
+  lastContact: { rem: 8.5 },
+  company: { rem: 10 },
+  channel: { rem: 7 },
+};
+const COLUMN_LABELS = Object.fromEntries(LIST_COLUMNS.map((column) => [column.key, column.label])) as Record<ListColumnKey, string>;
+const LEAD_WIDTH = 15;
+
+/** The table's least width, so narrow screens scroll sideways rather than crush the columns. */
+function tableMinWidth(columns: readonly ListColumnKey[]): number {
+  return columns.reduce((total, key) => {
+    const width = COLUMN_WIDTHS[key];
+    return total + ("rem" in width ? width.rem : width.min);
+  }, LEAD_WIDTH + 3 + 1);
+}
+
+export function ActionRows({ actions, categories, onActionsChange, pipeline, columns, refreshing, onMutated, empty, hasMore, onLoadMore }: RowsProps) {
+  const shownColumns = columns ?? (pipeline ? DEFAULT_LIST_COLUMNS : DEFAULT_ACTIONS_COLUMNS);
   const router = useRouter();
   const [editingId, setEditingId] = useState("");
   // Read once per mount so the "follow-up overdue" arithmetic stays pure.
@@ -516,22 +552,20 @@ export function ActionRows({ actions, categories, onActionsChange, pipeline, ref
           onOpen={() => router.push(id ? `/crm/records/${id}` : "/crm/actions")}
           onMutate={(path, body, method, success, onError) => mutateRow(id, path, body, method, success, onError)}
           onClassify={(choice) => classify(action, choice)}
+          onRefresh={() => void refreshRow(id).catch(() => undefined)}
         />;
       })}
     </div>
     <div aria-busy={refreshing || undefined} className={cn("hidden overflow-x-auto p-2 transition-opacity md:block", refreshing && "pointer-events-none opacity-60")}>
-      <Table.Root className="min-w-[1000px]" style={{ tableLayout: "fixed" }}>
+      <Table.Root style={{ tableLayout: "fixed", minWidth: `${tableMinWidth(shownColumns)}rem` }}>
         <caption className="sr-only">People and CRM actions requiring review</caption>
         <Table.Header>
           <Table.Row>
-            {/* The queue has no Due column: nearly every row read "Immediate
-                reply", so its width goes to the reply and the draft. The
-                pipeline keeps its Status column. */}
-            <Table.Head scope="col" className="w-[19%] px-4">Contact</Table.Head>
-            <Table.Head scope="col" className={cn("px-4", pipeline ? "w-[18%]" : "w-[17%]")}>Classification</Table.Head>
-            <Table.Head scope="col" className={cn("px-4", pipeline ? "w-[20%]" : "w-[29%]")}>Latest reply</Table.Head>
-            <Table.Head scope="col" className={cn("px-4", pipeline ? "w-[23%]" : "w-[31%]")}>Draft reply</Table.Head>
-            {pipeline && <Table.Head scope="col" className="w-[17%] px-3 text-right">Status</Table.Head>}
+            <Table.Head scope="col" className="px-4" style={{ width: `${LEAD_WIDTH}rem` }}>Lead</Table.Head>
+            {shownColumns.map((key) => {
+              const width = COLUMN_WIDTHS[key];
+              return <Table.Head key={key} scope="col" className={cn(key === "stage" || key === "reply" || key === "draft" ? "px-4" : "px-3")} style={"rem" in width ? { width: `${width.rem}rem` } : undefined}>{COLUMN_LABELS[key]}</Table.Head>;
+            })}
             <Table.Head scope="col" className="w-12 px-2"><span className="sr-only">More actions</span></Table.Head>
           </Table.Row>
         </Table.Header>
@@ -554,11 +588,13 @@ export function ActionRows({ actions, categories, onActionsChange, pipeline, ref
             busy={busy}
             editing={editing}
             pipeline={pipeline}
+            columns={shownColumns}
             now={now}
             onOpen={() => router.push(id ? `/crm/records/${id}` : "/crm/actions")}
             onToggleEdit={() => setEditingId(editing ? "" : id)}
             onMutate={onMutate}
             onClassify={(choice) => classify(action, choice)}
+            onRefresh={() => void refreshRow(id).catch(() => undefined)}
           />;
         })}</Table.Body>
       </Table.Root>
@@ -740,6 +776,8 @@ export function describeAction(action: Action, categories: Data[], pipeline: boo
   const draftReply = draftFull.replace(/\s+/g, " ");
   const editable = editableDraft(action);
   const repliedAt = record.lastInboundAt ?? record.updatedAt;
+  // A record made from a call or a meeting (no reply through AgentSDR yet).
+  const hasReply = Boolean(record.lastInboundAt);
   // The sequence is context for the action, not a decision of its own, so
   // it rides underneath it and simply disappears when nothing is running.
   // A drafted follow-up names its number so "Follow-up ready" on the right
@@ -765,7 +803,7 @@ export function describeAction(action: Action, categories: Data[], pipeline: boo
     nextMeeting: asNextMeeting(action.nextMeeting),
     referral: (action.referral ?? null) as ReferralSummary | null,
     inboundAnswered: Boolean(action.inboundAnswered),
-    followUpNote, latestReplyFull, latestReply, lastCall, draft, draftFull, draftReply, editable, repliedAt, sequenceLabel, stepLabel, sendableDraft, draftState,
+    followUpNote, latestReplyFull, latestReply, lastCall, draft, draftFull, draftReply, editable, repliedAt, hasReply, sequenceLabel, stepLabel, sendableDraft, draftState,
     avatarUrl: person.profilePictureUrl ? String(person.profilePictureUrl) : null,
   };
 }
@@ -852,6 +890,7 @@ function ChannelMark({ channel, className }: { channel: string; className?: stri
 /** Their last message as a quote, with where and when it arrived underneath. */
 function ReplyQuote({ row, lines = 1 }: { row: Row; lines?: 1 | 2 }) {
   if (row.lastCall) return <CallQuote call={row.lastCall} followUpNote={row.followUpNote} lines={lines} />;
+  if (!row.hasReply && !row.latestReply) return <p className="text-paragraph-sm italic text-text-soft-400">No reply yet</p>;
   return <div className="min-w-0 border-l-2 border-stroke-soft-200 pl-2.5">
     <p className={cn("text-paragraph-sm", lines === 1 ? "truncate" : "line-clamp-2", row.latestReply ? "text-text-strong-950" : "italic text-text-soft-400")}>{row.latestReply || "No message text"}</p>
     <p className="mt-0.5 flex items-center gap-1.5 text-paragraph-xs text-text-sub-600">
@@ -927,19 +966,22 @@ function sendDraft(row: Row, onMutate: RowMutation) {
   void onMutate(`/drafts/${String(editable.id)}/send`, { revision: Number(editable.revision ?? 1) }, "POST", "Reply queued for sending");
 }
 
-function ActionRow({ action, categories, busy, editing, pipeline, now, onOpen, onToggleEdit, onMutate, onClassify }: {
+function ActionRow({ action, categories, busy, editing, pipeline, columns, now, onOpen, onToggleEdit, onMutate, onClassify, onRefresh }: {
   action: Action;
   categories: Data[];
   busy: boolean;
   editing: boolean;
   pipeline?: boolean;
+  columns: readonly ListColumnKey[];
   now: number;
   onOpen: () => void;
   onToggleEdit: () => void;
   onMutate: RowMutation;
   onClassify: (choice: { categoryKey: string; subcategoryId: string | null }, extra?: StageChangeExtra) => Promise<void>;
+  onRefresh: () => void;
 }) {
   const row = describeAction(action, categories, pipeline, now);
+  const meta = useRowMeta();
   const { id, href, editable } = row;
   const { arm, cancel } = useRecordPrefetch(id, href);
   const sendable = row.sendableDraft && !busy;
@@ -951,46 +993,31 @@ function ActionRow({ action, categories, busy, editing, pipeline, now, onOpen, o
     onOpen();
   };
   const sendTitle = sendable ? "Send this draft as written" : "This draft cannot be sent as-is; edit it first";
+  const companyColumn = columns.includes("company");
 
-  return <>
-    <Table.Row
-      tabIndex={0}
-      onClick={openRow}
-      onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === "Enter") onOpen(); }}
-      onMouseEnter={arm}
-      onMouseLeave={cancel}
-      onFocus={arm}
-      aria-busy={busy || undefined}
-      className={cn("group cursor-pointer outline-none focus-visible:[&>td]:bg-bg-weak-50", busy && "pointer-events-none opacity-60", editing && "[&>td]:bg-bg-weak-50")}
-    >
-      <Table.Cell className="px-4 py-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <ChannelAvatar src={row.avatarUrl} name={row.name} channel={row.channel} />
-          <div className="min-w-0">
-            <Link href={href} className="block truncate text-label-sm text-text-strong-950 hover:text-primary-base" title={row.name}>{row.name}</Link>
-            {row.companyLabel && <p className="mt-0.5 flex items-center gap-1.5 text-paragraph-xs text-text-sub-600">
-              {row.companyDomain && <CompanyFavicon domain={row.companyDomain} />}
-              <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
-            </p>}
-            {row.nextMeeting && <UpcomingMeetingBadge startAt={row.nextMeeting.startAt} className="mt-1" />}
-            <RowBadges pipelineId={row.pipelineId} ownerUserId={row.ownerUserId} nextTask={row.nextTask} openTaskCount={row.openTaskCount} className="mt-1" />
-          </div>
-        </div>
-      </Table.Cell>
-      {/* Only the controls inside stay out of the row's click (data-row-tools
-          on ClassificationCell); the cell's empty space opens the record like
-          every other cell. */}
-      <Table.Cell className="px-4 py-3 align-middle">
+  const cell = (key: ListColumnKey) => {
+    switch (key) {
+      // Only the controls inside stay out of the row's click (data-row-tools
+      // on ClassificationCell); the cell's empty space opens the record like
+      // every other cell.
+      case "stage": return <Table.Cell key={key} className="px-4 py-3 align-middle">
         <ClassificationCell row={row} categories={categories} busy={busy} onClassify={onClassify} />
-      </Table.Cell>
-      <Table.Cell className="px-4 py-3">
+      </Table.Cell>;
+      case "pipeline": {
+        const name = row.pipelineId ? meta.pipelines.find((item) => item.id === row.pipelineId)?.name : null;
+        return <Table.Cell key={key} className="px-3 py-3"><p className={cn("truncate text-paragraph-sm", name ? "text-text-sub-600" : "text-text-soft-400")} title={name ?? undefined}>{name ?? "—"}</p></Table.Cell>;
+      }
+      case "owner": return <Table.Cell key={key} className="px-3 py-3"><OwnerControl recordId={id} ownerUserId={row.ownerUserId} busy={busy} onMutate={onMutate} /></Table.Cell>;
+      case "nextStep": return <Table.Cell key={key} className="px-3 py-3"><NextStepControl recordId={id} nextTask={row.nextTask} openTaskCount={row.openTaskCount} busy={busy} onMutate={onMutate} showDue={!columns.includes("nextStepDue")} /></Table.Cell>;
+      case "nextStepDue": return <Table.Cell key={key} className="px-3 py-3"><NextStepDue dueAt={row.nextTask?.dueAt} /></Table.Cell>;
+      case "reply": return <Table.Cell key={key} className="px-4 py-3">
         {row.lastCall ? <HoverPreview title={`Last call${row.lastCall.outcome ? ` · ${row.lastCall.outcome}` : ""}`} meta={formatDate(row.lastCall.at)} body={row.lastCall.summary}>
           <ReplyQuote row={row} />
         </HoverPreview> : <HoverPreview title={String(row.inbound.subject ?? "").trim() || row.name} meta={formatDate(row.inbound.sentAt ?? row.repliedAt)} body={row.latestReplyFull}>
           <ReplyQuote row={row} />
         </HoverPreview>}
-      </Table.Cell>
-      <Table.Cell className="relative px-4 py-3">
+      </Table.Cell>;
+      case "draft": return <Table.Cell key={key} className="relative px-4 py-3">
         {/* Hover the text for the whole draft (with Edit and Send there too);
             the same two actions float in at the cell's end while the row is
             hovered or focused, so a ready draft is one click from sent. */}
@@ -1012,44 +1039,131 @@ function ActionRow({ action, categories, busy, editing, pipeline, now, onOpen, o
           <Button.Root variant="neutral" mode="ghost" size="xxsmall" onClick={onToggleEdit} aria-label={`Edit the draft to ${row.name}`} title="Edit the draft here"><Button.Icon as={RiPencilLine} /></Button.Root>
           <Button.Root variant="primary" mode="filled" size="xxsmall" disabled={!sendable} onClick={() => sendDraft(row, onMutate)} aria-label={`Send the draft to ${row.name}`} title={sendTitle}><Button.Icon as={RiSendPlaneFill} />Send</Button.Root>
         </div>}
+      </Table.Cell>;
+      case "sequence": return <Table.Cell key={key} className="px-3 py-3"><SequenceSummary row={row} action={action} /></Table.Cell>;
+      case "status": return <Table.Cell key={key} className="px-3 py-3"><DueChip row={row} align="start" /></Table.Cell>;
+      case "lastContact": return <Table.Cell key={key} className="px-3 py-3"><LastContactSummary record={row.record} /></Table.Cell>;
+      case "company": return <Table.Cell key={key} className="px-3 py-3">
+        {row.companyLabel ? <p className="flex min-w-0 items-center gap-1.5 text-paragraph-sm text-text-sub-600">
+          {row.companyDomain && <CompanyFavicon domain={row.companyDomain} />}
+          <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
+        </p> : <span className="text-paragraph-sm text-text-soft-400">—</span>}
+      </Table.Cell>;
+      case "channel": {
+        const label = CHANNEL_META[row.channel as keyof typeof CHANNEL_META]?.label;
+        return <Table.Cell key={key} className="px-3 py-3">
+          {label ? <p className="flex min-w-0 items-center gap-1.5 text-paragraph-sm text-text-sub-600"><ChannelMark channel={row.channel} /><span className="truncate">{label}</span></p> : <span className="text-paragraph-sm text-text-soft-400">—</span>}
+        </Table.Cell>;
+      }
+    }
+  };
+
+  return <>
+    <Table.Row
+      tabIndex={0}
+      onClick={openRow}
+      onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === "Enter") onOpen(); }}
+      onMouseEnter={arm}
+      onMouseLeave={cancel}
+      onFocus={arm}
+      aria-busy={busy || undefined}
+      className={cn("group cursor-pointer outline-none focus-visible:[&>td]:bg-bg-weak-50", busy && "pointer-events-none opacity-60", editing && "[&>td]:bg-bg-weak-50")}
+    >
+      <Table.Cell className="px-4 py-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <ChannelAvatar src={row.avatarUrl} name={row.name} channel={row.channel} />
+          <div className="min-w-0">
+            <Link href={href} className="block truncate text-label-sm text-text-strong-950 hover:text-primary-base" title={row.name}>{row.name}</Link>
+            {!companyColumn && row.companyLabel && <p className="mt-0.5 flex items-center gap-1.5 text-paragraph-xs text-text-sub-600">
+              {row.companyDomain && <CompanyFavicon domain={row.companyDomain} />}
+              <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
+            </p>}
+            {row.nextMeeting && <UpcomingMeetingBadge startAt={row.nextMeeting.startAt} className="mt-1" />}
+          </div>
+        </div>
       </Table.Cell>
-      {pipeline && <Table.Cell className="px-3 py-3 text-right">
-        <DueChip row={row} />
-      </Table.Cell>}
+      {columns.map(cell)}
       <Table.Cell className="px-2 py-3" data-row-tools onKeyDown={(event) => event.stopPropagation()}>
         <RowMenu
           draft={editable}
           recordId={id}
           name={row.name}
+          pipelineId={row.pipelineId}
+          ownerUserId={row.ownerUserId}
+          contextVersion={row.record.contextVersion}
           onMutate={onMutate}
+          onRefresh={onRefresh}
           label={`More actions for ${row.name}`}
         />
       </Table.Cell>
     </Table.Row>
     {editing && editable && <tr>
-      <td colSpan={pipeline ? 6 : 5} className="rounded-xl bg-bg-weak-50 px-4 pb-4 pt-2">
+      <td colSpan={columns.length + 2} className="rounded-xl bg-bg-weak-50 px-4 pb-4 pt-2">
         <InlineDraftEditor action={action} busy={busy} onMutate={onMutate} onClose={onToggleEdit} />
       </td>
     </tr>}
   </>;
 }
 
-export function RowMenu({ draft, recordId, name, onMutate, label, className }: {
+/**
+ * The sequence a lead is in: its name, then follow-ups sent of the total
+ * (the Funnel's reads carry the counts) and when the next one is due.
+ */
+function SequenceSummary({ row, action }: { row: Row; action: Action }) {
+  const sequenceName = asObject(row.activeRun.sequence).name ? String(asObject(row.activeRun.sequence).name) : "";
+  const followUps = followUpsOf(action);
+  const name = sequenceName || (row.stage === "exhausted" && followUps?.sequence ? followUps.sequence : "");
+  if (!name) return <span className="text-paragraph-sm text-text-soft-400" title="No sequence is running for this lead">Not in a sequence</span>;
+  const due = row.record.nextActionAt;
+  const detail = [
+    followUps ? `${followUps.sent}/${followUps.total} sent` : row.stepLabel,
+    !sequenceName ? "completed" : due ? `next ${relativeDate(due)}` : "",
+  ].filter(Boolean).join(" · ");
+  return <div className="min-w-0">
+    <p className="truncate text-paragraph-sm text-text-strong-950" title={name}>{name}</p>
+    {detail && <p className="mt-0.5 truncate text-paragraph-xs tabular-nums text-text-sub-600" title={detail}>{detail}</p>}
+  </div>;
+}
+
+/** When either side last wrote, and who. */
+function LastContactSummary({ record }: { record: Data }) {
+  const last = lastContactOf(record);
+  if (!last) return <span className="text-paragraph-sm text-text-soft-400">—</span>;
+  return <div className="min-w-0">
+    <p className="truncate text-paragraph-sm tabular-nums text-text-strong-950" title={formatDate(last.at)}>{timeAgo(last.at)}</p>
+    <p className="mt-0.5 truncate text-paragraph-xs text-text-sub-600">{last.by === "us" ? "You wrote" : "They wrote"}</p>
+  </div>;
+}
+
+export function RowMenu({ draft, recordId, name, pipelineId, ownerUserId, contextVersion, onMutate, onRefresh, label, className }: {
   draft: Data | null;
   recordId: string;
   /** The lead's name, for the discard confirmation. */
   name?: string;
+  /** The record's pipeline, left out of "Move to pipeline". */
+  pipelineId: string | null;
+  ownerUserId: string | null;
+  /** The record's contextVersion, which a pipeline move must name. */
+  contextVersion: unknown;
   onMutate: RowMutation;
+  /** Re-read the row (after a refused move, so a retry has the fresh version). */
+  onRefresh?: () => void;
   label: string;
   className?: string;
 }) {
   const [regenerateOpen, setRegenerateOpen] = useState(false);
   const [followUpOpen, setFollowUpOpen] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [ownerOpen, setOwnerOpen] = useState(false);
+  const { pipelines } = useRowMeta();
+  const canMove = pipelines.some((item) => item.id !== pipelineId);
   return <>
     <CloseLeadDialog open={closeOpen} onOpenChange={setCloseOpen} name={name} onConfirm={(outcome, reason) => onMutate(`/records/${recordId}/close`, { outcome, reason }, "POST", CLOSE_LEAD_SUCCESS)} />
     <FollowUpDialog open={followUpOpen} onOpenChange={setFollowUpOpen} onSubmit={(at, note, onError) => onMutate(`/records/${recordId}/follow-up`, { at: at.toISOString(), note }, "POST", followUpSuccessMessage(at), onError)} />
     {draft && <RegenerateDraftDialog open={regenerateOpen} onOpenChange={setRegenerateOpen} onSubmit={(feedback) => onMutate(`/drafts/${String(draft.id)}/regenerate`, { feedback }, "POST", "Draft rewritten with your notes")} />}
+    {canMove && <MovePipelineDialog open={moveOpen} onOpenChange={setMoveOpen} recordId={recordId} pipelineId={pipelineId} contextVersion={contextVersion} name={name} onMutate={onMutate} onRefresh={onRefresh} />}
+    <ChangeOwnerDialog open={ownerOpen} onOpenChange={setOwnerOpen} recordId={recordId} ownerUserId={ownerUserId} name={name} onMutate={onMutate} />
     <Dropdown.Root>
       <Dropdown.Trigger asChild>
         <Button.Root variant="neutral" mode="ghost" size="xsmall" aria-label={label} className={className}><Button.Icon as={RiMoreLine} /></Button.Root>
@@ -1057,6 +1171,8 @@ export function RowMenu({ draft, recordId, name, onMutate, label, className }: {
       <Dropdown.Content align="end">
         <Dropdown.Item onSelect={() => setFollowUpOpen(true)}><Dropdown.ItemIcon as={RiCalendarScheduleLine} />Follow up later…</Dropdown.Item>
         {draft && <Dropdown.Item onSelect={() => setRegenerateOpen(true)}><Dropdown.ItemIcon as={RiRefreshLine} />Regenerate draft…</Dropdown.Item>}
+        <Dropdown.Item onSelect={() => setOwnerOpen(true)}><Dropdown.ItemIcon as={RiUserLine} />Change owner…</Dropdown.Item>
+        {canMove && <Dropdown.Item onSelect={() => setMoveOpen(true)}><Dropdown.ItemIcon as={RiArrowRightLine} />Move to pipeline…</Dropdown.Item>}
         <Dropdown.Separator />
         <Dropdown.Item destructive onSelect={() => setCloseOpen(true)}><Dropdown.ItemIcon as={RiCloseCircleLine} />Close lead…</Dropdown.Item>
       </Dropdown.Content>
@@ -1121,7 +1237,7 @@ function FollowUpProgress({ sent, skipped, total, sequence }: { sent: number; sk
  * Drafts are sent from the card or opened in the record pop-up; the inline
  * editor needs the table's width.
  */
-export function ActionCard({ action, categories, now, busy, onOpen, onMutate, onClassify, pipeline, hiddenFields = NO_HIDDEN_FIELDS }: {
+export function ActionCard({ action, categories, now, busy, onOpen, onMutate, onClassify, onRefresh, pipeline, hiddenFields = NO_HIDDEN_FIELDS }: {
   pipeline?: boolean;
   /** Parts of the card the board's settings switched off. */
   hiddenFields?: ReadonlySet<CardField>;
@@ -1132,6 +1248,8 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
   onOpen: () => void;
   onMutate: RowMutation;
   onClassify: (choice: { categoryKey: string; subcategoryId: string | null }, extra?: StageChangeExtra) => Promise<void>;
+  /** Re-read this card's record (after a refused pipeline move). */
+  onRefresh?: () => void;
 }) {
   const row = describeAction(action, categories, pipeline, now);
   const meta = useRowMeta();
@@ -1150,6 +1268,8 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
   const show = (field: CardField) => !hiddenFields.has(field);
   const followUps = followUpsOf(action);
   const lastContact = show("lastContact") ? lastContactOf(record) : null;
+  // The pipeline's name only when the list spans several (beside the owner).
+  const pipelineName = meta.showPipeline && row.pipelineId ? meta.pipelines.find((item) => item.id === row.pipelineId)?.name ?? null : null;
 
   return <article
     tabIndex={0}
@@ -1171,14 +1291,17 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
           <span className="truncate" title={row.companyLabel}>{row.companyLabel}</span>
         </p>}
         {row.nextMeeting && <UpcomingMeetingBadge startAt={row.nextMeeting.startAt} className="mt-1" />}
-        <RowBadges pipelineId={row.pipelineId} ownerUserId={row.ownerUserId} nextTask={row.nextTask} openTaskCount={row.openTaskCount} className="mt-1" />
       </div>
       <div data-row-tools className="-mr-1.5 -mt-1">
         <RowMenu
           draft={editable}
           recordId={id}
           name={row.name}
+          pipelineId={row.pipelineId}
+          ownerUserId={row.ownerUserId}
+          contextVersion={record.contextVersion}
           onMutate={onMutate}
+          onRefresh={onRefresh}
           label={`More actions for ${row.name}`}
         />
       </div>
@@ -1246,6 +1369,14 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
       <span className="truncate">{lastContact.by === "us" ? "you wrote" : "they wrote"}</span>
       <ChannelMark channel={row.channel} className="ml-auto" />
     </p>}
+
+    {(show("nextStep") || show("owner")) && <div className="mt-3 flex min-w-0 items-center justify-between gap-2">
+      {show("nextStep") ? <div className="min-w-0 flex-1"><NextStepControl recordId={id} nextTask={row.nextTask} openTaskCount={row.openTaskCount} busy={busy} onMutate={onMutate} showDue className="text-paragraph-xs" /></div> : <span />}
+      {show("owner") && <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+        {pipelineName && <span className="max-w-24 truncate text-paragraph-xs text-text-soft-400" title={`Pipeline: ${pipelineName}`}>{pipelineName}</span>}
+        <OwnerControl recordId={id} ownerUserId={row.ownerUserId} busy={busy} onMutate={onMutate} className="max-w-32 text-paragraph-xs" />
+      </div>}
+    </div>}
 
     {show("status") && <div className="mt-3 flex items-center justify-between gap-2 border-t border-stroke-soft-200 pt-3">
       <Badge.Root variant="lighter" size="medium" color={chipRow.dueColor} className="h-6 min-w-0 shrink gap-1 px-2" title={chipRow.dueLabel}>

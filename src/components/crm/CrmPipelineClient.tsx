@@ -294,6 +294,7 @@ export function CrmPipelineClient() {
                 onActionsChange={list.setActions}
                 onMutated={onMutated}
                 pipeline
+                columns={config.listColumns}
                 refreshing={list.loading}
                 hasMore={list.hasMore && !list.loadingMore}
                 onLoadMore={list.loadMore}
@@ -375,6 +376,7 @@ function BoardColumn({ stage, page, columns, count, categories, filtered, onRese
             onOpen={() => router.push(`/crm/records/${id}`)}
             onMutate={(path, body, method, success, onError) => mutateRow(id, path, body, method, success, onError)}
             onClassify={(choice) => classify(action, choice)}
+            onRefresh={() => void refreshRow(id).catch(() => undefined)}
             hiddenFields={hiddenFields}
             pipeline
           />;

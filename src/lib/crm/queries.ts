@@ -407,7 +407,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
     .where(and(inOrg(crmRecordTasks), inArray(crmRecordTasks.crmRecordId, pageRecordIds), eq(crmRecordTasks.status, "open")))
     .groupBy(crmRecordTasks.crmRecordId);
   const nextTasksRead = db.selectDistinctOn([crmRecordTasks.crmRecordId], {
-    recordId: crmRecordTasks.crmRecordId, title: crmRecordTasks.title, dueAt: crmRecordTasks.dueAt,
+    recordId: crmRecordTasks.crmRecordId, id: crmRecordTasks.id, title: crmRecordTasks.title, dueAt: crmRecordTasks.dueAt,
   }).from(crmRecordTasks)
     .where(and(inOrg(crmRecordTasks), inArray(crmRecordTasks.crmRecordId, pageRecordIds), eq(crmRecordTasks.status, "open")))
     .orderBy(crmRecordTasks.crmRecordId, asc(crmRecordTasks.dueAt), asc(crmRecordTasks.id));
@@ -497,7 +497,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
     nextTasksRead,
   ]);
   const openTaskCountByRecord = new Map(openTaskCounts.map((row) => [row.recordId, Number(row.total)]));
-  const nextTaskByRecord = new Map(nextTasks.map((row) => [row.recordId, { title: row.title, dueAt: row.dueAt.toISOString() }]));
+  const nextTaskByRecord = new Map(nextTasks.map((row) => [row.recordId, { id: row.id, title: row.title, dueAt: row.dueAt.toISOString() }]));
   // Which step each open draft was written for: a follow-up on someone's desk
   // is not an immediate reply, and the row has to say so.
   const draftStepRunIds = drafts.flatMap((draft) => draft.sequenceStepRunId ? [draft.sequenceStepRunId] : []);

@@ -384,6 +384,13 @@ export type MoveRecordToPipelineInput = {
  *
  * Every refusal is checked before anything is written.
  */
+/** The person's latest reply came after our latest message (or we never wrote back). */
+function awaitsAnswer(record: Pick<CrmRecord, "latestInboundMessageId" | "lastInboundAt" | "lastOutboundAt">): boolean {
+  if (!record.latestInboundMessageId) return false;
+  if (!record.lastOutboundAt || !record.lastInboundAt) return true;
+  return record.lastInboundAt > record.lastOutboundAt;
+}
+
 export async function moveRecordToPipelineInTransaction(tx: CrmTransaction, input: MoveRecordToPipelineInput) {
   const record = await lockCrmRecord(tx, input.recordId);
   if (input.expectedContextVersion !== undefined) {
@@ -434,7 +441,10 @@ export async function moveRecordToPipelineInTransaction(tx: CrmTransaction, inpu
     subcategoryId: target.subcategory.id,
     categorySource: "human",
     categoryLocked: categoryKey === "customer",
-    workflowState: "action_required",
+    // Only an unanswered reply needs a person now; otherwise the move itself
+    // is not work — the target stage's tasks (and its sequence, restarted
+    // below) say what comes next.
+    workflowState: awaitsAnswer(record) ? "action_required" : "idle",
     nextActionAt: null,
     ownerUserId: target.pipeline.defaultOwnerUserId ?? record.ownerUserId,
     contextVersion: nextContextVersion,

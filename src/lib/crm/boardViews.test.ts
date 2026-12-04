@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   boardFilterParams,
+  DEFAULT_ACTIONS_COLUMNS,
+  DEFAULT_LIST_COLUMNS,
   defaultViewConfigs,
+  normalizeListColumns,
   normalizeViewConfig,
   normalizeViewName,
   parseBoardFilterParams,
@@ -24,20 +27,29 @@ describe("normalizeViewConfig", () => {
         lastContact: "7d",
       },
       columnOrder: [B, "junk"],
-      hiddenFields: ["draft", "nope"],
+      hiddenFields: ["draft", "nope", "nextStep"],
+      listColumns: ["owner", "bogus", "reply", "owner", 3],
       showEmptyColumns: true,
     });
     expect(config.layout).toBe("list");
     expect(config.groupBy).toBe("stage");
     expect(config.filters).toEqual({ stages: [A, "none:interested"], statuses: ["waiting"], channels: ["email"], search: "acme", lastContact: "7d", pipelineId: null, owner: "" });
     expect(config.columnOrder).toEqual([B]);
-    expect(config.hiddenFields).toEqual(["draft"]);
+    expect(config.hiddenFields).toEqual(["draft", "nextStep"]);
+    expect(config.listColumns).toEqual(["owner", "reply"]);
     expect(config.showEmptyColumns).toBe(true);
   });
 
   test("garbage input gives the defaults", () => {
     expect(normalizeViewConfig(null).filters.lastContact).toBe("any");
     expect(normalizeViewConfig("x").layout).toBe("board");
+  });
+
+  test("a view saved before list columns gets the default columns and every card field", () => {
+    const config = normalizeViewConfig({ layout: "list", hiddenFields: ["company"] });
+    expect(config.listColumns).toEqual([...DEFAULT_LIST_COLUMNS]);
+    expect(config.listColumns).toEqual(["stage", "nextStep", "nextStepDue", "reply", "draft", "status"]);
+    expect(config.hiddenFields).toEqual(["company"]);
   });
 
   test("names are trimmed, collapsed and required", () => {
@@ -91,5 +103,17 @@ describe("defaultViewConfigs", () => {
     const views = defaultViewConfigs(new Map([["demo_requested", A]]));
     expect(views.map((view) => view.name)).toEqual(["Interested – not booked"]);
     expect(defaultViewConfigs(new Map())).toEqual([]);
+  });
+});
+
+describe("normalizeListColumns", () => {
+  test("keeps order, drops unknown and repeated keys", () => {
+    expect(normalizeListColumns(["draft", "stage", "draft", "junk", null, "channel"])).toEqual(["draft", "stage", "channel"]);
+  });
+
+  test("not a list falls back; an empty list stays empty", () => {
+    expect(normalizeListColumns(undefined)).toEqual([...DEFAULT_LIST_COLUMNS]);
+    expect(normalizeListColumns("stage", DEFAULT_ACTIONS_COLUMNS)).toEqual(["stage", "nextStep", "reply", "draft"]);
+    expect(normalizeListColumns([])).toEqual([]);
   });
 });

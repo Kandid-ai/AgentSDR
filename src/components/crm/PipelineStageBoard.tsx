@@ -370,6 +370,7 @@ export function PipelineStageBoard({ query, actions, setActions, columns: arrang
                   onOpen={() => router.push(`/crm/records/${id}`)}
                   onMutate={(path, body, method, success, onError) => mutateRow(id, path, body, method, success, onError)}
                   onClassify={(choice) => classify(action, choice)}
+                  onRefresh={() => void refreshRow(id).catch(() => undefined)}
                   hiddenFields={hiddenFields}
                   pipeline
                 />;

@@ -5,9 +5,10 @@ import { RiDraggable, RiEyeLine, RiEyeOffLine, RiKanbanView2, RiLayoutColumnLine
 import * as Button from "@/components/alignui/button";
 import * as Checkbox from "@/components/alignui/checkbox";
 import * as Popover from "@/components/alignui/popover";
-import { CARD_FIELDS, type BoardViewConfig } from "@/lib/crm/boardViews";
+import { CARD_FIELDS, LIST_COLUMNS, type BoardViewConfig } from "@/lib/crm/boardViews";
 import { cn } from "@/utils/cn";
 import { categoryColor } from "./crm-utils";
+import { ListColumnsChecklist } from "./ListColumnsPicker";
 import { moved, type ColumnDef } from "./PipelineStageBoard";
 
 /** `stages` with `keys` switched on or off; every stage on is stored as none named (= all). */
@@ -52,8 +53,9 @@ const GROUPINGS = [
  * The view's display options, kept small (after Linear's Display menu): the
  * layout and what the columns are, the card fields as chips to switch on and
  * off, and — on the by-stage board — the columns in a short list to reorder
- * (drag) and show or hide (the eye). Layout, order and card fields save to
- * the view; showing or hiding a stage is a filter, kept with Save as default.
+ * (drag) and show or hide (the eye). On the list, its columns to tick and
+ * order instead. Layout, order, card fields and list columns save to the
+ * view; showing or hiding a stage is a filter, kept with Save as default.
  */
 export function PipelineBoardCustomize({ config, onChange, stages, counts }: {
   config: BoardViewConfig;
@@ -102,6 +104,11 @@ export function PipelineBoardCustomize({ config, onChange, stages, counts }: {
             >{field.label}</button>;
           })}
         </div>
+      </div>}
+
+      {!board && <div className="border-t border-stroke-soft-200 pb-1.5 pt-3">
+        <p className="mb-1 px-3 text-label-xs text-text-soft-400">Columns <span className="tabular-nums">· {config.listColumns.length} of {LIST_COLUMNS.length}</span></p>
+        <ListColumnsChecklist value={config.listColumns} onChange={(listColumns) => onChange((old) => ({ ...old, listColumns }))} />
       </div>}
 
       {byStage && <div className="border-t border-stroke-soft-200 pb-1 pt-3">

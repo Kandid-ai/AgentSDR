@@ -118,7 +118,7 @@ export type CrmActionRowPipelineFields = {
   pipelineId: string;
   ownerUserId: string | null;
   openTaskCount: number;
-  nextTask: { title: string; dueAt: string } | null;
+  nextTask: { id: string; title: string; dueAt: string } | null;
 };
 
 /** Owner filter value on /api/crm/actions: "me", "unassigned" or a user id. */

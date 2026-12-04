@@ -1,8 +1,6 @@
 "use client";
 
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { RiAlarmWarningLine, RiTaskLine } from "@remixicon/react";
-import * as Badge from "@/components/alignui/badge";
 import { cn } from "@/utils/cn";
 import type { CrmMember, CrmPipelineSummary } from "@/lib/crm/pipelineTypes";
 import { asList, asObject, crmFetch, relativeDate } from "./crm-utils";
@@ -117,36 +115,22 @@ export function isOverdue(dueAt: unknown, now: number = Date.now()): boolean {
 /** "in 3d" / "2d overdue" for a task due time. */
 export function dueText(dueAt: unknown): string { return relativeDate(dueAt); }
 
-/** One task as a chip: its title and when it is due, red once overdue. */
-export function TaskChip({ title, dueAt, count, className }: { title: string; dueAt: string; count?: number; className?: string }) {
-  const overdue = isOverdue(dueAt);
-  return <Badge.Root variant="lighter" size="medium" color={overdue ? "red" : "gray"} className={cn("max-w-full gap-1 normal-case", className)} title={`${title} · ${dueText(dueAt)}${count && count > 1 ? ` · ${count} open tasks` : ""}`}>
-    <Badge.Icon as={overdue ? RiAlarmWarningLine : RiTaskLine} />
-    <span className="truncate">{title}</span>
-    <span className="shrink-0 tabular-nums opacity-80">{dueText(dueAt)}</span>
-  </Badge.Root>;
+/** "Today 10:00", "Tomorrow", "Yesterday", "5 Dec" (with the year when it is not this one). */
+export function shortDueLabel(dueAt: unknown, now: Date = new Date()): string {
+  const date = new Date(String(dueAt ?? ""));
+  if (Number.isNaN(date.getTime())) return "—";
+  const day = (value: Date) => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+  const days = Math.round((day(date) - day(now)) / 86_400_000);
+  if (days === 0) return `Today ${new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date)}`;
+  if (days === 1) return "Tomorrow";
+  if (days === -1) return "Yesterday";
+  return new Intl.DateTimeFormat(undefined, date.getFullYear() === now.getFullYear() ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" }).format(date);
 }
 
-/**
- * The small extras a queue row or card carries: the pipeline's name (when the
- * list spans several), the owner, and the next open task. Renders nothing
- * when there is none of them.
- */
-export function RowBadges({ pipelineId, ownerUserId, nextTask, openTaskCount, className }: {
-  pipelineId: string | null;
-  ownerUserId: string | null;
-  nextTask: { title: string; dueAt: string } | null;
-  openTaskCount: number;
-  className?: string;
-}) {
-  const meta = useRowMeta();
-  const pipelineName = meta.showPipeline && pipelineId ? meta.pipelines.find((item) => item.id === pipelineId)?.name : null;
-  if (!pipelineName && !ownerUserId && !nextTask) return null;
-  return <div className={cn("flex min-w-0 flex-wrap items-center gap-1.5", className)}>
-    {pipelineName && <span className="max-w-full truncate rounded-md bg-bg-weak-50 px-1.5 py-0.5 text-label-xs text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200" title={`Pipeline: ${pipelineName}`}>{pipelineName}</span>}
-    <OwnerAvatar userId={ownerUserId} members={meta.members} />
-    {nextTask && <TaskChip title={nextTask.title} dueAt={nextTask.dueAt} count={openTaskCount} />}
-  </div>;
+/** A member's first name (or the start of their email) for tight spots. */
+export function memberFirstName(members: readonly CrmMember[], userId: string | null | undefined): string {
+  const name = memberName(members, userId);
+  return name.split(/[\s@]+/)[0] || name;
 }
 
 /** The row fields the pipelines work adds (see CrmActionRowPipelineFields), read defensively. */
@@ -157,7 +141,7 @@ export function pipelineFieldsOf(action: Data) {
     pipelineId: action.pipelineId ? String(action.pipelineId) : record.pipelineId ? String(record.pipelineId) : null,
     ownerUserId: action.ownerUserId ? String(action.ownerUserId) : record.ownerUserId ? String(record.ownerUserId) : null,
     openTaskCount: Number(action.openTaskCount ?? 0),
-    nextTask: task.title && task.dueAt ? { title: String(task.title), dueAt: String(task.dueAt) } : null,
+    nextTask: task.title && task.dueAt ? { id: task.id ? String(task.id) : "", title: String(task.title), dueAt: String(task.dueAt) } : null,
   };
 }
 
