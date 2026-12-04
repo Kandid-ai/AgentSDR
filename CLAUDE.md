@@ -537,11 +537,12 @@ stands for; `rec:` recordings matching neither — keyset-paged on (start, entry
 id) with per-tab counts (`/api/meetings/log`). `logLinks.ts` links / unlinks
 (every copy of the event; recordings via `linkRecordingToRecord`; unlink
 cancels a Google meeting made from it and is refused once its outcome is
-answered; Cal.com bookings never move). `notes.ts`: after a new recording is
-processed (background, one at a time, `PAUSE_MEETING_NOTES`), on link when
-notes lacked that lead (`ai_notes_record_id`), on Regenerate and by
-`scripts/generate-meeting-notes.ts`: Fathom transcript once (kept trimmed in
-`transcript_text`), prompt `meetings/call-notes`, one structured call traced
+answered; Cal.com bookings never move). `notes.ts`: on click ("Write notes" /
+"Rewrite notes") and by `scripts/generate-meeting-notes.ts`; automatically
+after a new recording or on link only with `MEETING_NOTES_AUTO=on` (off by
+default, for tokens; `PAUSE_MEETING_NOTES` stops it). Input is Fathom's
+summary and action items; the transcript (read once, ≤ 12k characters, in
+`transcript_text`) only for a call without a summary. Prompt `meetings/call-notes`, one structured call traced
 `meeting-call-notes`; `notesRules.ts` keeps only offered stages (forward /
 sideways / hand-off pipeline, never Do Not Contact), known deal fields with
 valid values, ≤ 6 steps. Apply: tasks, stage (changeRecordStage /

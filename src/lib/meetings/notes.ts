@@ -17,9 +17,9 @@ import "server-only";
  * When: in the background after a new (not historical) recording is
  * processed (recordings.ts), when a meeting is linked to a lead and its notes
  * were written without that lead (log links), on "Regenerate", and by
- * scripts/generate-meeting-notes.ts. Background work runs one at a time per
- * process and never fails its caller. `PAUSE_MEETING_NOTES=true` stops the
- * background part.
+ * scripts/generate-meeting-notes.ts. The two automatic triggers run only with
+ * MEETING_NOTES_AUTO=on (off by default: notes on click, for tokens). Background
+ * work runs one at a time per process and never fails its caller.
  *
  * Applying: our own next steps become tasks (createRecordTask, due today +
  * dueInDays at 10:00 organization time), the stage goes through the person's
@@ -380,8 +380,14 @@ export async function generateRecordingNotes(recordingId: string, now: Date = ne
 let backgroundChain: Promise<void> = Promise.resolve();
 const backgroundQueued = new Set<string>();
 
+/**
+ * Notes are written on click by default (tokens): the automatic writing after
+ * a new recording or a link runs only with MEETING_NOTES_AUTO=on, and
+ * PAUSE_MEETING_NOTES=true stops it even then. "Write notes" / "Rewrite
+ * notes" (the notes route) and the backfill script always run.
+ */
 export function meetingNotesPaused(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.PAUSE_MEETING_NOTES === "true";
+  return env.MEETING_NOTES_AUTO !== "on" || env.PAUSE_MEETING_NOTES === "true";
 }
 
 /**
