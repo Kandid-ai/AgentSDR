@@ -11,7 +11,8 @@ import { parseDealFieldValue, type DealField, type DealFieldValue } from "@/lib/
 import type { MeetingNoteNextStep, MeetingNotes, MeetingNotesApplyRequest, MeetingNotesSuggestedField, MeetingNotesSuggestedStage } from "./types";
 
 /** The transcript the model reads, at most (start and end kept). */
-export const TRANSCRIPT_MAX_CHARS = 40_000;
+/** Only for a call without a Fathom summary (notes.ts); kept small for tokens. */
+export const TRANSCRIPT_MAX_CHARS = 12_000;
 export const NEXT_STEPS_MAX = 6;
 export const NOTES_LIST_MAX = 8;
 export const NOTES_ITEM_MAX = 300;
@@ -21,7 +22,7 @@ export const NEXT_STEP_TITLE_MAX = 200;
 export const DEFAULT_STEP_DUE_DAYS = 2;
 export const STEP_DUE_DAYS_MAX = 365;
 /** The lead's recent messages the model is shown, and how much of each. */
-export const NOTES_MESSAGES_MAX = 10;
+export const NOTES_MESSAGES_MAX = 5;
 export const NOTES_MESSAGE_EXCERPT_CHARS = 600;
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string };

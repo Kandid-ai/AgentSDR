@@ -300,7 +300,10 @@ export async function generateRecordingNotes(recordingId: string, now: Date = ne
   let recording = await loadRecording(recordingId);
   await updateRecording(recording.id, { aiNotesStatus: "pending", aiNotesError: null });
   try {
-    const transcript = await transcriptOf(recording);
+    // Tokens: Fathom's summary and action items already digest the call, so
+    // the transcript (≈10× the size) is read and sent only for a call that
+    // has no summary.
+    const transcript = recording.summaryMarkdown?.trim() ? null : await transcriptOf(recording);
     recording = await loadRecording(recordingId);
     if (!transcript && !recording.summaryMarkdown?.trim() && !recording.actionItems.length) {
       await updateRecording(recording.id, { aiNotesStatus: "skipped", aiNotesError: "Fathom has no transcript or summary for this call", aiNotesAt: now });
