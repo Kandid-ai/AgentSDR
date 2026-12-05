@@ -19,6 +19,7 @@ import {
 } from "./repository";
 import { draftInOrg, lockCrmRecord } from "./records";
 import { describeMeetingAction } from "./calendar";
+import { draftReferralsFrom } from "./draftReferrals";
 import {
   openMeetingStartAtInTransaction,
   releaseStepRunDraftLinks,
@@ -34,6 +35,7 @@ import {
   crmDraftKnowledgeCitations,
   crmDrafts,
   crmRecords,
+  crmReferrals,
   crmSequenceRuns,
   crmSequences,
   crmSequenceStepRuns,
@@ -71,6 +73,37 @@ async function withDraftCalendar(prepared: PreparedDraft): Promise<PreparedDraft
     attendeeEmail: prepared.promptInput.person.email ?? null,
   });
   return calendar ? { ...prepared, calendar, promptInput: { ...prepared.promptInput, calendar: calendar.calendar } } : prepared;
+}
+
+/**
+ * The people the reply being answered pointed us to (crm_referrals read from
+ * the record's latest inbound message, not dismissed), for the immediate
+ * reply only: it goes to the referrer, thanks them and asks for what is
+ * missing to reach the new contact (draftReferrals.ts). A follow-up does not
+ * repeat that. Read fresh each time, so a regenerate after a person filled
+ * in an email no longer asks for it.
+ */
+async function withDraftReferrals(prepared: PreparedDraft): Promise<PreparedDraft> {
+  if (prepared.promptInput.sequenceStep.stepType !== "reply") return prepared;
+  const rows = await db.select({
+    name: crmReferrals.name,
+    email: crmReferrals.email,
+    phone: crmReferrals.phone,
+    linkedinUrl: crmReferrals.linkedinUrl,
+    role: crmReferrals.role,
+    companyName: crmReferrals.companyName,
+    anonymous: crmReferrals.anonymous,
+    status: crmReferrals.status,
+  }).from(crmReferrals)
+    .innerJoin(crmRecords, eq(crmRecords.id, crmReferrals.crmRecordId))
+    .where(and(
+      inOrg(crmRecords),
+      eq(crmRecords.id, prepared.draft.crmRecordId),
+      eq(crmReferrals.sourceMessageId, crmRecords.latestInboundMessageId),
+    ))
+    .orderBy(asc(crmReferrals.createdAt));
+  const referrals = draftReferralsFrom(rows);
+  return referrals.length ? { ...prepared, promptInput: { ...prepared.promptInput, referrals } } : prepared;
 }
 
 function scalarAttributes(raw: Record<string, unknown> | null | undefined) {
@@ -667,7 +700,7 @@ export async function generateFallbackDraft(
 ): Promise<CrmDraft | null> {
   const loaded = await withCrmTransaction((tx) => loadFallbackDraftContext(tx, recordId, scheduled));
   if (!loaded) return null;
-  const prepared = await withDraftCalendar(loaded);
+  const prepared = await withDraftCalendar(await withDraftReferrals(loaded));
   try {
     const generated = await generateCrmDraft({ ...prepared.promptInput, revision, trace: draftTrace(prepared) }, dependencies);
     return await finishGeneratedDraft(prepared, generated);
@@ -712,7 +745,7 @@ export async function generateDraftForStep(
   const loaded = await withCrmTransaction((tx) => loadDraftContext(tx, stepRunId, regenerating));
   let prepared = loaded;
   try {
-    prepared = await withDraftCalendar(loaded);
+    prepared = await withDraftCalendar(await withDraftReferrals(loaded));
     const generated = await generateCrmDraft({ ...prepared.promptInput, revision, trace: draftTrace(prepared) }, dependencies);
     return await finishGeneratedDraft(prepared, generated, { personRequested: regenerating });
   } catch (error) {

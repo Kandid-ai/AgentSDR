@@ -416,6 +416,14 @@ them, and stop their outreach; a colleague merely copied in still joins the
 lead's conversation. `scripts/e2e/referral-campaign-thread.ts`
 proves it.
 
+A referring reply still gets its own reply draft, TO THE REFERRER, shown
+under the referral box in Action required. Referrals are read before the
+classification commits (`handlers.ts`), so the immediate reply's prompt gets
+`referrals` (`draftReferrals.ts`, via `withDraftReferrals` in `drafts.ts`):
+who was referred, what we know and what is `missing` (email / phone). The
+writer thanks them, asks only for what is missing, and does not address the
+referred person (the campaign does) unless they are copied in on the thread.
+
 **Several pipelines, owners, tasks** (`docs/crm/multi-pipeline-plan.md`).
 An organization has ordered pipelines (`crm_pipelines.position`); replies land
 in the default one. A person's ONE record moves between pipelines as the same

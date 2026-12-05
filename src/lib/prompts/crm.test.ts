@@ -7,7 +7,7 @@ const fill = (name: keyof typeof CRM_PROMPTS, variables: Parameters<typeof fillP
 describe("CRM prompts", () => {
   test("each uses only the variables the code passes", () => {
     const passed: Record<keyof typeof CRM_PROMPTS, string[]> = {
-      "crm/draft-system": ["booking_link", "calendar", "instructions"],
+      "crm/draft-system": ["booking_link", "calendar", "instructions", "referrals"],
       "crm/draft-channel-rules": ["email", "linkedin", "whatsapp"],
       "crm/draft-user": ["context_json", "revision"],
       "crm/draft-tool": [],
@@ -60,6 +60,15 @@ describe("CRM prompts", () => {
     expect(withCalendar).toContain("writing exactly {{meeting_link}}");
     expect(withCalendar).toContain("unless the person already named or agreed a time");
     expect(withCalendar).not.toContain("{{#");
+  });
+
+  test("the referral rules appear only when the reply referred someone", () => {
+    const plain = fill("crm/draft-system", { instructions: null });
+    const referred = fill("crm/draft-system", { instructions: null, referrals: true });
+    expect(plain).not.toContain("referrals lists");
+    expect(referred).toContain("referrals lists the people the person's latest message points us to");
+    expect(referred).toContain("never ask for a detail that is already known");
+    expect(referred).not.toContain("{{#");
   });
 
   test("the channel rules hold only the chosen channel's lines", () => {

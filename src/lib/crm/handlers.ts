@@ -271,9 +271,8 @@ async function recordClassificationFailure(messageId: string, error: unknown) {
 }
 
 /**
- * After a reply is classified: read it for people it points us to
- * (referralExtract.ts). Runs once the classification has committed and
- * swallows every error — a referral that is missed can be added by hand, a
+ * Once a reply is classified, before that is stored: read it for people it
+ * points us to (referralExtract.ts). Swallows every error — a referral that is missed can be added by hand, a
  * classification that fails because of one cannot be undone.
  */
 async function extractReferralsQuietly(messageId: string, subcategoryKey: string | null): Promise<void> {
@@ -299,6 +298,19 @@ export async function handleClassificationJob(
       ...context.input,
       trace: { metadata: { crmRecordId: context.recordId, conversationId: context.conversationId, messageId: job.entityId, crmJobId: job.id } },
     }, dependencies);
+    // Read the contacts the reply names BEFORE the classification commits:
+    // committing queues the reply's draft, and the draft is told who was
+    // referred and what is missing to reach them (drafts.ts withDraftReferrals),
+    // so it can thank the referrer and ask for an email or number. Whether the
+    // classification applies or is held for review, the contact is worth a
+    // person's look. Stores nothing on the record the classification checks
+    // (no context version), so it cannot make this job stale.
+    if (!context.dncIntent) {
+      await extractReferralsQuietly(
+        job.entityId,
+        context.input.subcategories.find((subcategory) => subcategory.id === result.subcategoryId)?.key ?? null,
+      );
+    }
     await withCrmTransaction(async (tx) => {
       const appliedResult = await recordAiClassificationInTransaction(tx, {
         recordId: context.recordId,
@@ -419,14 +431,6 @@ export async function handleClassificationJob(
         payload: firstStep ? { stepRunId: firstStep.id } : { recordId: current.id },
       });
     });
-    // Whether the classification applied or is held for review, the contact
-    // the reply names is worth a person's look.
-    if (!context.dncIntent) {
-      await extractReferralsQuietly(
-        job.entityId,
-        context.input.subcategories.find((subcategory) => subcategory.id === result.subcategoryId)?.key ?? null,
-      );
-    }
   } catch (error) {
     if (!(error instanceof PermanentCrmJobError)) await recordClassificationFailure(job.entityId, error);
     throw error;

@@ -1029,6 +1029,21 @@ function ActionRow({ action, categories, busy, editing, pipeline, columns, dealF
   };
   const sendTitle = sendable ? "Send this draft as written" : "This draft cannot be sent as-is; edit it first";
   const companyColumn = columns.includes("company");
+  // Hover the text for the whole draft (with Edit and Send there too).
+  const draftPreview = <HoverPreview
+    className="min-w-0"
+    title={String(row.draft.subject ?? "").trim() || (row.draftFull ? "Draft reply" : "")}
+    meta={row.draftState.label}
+    body={row.draftFull}
+    disabled={editing}
+    onActivate={editable ? onToggleEdit : undefined}
+    actions={editable && <>
+      <button type="button" className={cn(secondaryButtonClass, "h-8")} onClick={onToggleEdit}><RiPencilLine className="size-4" aria-hidden="true" />{editing ? "Close editor" : "Edit"}</button>
+      <button type="button" className={cn(primaryButtonClass, "h-8")} disabled={!sendable} onClick={() => sendDraft(row, onMutate)} title={sendTitle}><RiSendPlaneLine className="size-4" aria-hidden="true" />Send</button>
+    </>}
+    >
+    <DraftSummary row={row} />
+  </HoverPreview>;
 
   const cell = (key: ListColumnKey) => {
     if (!isStaticListColumnKey(key)) {
@@ -1061,20 +1076,12 @@ function ActionRow({ action, categories, busy, editing, pipeline, columns, dealF
         {/* Hover the text for the whole draft (with Edit and Send there too);
             the same two actions float in at the cell's end while the row is
             hovered or focused, so a ready draft is one click from sent. */}
-        {row.referral?.status === "pending" ? <ReferralRowTools referral={row.referral} href={href} busy={busy} onMutate={onMutate} /> : row.dueMeeting ? <MeetingOutcomeTools recordId={id} meeting={row.dueMeeting} busy={busy} onMutate={onMutate} /> : <HoverPreview
-          className="min-w-0"
-          title={String(row.draft.subject ?? "").trim() || (row.draftFull ? "Draft reply" : "")}
-          meta={row.draftState.label}
-          body={row.draftFull}
-          disabled={editing}
-          onActivate={editable ? onToggleEdit : undefined}
-          actions={editable && <>
-            <button type="button" className={cn(secondaryButtonClass, "h-8")} onClick={onToggleEdit}><RiPencilLine className="size-4" aria-hidden="true" />{editing ? "Close editor" : "Edit"}</button>
-            <button type="button" className={cn(primaryButtonClass, "h-8")} disabled={!sendable} onClick={() => sendDraft(row, onMutate)} title={sendTitle}><RiSendPlaneLine className="size-4" aria-hidden="true" />Send</button>
-          </>}
-        >
-          <DraftSummary row={row} />
-        </HoverPreview>}
+        {/* A referral's box comes first; the reply drafted to the referrer
+            (thanks, and asking for a missing email or number) sits under it. */}
+        {row.referral?.status === "pending" ? <div className="space-y-2">
+          <ReferralRowTools referral={row.referral} href={href} busy={busy} onMutate={onMutate} />
+          {row.draftReply && <div className="border-t border-stroke-soft-200 pt-2">{draftPreview}</div>}
+        </div> : row.dueMeeting ? <MeetingOutcomeTools recordId={id} meeting={row.dueMeeting} busy={busy} onMutate={onMutate} /> : draftPreview}
         {editable && !editing && <div data-row-tools className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1 rounded-lg bg-bg-white-0 p-1 opacity-0 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100">
           <Button.Root variant="neutral" mode="ghost" size="xxsmall" onClick={onToggleEdit} aria-label={`Edit the draft to ${row.name}`} title="Edit the draft here"><Button.Icon as={RiPencilLine} /></Button.Root>
           <Button.Root variant="primary" mode="filled" size="xxsmall" disabled={!sendable} onClick={() => sendDraft(row, onMutate)} aria-label={`Send the draft to ${row.name}`} title={sendTitle}><Button.Icon as={RiSendPlaneFill} />Send</Button.Root>
@@ -1378,8 +1385,12 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
       <ReplyQuote row={row} lines={2} />
     </HoverPreview>}
 
-    {row.referral?.status === "pending" ? <div className="mt-3 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200"><ReferralRowTools referral={row.referral} href={href} busy={busy} onMutate={onMutate} /></div>
-    : row.dueMeeting ? <div className="mt-3 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200"><MeetingOutcomeTools recordId={id} meeting={row.dueMeeting} busy={busy} onMutate={onMutate} /></div>
+    {row.referral?.status === "pending" && <div className="mt-3 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200"><ReferralRowTools referral={row.referral} href={href} busy={busy} onMutate={onMutate} /></div>}
+
+    {/* Under a referral, the reply drafted to the referrer (thanks, and
+        asking for a missing email or number) still shows. */}
+    {row.referral?.status === "pending" && !row.draftReply ? null
+    : row.dueMeeting && row.referral?.status !== "pending" ? <div className="mt-3 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200"><MeetingOutcomeTools recordId={id} meeting={row.dueMeeting} busy={busy} onMutate={onMutate} /></div>
       : !show("draft") ? null
       : row.draftReply ? <div className="mt-3 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200">
       <HoverPreview

@@ -9,6 +9,7 @@ import { codeTemplates, type PromptTemplates } from "@/lib/prompts/templates";
 import { resolveTemplates } from "@/lib/prompts/templates.server";
 import { crmChannelLabel } from "../channels";
 import type { DraftCalendar, DraftMeetingOutput } from "../calendar";
+import type { DraftReferral } from "../draftReferrals";
 import type { CrmChannel } from "../schema";
 import type {
   ClassificationCompanyProfile,
@@ -131,6 +132,12 @@ export type DraftPromptInput = {
    * the model opens by referring to the earlier exchange on `from`.
    */
   switchedChannel?: { from: CrmChannel; to: CrmChannel } | null;
+  /**
+   * People the message this draft answers pointed us to (crm_referrals, not
+   * dismissed; src/lib/crm/draftReferrals.ts). The draft still goes to the
+   * person who referred us: it thanks them and asks for what is missing.
+   */
+  referrals?: readonly DraftReferral[] | null;
 };
 
 /** What the caller adds to the draft's Langfuse trace (record ids; never secrets). */
@@ -467,6 +474,7 @@ export function buildDraftPrompt(input: DraftPromptInput, templates: DraftTempla
   if (input.now) snapshot.now = { ...input.now };
   if (input.meeting) snapshot.meeting = { ...input.meeting };
   if (input.calendar) snapshot.calendar = input.calendar;
+  if (input.referrals?.length) snapshot.referrals = input.referrals.map((referral) => ({ ...referral }));
   if (input.switchedChannel && input.switchedChannel.from !== input.switchedChannel.to) {
     if (input.switchedChannel.to !== input.channel) throw new Error("CRM draft switchedChannel.to must be the draft's channel");
     snapshot.switchedChannel = { from: input.switchedChannel.from, to: input.switchedChannel.to };
@@ -493,7 +501,7 @@ export function buildDraftPrompt(input: DraftPromptInput, templates: DraftTempla
   }
 
   return {
-    systemPrompt: fillPrompt(templates["crm/draft-system"], { instructions: input.instructions?.trim(), booking_link: Boolean(input.bookingLink), calendar: Boolean(input.calendar) }),
+    systemPrompt: fillPrompt(templates["crm/draft-system"], { instructions: input.instructions?.trim(), booking_link: Boolean(input.bookingLink), calendar: Boolean(input.calendar), referrals: Boolean(input.referrals?.length) }),
     userPrompt: fillPrompt(templates["crm/draft-user"], {
       revision: Boolean(revision),
       context_json: JSON.stringify(snapshot, null, 2),

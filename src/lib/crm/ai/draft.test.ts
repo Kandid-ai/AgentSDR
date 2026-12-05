@@ -329,6 +329,27 @@ describe("CRM draft on the person's other channel", () => {
   });
 });
 
+describe("CRM draft referrals", () => {
+  const referral = {
+    name: "Asha Rao", role: "Head of Growth", company: "Acme", known: [], missing: ["email", "phone"],
+    referrerAnonymous: false, outreach: "not_started",
+  } as const;
+
+  test("the snapshot names who was referred and what is missing, and the prompt says to ask the referrer", () => {
+    const prompt = buildDraftPrompt(fixture({ referrals: [{ ...referral, known: [], missing: ["email", "phone"] }] }));
+    assert.deepEqual(prompt.snapshot.referrals, [{ ...referral, known: [], missing: ["email", "phone"] }]);
+    assert.match(prompt.systemPrompt, /write to the person who referred us/);
+    assert.match(prompt.systemPrompt, /never ask for a detail that is already known/);
+  });
+
+  test("without referrals nothing changes", () => {
+    const base = buildDraftPrompt(fixture());
+    assert.equal("referrals" in base.snapshot, false);
+    assert.equal(buildDraftPrompt(fixture({ referrals: [] })).systemPrompt, base.systemPrompt);
+    assert.doesNotMatch(base.systemPrompt, /referrals lists/);
+  });
+});
+
 describe("CRM draft booking link", () => {
   test("tells the model to write the literal {{booking_link}} only when the organization has a booking page", () => {
     const base = buildDraftPrompt(fixture()).systemPrompt;
