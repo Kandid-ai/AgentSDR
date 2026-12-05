@@ -149,7 +149,12 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
   };
 
   const selected = REFERRAL_CHANNELS.filter((channel) => referralChannelAvailable(referral, channel) && !off[channel] && chosen[channel]);
+  // Only a name (e.g. "reach out to Harshini"): no channel can start until a detail is added, so ask for one in place.
+  const reachable = REFERRAL_CHANNELS.some((channel) => referralChannelAvailable(referral, channel));
   const label = referralLabel(referral);
+  const startEditing = () => { setFields(fieldsOf(referral)); setError(""); setEditing(true); };
+  const setDetail = (key: "email" | "phone" | "linkedinUrl") => (event: React.ChangeEvent<HTMLInputElement>) => setFields((current) => ({ ...current, [key]: event.target.value }));
+  const hasDetail = Boolean(fields.email.trim() || fields.phone.trim() || fields.linkedinUrl.trim());
   const start = () => void run(async () => {
     const channels: Partial<Record<ReferralChannel, string>> = {};
     for (const channel of selected) channels[channel] = chosen[channel];
@@ -171,7 +176,7 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
           <ReferralChips referral={referral} />
           {referral.anonymous && <p className="text-paragraph-xs text-warning-base">Asked not to be named to them.</p>}
         </div>
-        {!editing && <button type="button" className={cn(secondaryButtonClass, "h-7 px-2 text-label-xs")} onClick={() => { setFields(fieldsOf(referral)); setEditing(true); }}><RiPencilLine className="size-3.5" aria-hidden="true" />Edit</button>}
+        {!editing && <button type="button" className={cn(secondaryButtonClass, "h-7 px-2 text-label-xs")} onClick={startEditing}><RiPencilLine className="size-3.5" aria-hidden="true" />Edit</button>}
       </div>
       {referral.context && <p className="border-l-2 border-stroke-soft-200 pl-2.5 text-paragraph-xs italic text-text-sub-600">&ldquo;{referral.context}&rdquo;</p>}
 
@@ -183,6 +188,15 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
             <button type="button" disabled={busy} className={cn(secondaryButtonClass, "h-8")} onClick={() => { setEditing(false); setError(""); }}>Cancel</button>
           </div>
         </>
+      ) : !reachable ? (
+        <div className="space-y-2 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200">
+          <p className="text-paragraph-xs text-text-sub-600">No way to reach {label} yet. Add an email, phone or LinkedIn, or ask {referrerFirst} for one in your reply.</p>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <input className={inputClass} placeholder="Email" aria-label="Email" type="email" value={fields.email} onChange={setDetail("email")} />
+            <input className={inputClass} placeholder="Phone" aria-label="Phone" value={fields.phone} onChange={setDetail("phone")} />
+            <input className={inputClass} placeholder="LinkedIn URL" aria-label="LinkedIn URL" value={fields.linkedinUrl} onChange={setDetail("linkedinUrl")} />
+          </div>
+        </div>
       ) : (
         <div className="space-y-2 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200">
           {targetsError && <p className="text-paragraph-xs text-error-base">{targetsError}</p>}
@@ -212,7 +226,11 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
                     <option value="">{!targets ? "Loading campaigns…" : options.length ? "No campaign" : "No campaigns available"}</option>
                     {options.map((target) => <option key={target.id} value={target.id}>{target.name}{target.status ? ` (${target.status})` : ""}</option>)}
                   </select>
-                ) : <span className="text-paragraph-xs text-text-sub-600">Needs {channel === "email" ? "an email" : channel === "linkedin" ? "a LinkedIn URL" : "a phone number"}</span>}
+                ) : (
+                  <button type="button" className="justify-self-start text-paragraph-xs text-text-sub-600 underline-offset-2 hover:text-text-strong-950 hover:underline" onClick={startEditing}>
+                    Add {channel === "email" ? "an email" : channel === "linkedin" ? "a LinkedIn URL" : "a phone number"}
+                  </button>
+                )}
                 {checked && channel === "email" && emailOptions && (emailOptions.mailbox || emailOptions.threadSubject || emailOptions.referrerEmail) && (
                   <div className="col-start-2 space-y-1">
                     {emailOptions.mailbox && (
@@ -272,11 +290,17 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
       {error && <p role="alert" className="text-paragraph-xs text-error-base">{error}</p>}
       {!editing && (
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" disabled={busy || !selected.length} className={primaryButtonClass} onClick={start}>
-            <RiSendPlaneLine className="size-4" aria-hidden="true" />Start outreach to {label}
-          </button>
+          {reachable ? (
+            <button type="button" disabled={busy || !selected.length} className={primaryButtonClass} onClick={start}>
+              <RiSendPlaneLine className="size-4" aria-hidden="true" />Start outreach to {label}
+            </button>
+          ) : (
+            <button type="button" disabled={busy || !hasDetail} className={primaryButtonClass} onClick={save}>
+              <RiCheckLine className="size-4" aria-hidden="true" />Save details
+            </button>
+          )}
           <button type="button" disabled={busy} className={dangerButtonClass} onClick={dismiss}><RiCloseCircleLine className="size-4" aria-hidden="true" />Dismiss</button>
-          {!selected.length && <span className="text-paragraph-xs text-text-sub-600">Pick a campaign for at least one channel.</span>}
+          {reachable && !selected.length && <span className="text-paragraph-xs text-text-sub-600">Pick a campaign for at least one channel.</span>}
         </div>
       )}
     </div>

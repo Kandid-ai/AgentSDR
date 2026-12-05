@@ -290,10 +290,12 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
     >
       <div className="contents xl:-mr-2 xl:flex xl:min-h-0 xl:flex-col xl:gap-5 xl:overflow-y-auto xl:overscroll-contain xl:pr-2">
       {/* The column's first screen: who, where they stand and the reply,
-          exactly the column's height (never under 34rem), so the reply gets
+          at least the column's height (never under 34rem), so the reply gets
           what is left and its own body scrolls with Approve & send pinned.
-          Meetings and calls start below, a scroll away. */}
-      <div className="contents xl:flex xl:h-full xl:min-h-[34rem] xl:shrink-0 xl:flex-col xl:gap-5">
+          The reply never gets less than 26rem: a tall referral card above it
+          once squeezed the draft down to its header, so the screen grows and
+          the column scrolls instead. Meetings and calls start below. */}
+      <div className="contents xl:flex xl:min-h-[max(34rem,100%)] xl:shrink-0 xl:flex-col xl:gap-5">
       <div className="order-1 space-y-4 xl:shrink-0">
       <RecordHeader
         stacked
@@ -333,7 +335,7 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
       />
       </div>
 
-        <div className="order-2 min-w-0 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col">
+        <div className="order-2 min-w-0 xl:flex xl:min-h-[26rem] xl:flex-1 xl:flex-col">
           <ReplyComposer
             record={data}
             personEmail={text(person.email) || null}
