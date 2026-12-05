@@ -110,4 +110,37 @@ export type ReferralTarget = { id: string; name: string; status: string; suggest
 export type ReferralTargetsResponse = Record<ReferralChannel, ReferralTarget[]>;
 
 /** On an Action required row (`referral` field) and in the record workspace (`referrals`). */
-export type ReferralSummary = Pick<Referral, "id" | "name" | "email" | "phone" | "linkedinUrl" | "role" | "status">;
+export type ReferralSummary = Pick<Referral, "id" | "name" | "email" | "phone" | "linkedinUrl" | "role" | "status"> & {
+  /** On an Action required row: how many referrals on the record are pending, this one included (a reply may copy in several people). */
+  pendingCount?: number;
+};
+
+/**
+ * Starting several referrals at once ("Start outreach to all"): the channels
+ * and email options chosen for one, cut down to what another referral allows.
+ * Null when none of the chosen channels can reach it (a name-only referral
+ * stays pending for its own details).
+ */
+export function referralStartFor(
+  referral: Pick<Referral, "email" | "phone" | "linkedinUrl" | "emailOptions">,
+  channels: Partial<Record<ReferralChannel, string>>,
+  email: ReferralEmailChoice | undefined,
+): ReferralStartRequest | null {
+  const usable: Partial<Record<ReferralChannel, string>> = {};
+  for (const channel of REFERRAL_CHANNELS) {
+    const campaignId = channels[channel];
+    if (campaignId && referralChannelAvailable(referral, channel)) usable[channel] = campaignId;
+  }
+  if (!Object.keys(usable).length) return null;
+  if (!usable.email || !email) return { channels: usable };
+  const options = referral.emailOptions ?? null;
+  return {
+    channels: usable,
+    email: {
+      sameMailbox: email.sameMailbox && Boolean(options?.mailbox),
+      sameThread: email.sameThread && Boolean(options?.threadSubject),
+      ccReferrer: email.ccReferrer && Boolean(options?.referrerEmail),
+      bccReferrer: email.bccReferrer && Boolean(options?.referrerEmail),
+    },
+  };
+}

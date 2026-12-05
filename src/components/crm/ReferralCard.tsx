@@ -9,6 +9,7 @@ import {
   REFERRAL_CHANNELS,
   REFERRAL_CHANNEL_LABELS,
   referralChannelAvailable,
+  referralStartFor,
   type Referral,
   type ReferralChannel,
   type ReferralChannelResult,
@@ -91,12 +92,15 @@ function ResultLine({ channel, result }: { channel: ReferralChannel; result: Ref
   );
 }
 
-function PendingReferral({ referral, targets, targetsError, onChanged }: {
+function PendingReferral({ referral, others, targets, targetsError, onChanged }: {
   referral: Referral;
+  /** The record's other pending referrals (e.g. everyone a reply copied in): started with this one's choices when ticked. */
+  others: Referral[];
   targets: ReferralTargetsResponse | null;
   targetsError: string;
   onChanged: (message: string) => void;
 }) {
+  const [withOthers, setWithOthers] = useState(true);
   const [editing, setEditing] = useState(false);
   const [fields, setFields] = useState<Fields>(() => fieldsOf(referral));
   const [chosen, setChosen] = useState<Partial<Record<ReferralChannel, string>>>({});
@@ -155,13 +159,37 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
   const startEditing = () => { setFields(fieldsOf(referral)); setError(""); setEditing(true); };
   const setDetail = (key: "email" | "phone" | "linkedinUrl") => (event: React.ChangeEvent<HTMLInputElement>) => setFields((current) => ({ ...current, [key]: event.target.value }));
   const hasDetail = Boolean(fields.email.trim() || fields.phone.trim() || fields.linkedinUrl.trim());
+  const channelsChosen: Partial<Record<ReferralChannel, string>> = {};
+  for (const channel of selected) channelsChosen[channel] = chosen[channel];
+  // The others these choices can reach; a name-only one waits for its own details.
+  const alongside = others.filter((other) => referralStartFor(other, channelsChosen, emailChoice) !== null);
+  const together = withOthers && alongside.length > 0;
   const start = () => void run(async () => {
-    const channels: Partial<Record<ReferralChannel, string>> = {};
-    for (const channel of selected) channels[channel] = chosen[channel];
-    const body: ReferralStartRequest = channels.email ? { channels, email: emailChoice } : { channels };
+    const body: ReferralStartRequest = channelsChosen.email ? { channels: channelsChosen, email: emailChoice } : { channels: channelsChosen };
     const response = await crmFetch<ReferralStartResponse>(`/referrals/${referral.id}/start`, { method: "POST", body: JSON.stringify(body) });
-    const failed = Object.values(response.results).filter((result) => result?.outcome === "failed").length;
-    return failed ? `Outreach to ${label} started, ${failed} channel${failed === 1 ? "" : "s"} failed` : `Outreach to ${label} started`;
+    let failed = Object.values(response.results).filter((result) => result?.outcome === "failed").length;
+    if (!together) return failed ? `Outreach to ${label} started, ${failed} channel${failed === 1 ? "" : "s"} failed` : `Outreach to ${label} started`;
+    // One at a time, each on its own: one refused never stops the rest.
+    const refused: string[] = [];
+    let started = 1;
+    for (const other of alongside) {
+      const otherBody = referralStartFor(other, channelsChosen, emailChoice);
+      if (!otherBody) continue;
+      try {
+        const result = await crmFetch<ReferralStartResponse>(`/referrals/${other.id}/start`, { method: "POST", body: JSON.stringify(otherBody) });
+        started += 1;
+        failed += Object.values(result.results).filter((value) => value?.outcome === "failed").length;
+      } catch (cause) {
+        refused.push(`${referralLabel(other)}: ${errorMessage(cause)}`);
+      }
+    }
+    const waiting = others.length - alongside.length;
+    return [
+      `Outreach started to ${started} referred ${started === 1 ? "person" : "people"}`,
+      failed ? `${failed} channel${failed === 1 ? "" : "s"} failed` : "",
+      refused.length ? `not started: ${refused.join("; ")}` : "",
+      waiting ? `${waiting} still need${waiting === 1 ? "s" : ""} a contact detail` : "",
+    ].filter(Boolean).join(", ");
   });
   const dismiss = () => void run(async () => {
     await crmFetch<Referral>(`/referrals/${referral.id}/dismiss`, { method: "POST", body: "{}" });
@@ -292,7 +320,7 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
         <div className="flex flex-wrap items-center gap-2">
           {reachable ? (
             <button type="button" disabled={busy || !selected.length} className={primaryButtonClass} onClick={start}>
-              <RiSendPlaneLine className="size-4" aria-hidden="true" />Start outreach to {label}
+              <RiSendPlaneLine className="size-4" aria-hidden="true" />{together ? `Start outreach to all ${alongside.length + 1}` : `Start outreach to ${label}`}
             </button>
           ) : (
             <button type="button" disabled={busy || !hasDetail} className={primaryButtonClass} onClick={save}>
@@ -302,6 +330,12 @@ function PendingReferral({ referral, targets, targetsError, onChanged }: {
           <button type="button" disabled={busy} className={dangerButtonClass} onClick={dismiss}><RiCloseCircleLine className="size-4" aria-hidden="true" />Dismiss</button>
           {reachable && !selected.length && <span className="text-paragraph-xs text-text-sub-600">Pick a campaign for at least one channel.</span>}
         </div>
+      )}
+      {!editing && reachable && alongside.length > 0 && (
+        <label className="flex items-start gap-2 text-paragraph-xs text-text-strong-950">
+          <input type="checkbox" className="mt-0.5" checked={withOthers} onChange={(event) => setWithOthers(event.target.checked)} />
+          <span>Also start {alongside.map(referralLabel).join(", ")} <span className="text-text-sub-600">with these campaigns and email settings, each as their own lead</span></span>
+        </label>
       )}
     </div>
   );
@@ -378,13 +412,13 @@ export function ReferralCard({ recordId, referrals, onChanged }: { recordId: str
     <Frame>
       <FrameHeader
         title="Referrals"
-        description={hasPending ? "Someone this lead pointed us to." : undefined}
+        description={hasPending ? (referrals.filter((referral) => referral.status === "pending").length > 1 ? "People this lead pointed us to." : "Someone this lead pointed us to.") : undefined}
         actions={!adding ? <button type="button" className={cn(secondaryButtonClass, "h-7 px-2 text-label-xs")} onClick={() => setAdding(true)}><RiAddLine className="size-3.5" aria-hidden="true" />Add referral</button> : undefined}
       />
       <FramePanel className="divide-y divide-stroke-soft-200 p-0 sm:p-0">
         {adding && <AddReferralForm recordId={recordId} onDone={done} onCancel={() => setAdding(false)} />}
         {referrals.map((referral) => referral.status === "pending"
-          ? <PendingReferral key={referral.id} referral={referral} targets={targets} targetsError={targetsError} onChanged={done} />
+          ? <PendingReferral key={referral.id} referral={referral} others={referrals.filter((other) => other.status === "pending" && other.id !== referral.id)} targets={targets} targetsError={targetsError} onChanged={done} />
           : referral.status === "started"
             ? <StartedReferral key={referral.id} referral={referral} />
             : <p key={referral.id} className="flex items-center gap-1.5 px-4 py-2 text-paragraph-xs text-text-soft-400"><RiUserSharedLine className="size-3.5" aria-hidden="true" />{referralLabel(referral)} · referral dismissed</p>)}
@@ -404,14 +438,16 @@ export function ReferralRowTools({ referral, href, busy, onMutate }: {
   onMutate: RowMutation;
 }) {
   const label = referralLabel(referral);
+  // A reply that copies in several people has a referral each; all start from the record.
+  const others = Math.max(0, (referral.pendingCount ?? 1) - 1);
   return (
     <div className="space-y-1.5">
       <div className="min-w-0">
-        <p className="flex items-center gap-1.5 truncate text-label-sm text-text-strong-950"><RiUserSharedLine className="size-4 shrink-0 text-text-soft-400" aria-hidden="true" />{label}</p>
+        <p className="flex items-center gap-1.5 truncate text-label-sm text-text-strong-950"><RiUserSharedLine className="size-4 shrink-0 text-text-soft-400" aria-hidden="true" />{label}{others > 0 && <span className="shrink-0 text-text-sub-600">+{others} more</span>}</p>
         <div className="mt-1"><ReferralChips referral={referral} /></div>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Link href={href} className={cn(primaryButtonClass, "h-8")}>Start outreach</Link>
+        <Link href={href} className={cn(primaryButtonClass, "h-8")}>{others > 0 ? `Start outreach (${others + 1})` : "Start outreach"}</Link>
         <button type="button" disabled={busy} className={dangerButtonClass} onClick={() => void onMutate(`/referrals/${referral.id}/dismiss`, {}, "POST", "Referral dismissed")}>Dismiss</button>
       </div>
     </div>

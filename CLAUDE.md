@@ -416,6 +416,13 @@ them, and stop their outreach; a colleague merely copied in still joins the
 lead's conversation. `scripts/e2e/referral-campaign-thread.ts`
 proves it.
 
+A reply that copies in or names several people has one referral each.
+Starting one can start the others with the same campaigns and email
+settings ("Start outreach to all N", on by default; `referralStartFor`
+in `referralTypes.ts` trims the choice to what each allows, and a
+name-only one stays pending). The Action required row reads "Referral:
+<name> +N".
+
 A referring reply still gets its own reply draft, TO THE REFERRER, shown
 under the referral box in Action required. Referrals are read before the
 classification commits (`handlers.ts`), so the immediate reply's prompt gets

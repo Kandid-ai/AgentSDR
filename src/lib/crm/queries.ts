@@ -420,10 +420,12 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       sql`${crmMeetings.endAt} > now()`,
     ))
     .orderBy(crmMeetings.crmRecordId, asc(crmMeetings.startAt));
-  // The newest referral nobody has decided on, per row (src/lib/crm/referrals.ts).
+  // The newest referral nobody has decided on, per row (src/lib/crm/referrals.ts),
+  // and how many are pending in all: a reply that copies in three people has three.
   const pendingReferralsRead = db.selectDistinctOn([crmReferrals.crmRecordId], {
     recordId: crmReferrals.crmRecordId, id: crmReferrals.id, name: crmReferrals.name, email: crmReferrals.email,
     phone: crmReferrals.phone, linkedinUrl: crmReferrals.linkedinUrl, role: crmReferrals.role, status: crmReferrals.status,
+    pendingCount: sql<number>`(count(*) over (partition by ${crmReferrals.crmRecordId}))::int`,
   }).from(crmReferrals)
     .where(and(inOrg(crmReferrals), inArray(crmReferrals.crmRecordId, pageRecordIds), eq(crmReferrals.status, "pending")))
     .orderBy(crmReferrals.crmRecordId, desc(crmReferrals.createdAt));
@@ -632,7 +634,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       : meetingOutcomeDue && row.group === "meeting_outcome"
       ? fathomActive && !dueMeeting?.recordingId ? "Did they show up? (no recording)" : "Did they show up?"
       : referralPending && referral && row.group === "referral"
-      ? `Referral: ${referral.name || referral.email || referral.phone || referral.linkedinUrl || "new contact"}`
+      ? `Referral: ${referral.name || referral.email || referral.phone || referral.linkedinUrl || "new contact"}${(referral.pendingCount ?? 1) > 1 ? ` +${(referral.pendingCount ?? 1) - 1}` : ""}`
       : classification?.status === "proposed"
         ? "Classification review"
         : draft?.status === "delivery_uncertain"
