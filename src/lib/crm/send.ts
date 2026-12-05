@@ -791,8 +791,12 @@ export async function reconcileDeliveryUncertain(input: {
         updatedAt: now,
       }).where(eq(crmSequenceStepRuns.id, draft.sequenceStepRunId));
     }
-    await tx.update(crmRecords).set({ workflowState: "error", nextActionAt: null, updatedAt: now })
-      .where(eq(crmRecords.id, record.id));
+    // An open record goes to Problems so a person retries the message; a record
+    // closed since the send stays closed: settling a stale attempt must not reopen it.
+    if (record.workflowState !== "closed") {
+      await tx.update(crmRecords).set({ workflowState: "error", nextActionAt: null, updatedAt: now })
+        .where(eq(crmRecords.id, record.id));
+    }
     await appendCrmEvent(tx, {
       personId: record.personId, crmRecordId: record.id, pipelineId: record.pipelineId,
       eventType: "message.delivery_reconciled", actorType: "authenticated_operator", actorRef: input.actorRef,
