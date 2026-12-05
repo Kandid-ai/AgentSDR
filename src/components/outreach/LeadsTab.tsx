@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RiAddLine, RiSearchLine, RiUploadCloud2Line } from "@remixicon/react";
+import { RiAddLine, RiDeleteBinLine, RiSearchLine, RiUploadCloud2Line } from "@remixicon/react";
 
 import * as Avatar from "@/components/alignui/avatar";
 import * as Badge from "@/components/alignui/badge";
 import * as Button from "@/components/alignui/button";
+import * as Checkbox from "@/components/alignui/checkbox";
 import * as Input from "@/components/alignui/input";
+import * as Modal from "@/components/alignui/modal";
 import * as SegmentedControl from "@/components/alignui/segmented-control";
 import * as Table from "@/components/alignui/table";
 import ImportCampaignLeadsModal from "./ImportCampaignLeadsModal";
@@ -17,6 +19,7 @@ import { CHANNEL_META } from "@/components/analytics/theme";
 import { cn } from "@/utils/cn";
 import type { OutreachLeadStatus } from "@/lib/outreach/schema";
 import type { LeadPage } from "@/lib/outreach/campaigns";
+import type { RemoveLeadsResult } from "@/lib/outreach/removeLeads";
 
 const STATUS_COLOR: Record<OutreachLeadStatus, React.ComponentProps<typeof Badge.Root>["color"]> = {
   pending: "gray",
@@ -75,6 +78,15 @@ function snippet(text: string | null, max = 60): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
+/** What the remove call did, in one line for the page. */
+function removeSummary(result: RemoveLeadsResult): string {
+  const parts: string[] = [];
+  if (result.removed) parts.push(`Removed ${result.removed} ${result.removed === 1 ? "lead" : "leads"}.`);
+  if (result.stopped) parts.push(`${result.stopped} already emailed ${result.stopped === 1 ? "stays" : "stay"} with ${result.stopped === 1 ? "its" : "their"} history and will get no more emails.`);
+  if (result.kept) parts.push(`${result.kept} already emailed and finished ${result.kept === 1 ? "was" : "were"} left as ${result.kept === 1 ? "it was" : "they were"}.`);
+  return parts.join(" ") || "Nothing to remove.";
+}
+
 function nextSend(date: Date | string | null): string {
   if (!date) return "—";
   return new Date(date).toLocaleString("en-US", {
@@ -99,6 +111,11 @@ export default function LeadsTab({
   const [showImport, setShowImport] = useState(false);
   const [showPeople, setShowPeople] = useState(false);
   const [activeLeadId, setActiveLeadId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   // Rows accumulate across pages rather than being replaced, so the table grows
   // as you scroll. `meta` holds everything about the result set that isn't the
@@ -136,6 +153,7 @@ export default function LeadsTab({
         const res = await fetch(`/api/outreach/campaigns/${campaignId}/leads?${qs}`);
         if (!res.ok) return;
         const next = (await res.json()) as LeadPage;
+        if (!opts.append) setSelected(new Set());
         setLeads((prev) => {
           if (!opts.append) return next.leads;
           // De-dupe by id: a lead whose status changes between requests can
@@ -194,6 +212,44 @@ export default function LeadsTab({
 
   const filtering = Boolean(search.trim()) || filter !== "all";
 
+  const allLoadedSelected = leads.length > 0 && leads.every((lead) => selected.has(lead.id));
+  const someSelected = selected.size > 0;
+  const selectedEmailed = leads.filter((lead) => selected.has(lead.id) && lead.sentCount > 0).length;
+
+  function toggle(leadId: string, checked: boolean) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (checked) next.add(leadId);
+      else next.delete(leadId);
+      return next;
+    });
+  }
+
+  async function removeSelected() {
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      const res = await fetch(`/api/outreach/campaigns/${campaignId}/leads/remove`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadIds: [...selected] }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setRemoveError(data?.error ?? "Could not remove these leads.");
+        return;
+      }
+      setNotice(removeSummary(data as RemoveLeadsResult));
+      setConfirmRemove(false);
+      setSelected(new Set());
+      if (activeLeadId && selected.has(activeLeadId)) setActiveLeadId(null);
+      await load({ page: 1 });
+      onImported();
+    } finally {
+      setRemoving(false);
+    }
+  }
+
   return (
     <div>
       <Frame>
@@ -235,6 +291,31 @@ export default function LeadsTab({
             </Input.Root>
           </div>
 
+          {(someSelected || notice) && (
+            <div className="mx-1 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-10 bg-bg-weak-50 px-3 py-2">
+              <p className="text-paragraph-sm text-text-sub-600">
+                {someSelected ? `${selected.size.toLocaleString("en-US")} selected` : notice}
+              </p>
+              <div className="flex items-center gap-2">
+                {someSelected ? (
+                  <>
+                    <Button.Root variant="neutral" mode="ghost" size="xsmall" onClick={() => setSelected(new Set())}>
+                      Clear
+                    </Button.Root>
+                    <Button.Root variant="error" mode="stroke" size="xsmall" onClick={() => { setRemoveError(null); setNotice(null); setConfirmRemove(true); }}>
+                      <Button.Icon as={RiDeleteBinLine} />
+                      Remove from campaign
+                    </Button.Root>
+                  </>
+                ) : (
+                  <Button.Root variant="neutral" mode="ghost" size="xsmall" onClick={() => setNotice(null)}>
+                    Dismiss
+                  </Button.Root>
+                )}
+              </div>
+            </div>
+          )}
+
           {leads.length === 0 ? (
             <div className="px-6 py-16 text-center">
               <p className="text-label-sm text-text-strong-950">{meta.total === 0 && !filtering ? "No leads yet" : "No leads match"}</p>
@@ -245,6 +326,13 @@ export default function LeadsTab({
               <Table.Root className="min-w-[880px]">
                 <Table.Header>
                   <Table.Row>
+                    <Table.Head scope="col" className="w-10 pl-4 pr-0">
+                      <Checkbox.Root
+                        aria-label="Select all loaded leads"
+                        checked={allLoadedSelected ? true : someSelected ? "indeterminate" : false}
+                        onCheckedChange={(checked) => setSelected(checked === true ? new Set(leads.map((lead) => lead.id)) : new Set())}
+                      />
+                    </Table.Head>
                     <Table.Head scope="col" className="px-4">Lead</Table.Head>
                     <Table.Head scope="col" className="w-72 px-4">Last message</Table.Head>
                     <Table.Head scope="col" className="w-48 px-4">Progress</Table.Head>
@@ -266,6 +354,13 @@ export default function LeadsTab({
                         onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === "Enter") setActiveLeadId(lead.id); }}
                         className={cn("cursor-pointer outline-none focus-visible:[&>td]:bg-bg-weak-50", activeLeadId === lead.id && "[&>td]:bg-bg-weak-50")}
                       >
+                        <Table.Cell className="h-14 w-10 pl-4 pr-0" onClick={(e) => e.stopPropagation()}>
+                          <Checkbox.Root
+                            aria-label={`Select ${name}`}
+                            checked={selected.has(lead.id)}
+                            onCheckedChange={(checked) => toggle(lead.id, checked === true)}
+                          />
+                        </Table.Cell>
                         <Table.Cell className="h-14 px-4">
                           <div className="flex min-w-0 items-center gap-3">
                             <Avatar.Root size="32" color={avatarColor(lead.email)}>
@@ -326,6 +421,37 @@ export default function LeadsTab({
           )}
         </FramePanel>
       </Frame>
+
+      {confirmRemove && (
+        <Modal.Root open onOpenChange={(open) => !open && !removing && setConfirmRemove(false)}>
+          <Modal.Content size="max-w-md">
+            <Modal.Header icon={RiDeleteBinLine}>
+              <Modal.Title>
+                Remove {selected.size.toLocaleString("en-US")} {selected.size === 1 ? "lead" : "leads"} from this campaign?
+              </Modal.Title>
+              <Modal.Description>They stay in People and can be added again later.</Modal.Description>
+            </Modal.Header>
+            <Modal.Body className="space-y-2 text-paragraph-sm text-text-sub-600">
+              <p>Leads that have not been emailed yet are taken out of the campaign.</p>
+              {selectedEmailed > 0 && (
+                <p>
+                  {selectedEmailed} {selectedEmailed === 1 ? "has" : "have"} already been emailed. {selectedEmailed === 1 ? "It stays" : "They stay"} in
+                  the campaign so the sent emails and any replies are kept, but {selectedEmailed === 1 ? "gets" : "get"} no more emails.
+                </p>
+              )}
+              {removeError && <p className="text-error-base">{removeError}</p>}
+            </Modal.Body>
+            <Modal.Footer>
+              <Button.Root variant="neutral" mode="stroke" size="small" disabled={removing} onClick={() => setConfirmRemove(false)}>
+                Cancel
+              </Button.Root>
+              <Button.Root variant="error" mode="filled" size="small" disabled={removing} onClick={() => void removeSelected()}>
+                {removing ? "Removing…" : "Remove"}
+              </Button.Root>
+            </Modal.Footer>
+          </Modal.Content>
+        </Modal.Root>
+      )}
 
       {showImport && (
         <ImportCampaignLeadsModal
