@@ -1,5 +1,6 @@
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { CrmActionGroup } from "./actionGroups";
+import { FOLLOW_UP_EVENT } from "./followUpNote";
 
 /** The crm_records columns the grouping reads — Drizzle columns, or raw `r.<column>` under an alias. */
 export type CrmRecordColumns = { id: SQLWrapper; workflowState: SQLWrapper; nextActionAt: SQLWrapper; pipelineId: SQLWrapper };
@@ -18,13 +19,48 @@ export function crmActionableSql(r: CrmRecordColumns): SQL {
 }
 
 /**
+ * When a person parked the record with "Follow up later" (scheduleFollowUpOn,
+ * operations.ts), or NULL when it is not parked. Parked = still waiting for
+ * that very date (next_action_at equals the event's dueAt and is ahead) with
+ * nothing newer since: the event carries the record's current context
+ * version, which a reply, a stage move or a close bumps.
+ *
+ * A parked record is off the queue until the date. Choosing "later" is a
+ * decision about everything already on the desk, so what was waiting when the
+ * person chose it (a pending referral, a meeting outcome, a task already due,
+ * being stuck in the stage) comes back with the follow-up on the day, not
+ * before. Something that comes due after the choice still reaches them.
+ *
+ * `recordId` is a column of the enclosing subquery (e.g. due_task.crm_record_id),
+ * so the condition stays uncorrelated with the outer record.
+ */
+function followUpParkedAtSql(recordId: SQL): SQL {
+  return sql`(select parked_event.created_at from crm_records parked
+    join crm_events parked_event on parked_event.crm_record_id = parked.id
+    where parked.id = ${recordId}
+      and parked.workflow_state = 'waiting' and parked.next_action_at > now()
+      and parked_event.event_type = '${sql.raw(FOLLOW_UP_EVENT)}'
+      and parked_event.context_version = parked.context_version
+      and (case when parked_event.to_data->>'dueAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+        then (parked_event.to_data->>'dueAt')::timestamptz end) = parked.next_action_at
+    order by parked_event.created_at desc limit 1)`;
+}
+
+/** True when `at` came after the record was parked, or the record is not parked. */
+function afterParkedSql(at: SQL, recordId: SQL): SQL {
+  return sql`${at} > coalesce(${followUpParkedAtSql(recordId)}, '-infinity'::timestamptz)`;
+}
+
+/**
  * The record has an open task past its due time (crm_record_tasks,
- * src/lib/crm/tasks.ts). Reached through the record, which the caller scopes
- * to the organization; uncorrelated for the reason given below.
+ * src/lib/crm/tasks.ts) that came due after any "Follow up later" parking.
+ * Reached through the record, which the caller scopes to the organization;
+ * uncorrelated for the reason given below.
  */
 export function crmTaskDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
   return sql`${r.id} in (select due_task.crm_record_id from crm_record_tasks due_task
-    where due_task.status = 'open' and due_task.due_at <= now())`;
+    where due_task.status = 'open' and due_task.due_at <= now()
+      and ${afterParkedSql(sql.raw("due_task.due_at"), sql.raw("due_task.crm_record_id"))})`;
 }
 
 /**
@@ -32,8 +68,8 @@ export function crmTaskDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
  * after N days" limit (crm_subcategories.stale_after_days, counted from
  * crm_records.stage_entered_at; docs/crm/deal-fields-plan.md) and nothing is
  * scheduled: no open task due later than now. It stays until the record
- * moves (stage_entered_at resets), gets a task due later, or is closed (the
- * caller excludes closed records). A task already past due puts the record
+ * moves (stage_entered_at resets), gets a task due later, is parked with
+ * "Follow up later", or is closed (the caller excludes closed records). A task already past due puts the record
  * in `task` first.
  *
  * Uncorrelated, for the reason given at crmMeetingOutcomeDueSql: the stage
@@ -45,6 +81,7 @@ export function crmStuckSql(r: Pick<CrmRecordColumns, "id">): SQL {
     where stuck_stage.stale_after_days is not null
       and stuck_record.workflow_state <> 'closed'
       and stuck_record.stage_entered_at <= now() - make_interval(days => stuck_stage.stale_after_days)
+      and ${followUpParkedAtSql(sql.raw("stuck_record.id"))} is null
       and stuck_record.id not in (select later_task.crm_record_id from crm_record_tasks later_task
         where later_task.status = 'open' and later_task.due_at > now()))`;
 }
@@ -77,8 +114,9 @@ export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
 /**
  * The record has a meeting that is over (2 h over while Fathom is connected,
  * fathomWaitSql) and nobody has said whether they showed up (crm_meetings,
- * src/lib/crm/meetings.ts) — on a person's desk
- * whatever the record is otherwise waiting on. crm_meetings is reached
+ * src/lib/crm/meetings.ts) — on a person's desk whatever the record is
+ * otherwise waiting on, unless it ended before the record was parked with
+ * "Follow up later" (followUpParkedAtSql). crm_meetings is reached
  * through the record, which the caller scopes to the organization.
  *
  * Written as `id in (…)` rather than a correlated EXISTS: in a single-table
@@ -88,7 +126,8 @@ export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
 export function crmMeetingOutcomeDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
   return sql`${r.id} in (select due_meeting.crm_record_id from crm_meetings due_meeting
     where due_meeting.status = 'booked' and due_meeting.outcome is null
-      and due_meeting.end_at <= now() - ${fathomWaitSql(sql`due_meeting.organization_id`)})`;
+      and due_meeting.end_at <= now() - ${fathomWaitSql(sql`due_meeting.organization_id`)}
+      and ${afterParkedSql(sql.raw("due_meeting.end_at"), sql.raw("due_meeting.crm_record_id"))})`;
 }
 
 /**
@@ -108,7 +147,8 @@ export function fathomWaitSql(organizationId: SQLWrapper): SQL {
 /**
  * The record has a referral nobody has decided on yet (crm_referrals,
  * src/lib/crm/referrals.ts): a person it named to talk to. On a person's desk
- * whatever the record is otherwise waiting on, like a meeting outcome.
+ * whatever the record is otherwise waiting on, like a meeting outcome (and,
+ * like it, set aside with the record when it was parked with "Follow up later").
  * crm_referrals is reached through the record, which the caller scopes to the
  * organization (a referral's record is always its own organization's), and
  * uncorrelated, for the same reason as above. No `currentOrganizationId()`
@@ -116,7 +156,8 @@ export function fathomWaitSql(organizationId: SQLWrapper): SQL {
  */
 export function crmReferralPendingSql(r: Pick<CrmRecordColumns, "id">): SQL {
   return sql`${r.id} in (select pending_referral.crm_record_id from crm_referrals pending_referral
-    where pending_referral.status = 'pending')`;
+    where pending_referral.status = 'pending'
+      and ${afterParkedSql(sql.raw("pending_referral.created_at"), sql.raw("pending_referral.crm_record_id"))})`;
 }
 
 /** A send of the record is waiting to be reconciled: that stays first, as 'problem'. Uncorrelated for the same reason. */

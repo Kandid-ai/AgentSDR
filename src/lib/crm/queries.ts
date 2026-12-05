@@ -446,6 +446,9 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
       pipeline: { id: crmPipelines.id, name: crmPipelines.name, aiMovesStages: crmPipelines.aiMovesStages },
       // Days in the stage when the record is stuck past its stage's limit, else null.
       stuckDays: crmStuckDaysSql({ id: crmRecords.id, stageEnteredAt: crmRecords.stageEnteredAt }),
+      // The queue group, so the label agrees with it (a record parked with
+      // "Follow up later" keeps an older referral or meeting off its label).
+      group: actionGroup,
     })
       .from(crmRecords)
       .innerJoin(people, eq(people.id, crmRecords.personId))
@@ -626,9 +629,9 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
         : "Awaiting their reply"
       : row.record.workflowState === "error"
       ? "Processing error"
-      : meetingOutcomeDue
+      : meetingOutcomeDue && row.group === "meeting_outcome"
       ? fathomActive && !dueMeeting?.recordingId ? "Did they show up? (no recording)" : "Did they show up?"
-      : referralPending && referral
+      : referralPending && referral && row.group === "referral"
       ? `Referral: ${referral.name || referral.email || referral.phone || referral.linkedinUrl || "new contact"}`
       : classification?.status === "proposed"
         ? "Classification review"

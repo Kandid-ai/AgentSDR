@@ -47,6 +47,22 @@ describe("crmActionGroupSql", () => {
     expect(actionable).toContain('"crm_records"."id" in (select stuck_record.id');
   });
 
+  test("a record parked with Follow up later sets aside what was already waiting until the date", () => {
+    const { sql } = new PgDialect().sqlToQuery(crmActionableSql(crmRecords));
+    expect(sql).toContain("parked_event.event_type = 'record.follow_up_scheduled'");
+    expect(sql).toContain("parked_event.context_version = parked.context_version");
+    expect(sql).toContain("parked.next_action_at > now()");
+    for (const [at, recordId] of [
+      ["due_task.due_at", "due_task.crm_record_id"],
+      ["due_meeting.end_at", "due_meeting.crm_record_id"],
+      ["pending_referral.created_at", "pending_referral.crm_record_id"],
+    ]) {
+      expect(sql).toContain(`${at} > coalesce((select parked_event.created_at from crm_records parked`);
+      expect(sql).toContain(`where parked.id = ${recordId}`);
+    }
+    expect(sql).toContain("where parked.id = stuck_record.id");
+  });
+
   test("a human-run pipeline's record with nothing next is in the queue", () => {
     const { sql } = new PgDialect().sqlToQuery(crmActionableSql(crmRecords));
     expect(sql).toContain("human_pipeline.ai_moves_stages = false");
