@@ -50,3 +50,40 @@ export const inboundMessageSentAt = (timestamp: unknown): Date | null => {
   const at = new Date(timestamp);
   return Number.isNaN(at.getTime()) ? null : at;
 };
+
+/**
+ * People the sender @mentioned. LinkedIn shows "@Asha Menon" in the text; the
+ * person behind it reaches us only in Unipile's `mentions` map
+ * (`{"@Asha Menon": "<provider id>"}`, seen on 4 Dec 2026). A hand-off ("please
+ * connect with @Asha Menon") is useless without their profile, so the webhook
+ * resolves each one and the text carries the link (`withMentionLinks`).
+ */
+export type InboundMention = { name: string; providerId: string };
+
+const MAX_MENTIONS = 5;
+
+export const inboundMentions = (mentions: unknown): InboundMention[] => {
+  if (!mentions || typeof mentions !== "object" || Array.isArray(mentions)) return [];
+  const found: InboundMention[] = [];
+  const seen = new Set<string>();
+  for (const [label, value] of Object.entries(mentions as Record<string, unknown>)) {
+    const providerId = typeof value === "string" ? value.trim() : "";
+    const name = label.replace(/^@/, "").trim();
+    if (!providerId || !name || seen.has(providerId)) continue;
+    seen.add(providerId);
+    found.push({ name, providerId });
+    if (found.length >= MAX_MENTIONS) break;
+  }
+  return found;
+};
+
+/** A LinkedIn profile link for a vanity slug or, when unresolved, the provider id itself. */
+export const linkedinProfileUrl = (slugOrProviderId: string): string =>
+  `https://www.linkedin.com/in/${encodeURIComponent(slugOrProviderId)}`;
+
+/** The text with one "[Mentioned: <name> — <profile>]" line per mention, after any attachment labels. */
+export const withMentionLinks = (text: string, mentions: Array<{ name: string; url: string }>): string => {
+  const lines = mentions.map((mention) => `[Mentioned: ${mention.name} — ${mention.url}]`);
+  if (!lines.length) return text;
+  return text ? `${text}\n\n${lines.join("\n")}` : lines.join("\n");
+};

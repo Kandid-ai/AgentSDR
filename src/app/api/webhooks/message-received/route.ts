@@ -4,7 +4,8 @@ import { db } from "@/lib/db";
 import { campaigns, connections, leads, linkedInAccounts, webhookEvents } from "@/lib/linkedin/schema";
 import type { LeadStatus } from "@/lib/linkedin/schema";
 import { saveInboundMessage } from "@/lib/linkedin/messages/inboundMessage";
-import { inboundMessageSentAt, inboundMessageText } from "@/lib/linkedin/messages/inboundText";
+import { inboundMentions, inboundMessageSentAt, inboundMessageText, withMentionLinks } from "@/lib/linkedin/messages/inboundText";
+import { resolveMentionLinks } from "@/lib/linkedin/messages/mentions.server";
 import { processLeadAcceptance } from "@/lib/linkedin/acceptanceMessage";
 import { isMigrationControlPaused } from "@/lib/migration/controls";
 import { serializeError } from "@/lib/linkedin/serializeError";
@@ -131,7 +132,7 @@ async function handle(req: NextRequest, body: WebhookBody) {
     const senderProviderId: string | undefined = body.sender?.attendee_provider_id;
     // Attachment-only replies (a CV, a photo) carry no text; name them so the
     // reply still reaches the inbox and the CRM instead of failing forever.
-    const messageText: string = inboundMessageText(body.message, body.attachments);
+    let messageText: string = inboundMessageText(body.message, body.attachments);
     const messageSentAt: Date = inboundMessageSentAt(body.timestamp) ?? new Date();
     const chatId: string | undefined = body.chat_id;
     const incomingMessageId: string | undefined = body.message_id ?? body.id;
@@ -173,6 +174,17 @@ async function handle(req: NextRequest, body: WebhookBody) {
         await finish("skipped");
         return response;
       }
+    }
+
+    // "Please connect with @Asha Menon": the person behind an @mention comes
+    // only in Unipile's `mentions` map. Put their profile link in the text so
+    // the inbox, the CRM and the referral reader all see who it is. Our own
+    // echoes are left alone (the acceptance echo is matched on its text).
+    const mentions = isSender ? [] : inboundMentions(body.mentions);
+    if (mentions.length && typeof accountLinkedinId === "string") {
+      const links = await resolveMentionLinks(mentions, accountLinkedinId, (message) => log.warn(message));
+      messageText = withMentionLinks(messageText, links);
+      log.info(`Mentions: ${links.map((link) => `${link.name} → ${link.url}`).join(", ")}`);
     }
 
     if (!accountLinkedinId || !participantProviderId) {

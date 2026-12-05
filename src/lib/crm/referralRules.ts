@@ -44,6 +44,15 @@ export function phonesIn(text: string): string[] {
   });
 }
 
+/**
+ * A member URN ("ACoAAD…", lowercased here) dressed as a profile link: what an
+ * @mention we could not resolve carries. It opens the profile for a person but
+ * is not a public identity, so a referral never keeps it (see leads/identity).
+ */
+export function isMemberUrnSlug(slug: string): boolean {
+  return /^acoaa[a-z0-9_-]{15,}$/i.test(slug);
+}
+
 export function linkedinSlugsIn(text: string): string[] {
   const slugs: string[] = [];
   for (const match of text.matchAll(LINKEDIN_PATTERN)) slugs.push(decodeURIComponent(match[1]).toLowerCase());
@@ -216,7 +225,7 @@ export function validateExtractedReferrals(items: readonly ExtractedReferral[], 
     const rawLinkedin = item.linkedinUrl?.trim() || null;
     if (rawLinkedin) {
       const slug = linkedinSlugsIn(rawLinkedin)[0];
-      if (slug && slugsInText.has(slug)) {
+      if (slug && slugsInText.has(slug) && !isMemberUrnSlug(slug)) {
         if (slug === own.linkedinSlug) reject = true;
         else linkedinUrl = linkedinUrlFromSlug(slug);
       }

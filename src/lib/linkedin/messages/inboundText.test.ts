@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { inboundMessageSentAt, inboundMessageText } from "./inboundText";
+import {
+  withMentionLinks,
+  inboundMentions,
+  inboundMessageSentAt,
+  inboundMessageText,
+  linkedinProfileUrl,
+} from "./inboundText";
 
 describe("inboundMessageText", () => {
   test("plain text is unchanged apart from trimming", () => {
@@ -38,5 +44,34 @@ describe("inboundMessageSentAt", () => {
   test("missing or unreadable is null", () => {
     expect(inboundMessageSentAt(undefined)).toBeNull();
     expect(inboundMessageSentAt("yesterday-ish")).toBeNull();
+  });
+});
+
+describe("mentions", () => {
+  // The payload Unipile sent on 4 Dec 2026.
+  const raw = { "@Asha Menon": "ACoAAExample0Provider0Id0Only" };
+
+  test("reads Unipile's mentions map", () => {
+    expect(inboundMentions(raw)).toEqual([{ name: "Asha Menon", providerId: "ACoAAExample0Provider0Id0Only" }]);
+  });
+
+  test("ignores a missing or malformed map and empty entries", () => {
+    expect(inboundMentions(undefined)).toEqual([]);
+    expect(inboundMentions(null)).toEqual([]);
+    expect(inboundMentions(["@x"])).toEqual([]);
+    expect(inboundMentions({ "@": "ACo1", "@Name": "", "@Other": 5 })).toEqual([]);
+  });
+
+  test("one entry per person, at most five", () => {
+    const many = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`@P${i}`, `id${i}`]));
+    expect(inboundMentions({ ...many, "@Again": "id0" })).toHaveLength(5);
+    expect(inboundMentions({ "@A": "same", "@B": "same" })).toEqual([{ name: "A", providerId: "same" }]);
+  });
+
+  test("the text carries each mentioned person's profile", () => {
+    expect(withMentionLinks("Please connect with @Asha Menon for further discussions.", [
+      { name: "Asha Menon", url: linkedinProfileUrl("asha-menon-123") },
+    ])).toBe("Please connect with @Asha Menon for further discussions.\n\n[Mentioned: Asha Menon — https://www.linkedin.com/in/asha-menon-123]");
+    expect(withMentionLinks("Hi", [])).toBe("Hi");
   });
 });

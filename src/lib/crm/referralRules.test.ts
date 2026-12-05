@@ -116,6 +116,16 @@ describe("validateExtractedReferrals", () => {
     expect(validateExtractedReferrals([{ name: "Someone Else", linkedinUrl: "linkedin.com/in/nobody" }], context("no links here"))).toEqual([]);
   });
 
+  test("an @mention's resolved profile is kept; an unresolved provider-id link is not (the name is)", () => {
+    const resolved = "Please connect with @Asha Menon for further discussions.\n\n[Mentioned: Asha Menon — https://www.linkedin.com/in/asha-menon-123]";
+    const [referral] = validateExtractedReferrals([{ name: "Asha Menon", linkedinUrl: "https://www.linkedin.com/in/asha-menon-123" }], context(resolved));
+    expect(referral.linkedinUrl).toBe("https://www.linkedin.com/in/asha-menon-123");
+    const unresolved = "Please connect with @Asha Menon.\n\n[Mentioned: Asha Menon — https://www.linkedin.com/in/ACoAAExample0Provider0Id0Only]";
+    const [nameOnly] = validateExtractedReferrals([{ name: "Asha Menon", linkedinUrl: "https://www.linkedin.com/in/ACoAAExample0Provider0Id0Only" }], context(unresolved));
+    expect(nameOnly.name).toBe("Asha Menon");
+    expect(nameOnly.linkedinUrl).toBeNull();
+  });
+
   test("a name alone must appear in the text and not be the sender's", () => {
     expect(validateExtractedReferrals([{ name: "@Ghaliah Alawi" }], context("@Ghaliah Alawi handles durex"))).toHaveLength(1);
     expect(validateExtractedReferrals([{ name: "Invented Person" }], context("Thanks"))).toEqual([]);
