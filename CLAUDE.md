@@ -432,7 +432,9 @@ Records have an owner (`owner_user_id`; a pipeline's `default_owner_user_id`
 on entry). Rep tasks are `crm_record_tasks`, not sequence steps (a reply would
 cancel those): stage definitions (`crm_stage_tasks`) are created on entering
 the stage (`stageHooks.ts`) and cancelled on leaving it, close or Do Not
-Contact; a due task is the Action required group `task`. Closing needs an
+Contact; a due task is the Action required group `task` (there is no Tasks
+page: one queue; "Mark done" on a row's next step takes an optional "What
+happened?" note, kept on the `task.completed` event). Closing needs an
 outcome + reason (`closeReasons.ts`). `scripts/apply-crm-pipeline-template.ts`
 sets up Pre-demo → Onboarding → Customers for an organization.
 
@@ -528,6 +530,16 @@ connected the outcome question waits 2 h after the end and reads "Did they
 show up? (no recording)" without a recording (`fathomWaitSql`,
 `actionGroups.server.ts`). Meetings and Fathom invitees fill a person's
 missing name (`fillMissingPersonNames`).
+
+Every CRM draft reads the record's latest recorded meetings (≤ 3: Fathom's
+summary without its timestamp links, else the AI notes; ≤ 4k characters
+each) as `whatsapp_call` context (`loadRecordedMeetingMessages`,
+`src/lib/crm/callHistory.ts`), so a recap after a demo and the follow-ups
+after it are written from what was said and agreed. Onboarding's Demo done
+stage gets "Demo done: recap and next step"
+(`scripts/apply-crm-demo-done-sequence.ts`): the recap is drafted the moment
+a lead enters the stage, then nudges on the agreed next step, each for a
+person to send from Action required.
 
 **Meetings log and AI notes** (`docs/crm/meetings-log-plan.md`, schema
 `scripts/add-meeting-notes.ts`). `log.ts` is one raw SQL over three kinds of

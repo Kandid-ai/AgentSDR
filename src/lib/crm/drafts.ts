@@ -5,7 +5,7 @@ import { formatAiInstructions } from "./ai/instructions";
 import { db } from "@/lib/db";
 import { companies, people } from "@/lib/leads/schema";
 import { generateCrmDraft, type DraftCompletion, type DraftRevisionRequest, type GenerateCrmDraftInput } from "./ai/draft";
-import { loadCallContextMessages } from "./callHistory";
+import { loadCallContextMessages, loadRecordedMeetingMessages } from "./callHistory";
 import { draftNow, loadDraftNow, loadDraftSender } from "./draftSender";
 import { AUTO_REPLY_HOLD_MS, isAppliedClassificationStatus } from "./autoFollowUpRules";
 import { appendCrmEvent } from "./events";
@@ -110,10 +110,13 @@ async function loadDraftSubject(
     .from(crmConversationMessages)
     .where(inArray(crmConversationMessages.conversationId, [...new Set([conversationId, ...alsoConversationIds])]))
     .orderBy(asc(crmConversationMessages.sentAt), asc(crmConversationMessages.id));
-  // A WhatsApp conversation also gets the lead's recent call summaries.
-  const calls = messages[0]?.channel === "whatsapp"
-    ? await loadCallContextMessages(tx, record.personId)
-    : [];
+  // A WhatsApp conversation also gets the lead's recent call summaries; every
+  // draft gets the record's recorded meetings (a demo's recap and the
+  // follow-ups after it are written from what was said and agreed there).
+  const calls = [
+    ...(messages[0]?.channel === "whatsapp" ? await loadCallContextMessages(tx, record.personId) : []),
+    ...await loadRecordedMeetingMessages(tx, { recordId: record.id, personId: record.personId }),
+  ];
 
   const [subcategory] = record.subcategoryId
     ? await tx.select().from(crmSubcategories).where(eq(crmSubcategories.id, record.subcategoryId)).limit(1)

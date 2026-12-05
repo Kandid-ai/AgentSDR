@@ -66,6 +66,7 @@ export function NextStepControl({ recordId, nextTask, openTaskCount, busy, onMut
   const [title, setTitle] = useState("");
   const [when, setWhen] = useState("");
   const [day, setDay] = useState("");
+  const [outcome, setOutcome] = useState("");
   const [failure, setFailure] = useState("");
   const [working, setWorking] = useState(false);
   const reset = (next: boolean) => {
@@ -73,6 +74,7 @@ export function NextStepControl({ recordId, nextTask, openTaskCount, busy, onMut
     if (!next) return;
     setFailure("");
     setTitle("");
+    setOutcome("");
     setWhen(toDateTimeInputValue(tomorrowAtTen()));
     setDay(nextTask ? toDateInputValue(new Date(nextTask.dueAt)) : "");
   };
@@ -133,7 +135,9 @@ export function NextStepControl({ recordId, nextTask, openTaskCount, busy, onMut
       <Contained>
         <p className="text-label-sm text-text-strong-950">{nextTask.title}</p>
         <p className={cn("mt-0.5 text-paragraph-xs", overdue ? "text-error-base" : "text-text-sub-600")}>{overdue ? "Overdue · " : "Due "}{formatDate(nextTask.dueAt)}{more}</p>
-        <button type="button" disabled={working || !nextTask.id} onClick={() => void run(`/tasks/${nextTask.id}`, { status: "done" }, "PATCH", "Next step done")} className={cn(primaryButtonClass, "mt-3 h-8 w-full")}>
+        {/* Done outside AgentSDR (a call, a demo page): what happened is kept on the lead's history. */}
+        <textarea value={outcome} maxLength={2000} rows={3} onChange={(event) => setOutcome(event.target.value)} placeholder="What happened? (optional)" aria-label="What happened (optional)" className={cn(fieldClass, "mt-3 h-auto resize-none py-1.5")} />
+        <button type="button" disabled={working || !nextTask.id} onClick={() => void run(`/tasks/${nextTask.id}`, { status: "done", ...(outcome.trim() ? { notes: outcome.trim() } : {}) }, "PATCH", "Next step done")} className={cn(primaryButtonClass, "mt-2 h-8 w-full")}>
           <RiCheckLine className="size-4" aria-hidden="true" />Mark done
         </button>
         <div className="mt-3 border-t border-stroke-soft-200 pt-3">

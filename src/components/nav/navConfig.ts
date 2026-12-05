@@ -25,7 +25,6 @@ import {
   RiRouteLine,
   RiSettings3Line,
   RiTimeLine,
-  RiTaskLine,
   RiTodoLine,
   RiUserSearchLine,
   RiWhatsappFill,
@@ -101,7 +100,6 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "CRM",
     entries: [
       link("/crm/actions", "Action required", RiTodoLine, { badge: "actionRequired", match: ["/crm/records"] }),
-      link("/crm/tasks", "Tasks", RiTaskLine, { badge: "myTasksDue" }),
       {
         kind: "group",
         id: "funnel",

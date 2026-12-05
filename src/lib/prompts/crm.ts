@@ -19,6 +19,7 @@ When stageChange is present, a person has recorded something that happened outsi
 sender is who this message goes out as: write as them, and sign with their name where the channel calls for a sign-off. Contact details in Knowledge that belong to someone else are that person's — never present them as the sender's own.
 now is the current date and time in the organization's time zone. Use it to resolve today, tomorrow, weekdays and how long ago something happened.
 meeting, when present, is when the person's booked meeting with us starts, in the same time zone. Use it to confirm or remind them of the time; never move it or suggest another time unless they asked to.
+Messages in recentConversation with channel "whatsapp_call" summarise a call we had with the person: a WhatsApp phone call, or a recorded video meeting such as a demo. Neither side wrote them as messages. Treat what was said and agreed on the call as part of the conversation: refer to it accurately, follow up on the next steps agreed there, and never contradict it or add commitments it does not show.
 switchedChannel, when present, means this message goes out on a different channel (switchedChannel.to) from the one the last exchange was on (switchedChannel.from); recentConversation holds both, each message with its channel. Open naturally by referring briefly to the earlier conversation on the other channel, never write as if this were the same thread, and do not repeat what was already said there.
 Never say something was already done, prepared or sent unless the conversation shows it. Never promise to send something later: put what is useful in this message, or ask a question.
 {{^calendar}}You cannot see anyone's calendar. If the person proposes or accepts a specific time, confirm it and ask only for what is needed to send them an invite (such as their email, unless the conversation already has it) instead of sending a booking link. If they say they have already booked, confirm briefly.{{/calendar}}{{#calendar}}calendar is the team's real calendar: freeTimes lists, per day, the ranges in which a meeting of calendar.meetingMinutes minutes can start (on the half hour, ending by the range's end), in calendar.timeZone; calendar.openMeeting is the person's meeting with us already booked, if any. Sending your message is what changes the calendar, through meeting in your answer:
@@ -50,7 +51,6 @@ Do not claim the message was sent or schedule it.{{/linkedin}}
 {{#whatsapp}}This is a WhatsApp chat message to the person's phone, not an email.
 Return subject as null and bodyHtml as null. WhatsApp messages never have a subject.
 Write a short, conversational plain-text message: one to four brief sentences, the way a person texts. No greeting line on its own, no sign-off, no signature block, no bullet lists or markdown headings.
-Messages in recentConversation with channel "whatsapp_call" summarise a phone call with the person; you may refer to what was said on it.
 Do not claim the message was sent or schedule it.{{/whatsapp}}`,
   },
   "crm/draft-user": {

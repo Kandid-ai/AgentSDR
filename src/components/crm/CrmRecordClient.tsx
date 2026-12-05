@@ -78,6 +78,7 @@ type Channel = "email" | "linkedin" | "whatsapp";
 type TimelineFilter = "all" | Channel;
 
 const eventLabels: Record<string, string> = {
+  "task.completed": "Next step done",
   "alert.call_requested": "Asked for a call: alert",
   "alert.call_requested.sent": "Call request alert emailed",
   "alert.call_requested.failed": "Call request alert failed",
@@ -1081,9 +1082,11 @@ function EventRow({ event }: { event: Data }) {
   const destination = text(to.workflowState ?? to.status ?? to.categoryKey);
   const detail = type === "record.follow_up_scheduled" && text(to.note)
     ? text(to.note)
+    : type === "task.completed"
+    ? [text(to.title), text(to.note)].filter(Boolean).join(" — ")
     : transition && destination && transition !== destination
     ? `${humanize(transition)} → ${humanize(destination)}`
     : text(meta.reason ?? meta.error ?? to.reason ?? event.error);
   const failed = type.includes("failed") || type.includes("error") || type.includes("uncertain");
-  return <div className="grid gap-3 px-5 py-4 sm:grid-cols-[36px_minmax(0,1fr)_auto] sm:items-center"><span className={cn("flex size-9 items-center justify-center rounded-full", failed ? "bg-error-lighter text-error-base" : "bg-bg-weak-50 text-text-soft-400")}><RiCheckboxCircleLine className="size-4" aria-hidden="true" /></span><div className="min-w-0"><p className="text-label-sm text-text-strong-950">{eventLabels[type] ?? humanize(type)}</p><p className="mt-0.5 truncate text-paragraph-xs text-text-sub-600">{detail || `${humanize(event.actorType)}${event.actorRef ? ` · ${String(event.actorRef)}` : ""}`}</p></div><div className="text-left sm:text-right"><time className="text-paragraph-xs text-text-soft-400">{formatDate(event.createdAt)}</time><p className="mt-0.5 text-subheading-2xs uppercase tracking-wider text-text-soft-400">{humanize(event.actorType)}</p></div></div>;
+  return <div className="grid gap-3 px-5 py-4 sm:grid-cols-[36px_minmax(0,1fr)_auto] sm:items-center"><span className={cn("flex size-9 items-center justify-center rounded-full", failed ? "bg-error-lighter text-error-base" : "bg-bg-weak-50 text-text-soft-400")}><RiCheckboxCircleLine className="size-4" aria-hidden="true" /></span><div className="min-w-0"><p className="text-label-sm text-text-strong-950">{eventLabels[type] ?? humanize(type)}</p><p className={cn("mt-0.5 text-paragraph-xs text-text-sub-600", type === "task.completed" ? "whitespace-pre-line" : "truncate")}>{detail || `${humanize(event.actorType)}${event.actorRef ? ` · ${String(event.actorRef)}` : ""}`}</p></div><div className="text-left sm:text-right"><time className="text-paragraph-xs text-text-soft-400">{formatDate(event.createdAt)}</time><p className="mt-0.5 text-subheading-2xs uppercase tracking-wider text-text-soft-400">{humanize(event.actorType)}</p></div></div>;
 }

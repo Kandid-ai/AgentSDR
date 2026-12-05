@@ -64,11 +64,17 @@ describe("CRM prompts", () => {
 
   test("the channel rules hold only the chosen channel's lines", () => {
     const whatsapp = fill("crm/draft-channel-rules", { whatsapp: true });
-    expect(whatsapp.split("\n")).toHaveLength(5);
+    expect(whatsapp.split("\n")).toHaveLength(4);
     expect(whatsapp).toContain("This is a WhatsApp chat message");
     expect(whatsapp).not.toContain("LinkedIn");
     expect(fill("crm/draft-channel-rules", { email: true }).split("\n")[0]).toBe("Return a non-empty subject and plain-text body.");
     expect(fill("crm/draft-channel-rules", { linkedin: true }).split("\n")[0]).toBe("Return subject as null. LinkedIn drafts never have a subject.");
+  });
+
+  test("every draft is told what a call summary is, on any channel", () => {
+    const system = fill("crm/draft-system", {});
+    expect(system).toContain('channel "whatsapp_call" summarise a call we had with the person');
+    expect(system).toContain("recorded video meeting");
   });
 
   test("the draft user message leads in for a first draft or a rewrite", () => {

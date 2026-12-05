@@ -248,13 +248,16 @@ export async function updateRecordTask(taskId: string, input: UpdateTaskInput, a
       throw error;
     });
     if (!updated) throw new Error("CRM task update did not return a row");
+    // Marking done with "what happened" is one event: the outcome rides on
+    // `task.completed` (the lead's history shows it) instead of a separate edit.
+    const outcomeOnly = statusChange === "done" && Object.keys(edits).length === 1 && edits.notes !== undefined;
     if (statusChange) {
       await appendTaskEvent(tx, record, statusChange === "done" ? TASK_EVENTS.completed : TASK_EVENTS.reopened, actor, {
         from: { taskId: before.id, title: before.title, status: before.status },
-        to: { taskId: updated.id, title: updated.title, status: updated.status },
+        to: { taskId: updated.id, title: updated.title, status: updated.status, ...(outcomeOnly && updated.notes ? { note: updated.notes } : {}) },
       });
     }
-    if (Object.keys(edits).length) {
+    if (Object.keys(edits).length && !outcomeOnly) {
       const from: Record<string, unknown> = { taskId: before.id };
       const to: Record<string, unknown> = { taskId: updated.id };
       for (const key of Object.keys(edits) as (keyof typeof edits)[]) {
