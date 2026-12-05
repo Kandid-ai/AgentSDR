@@ -67,7 +67,8 @@ const SEQUENCE = {
   description: `A recap of the demo drafted right after it, then nudges on the next step agreed on the call, for a person to review and send. ${MARKER}`,
   steps: [
     step("Reply", 0, "Answer what they wrote, using the thread and the recorded meeting summary in recentConversation. Keep it short and move toward the next step agreed on the call."),
-    step("Recap of the call", 0, [
+    // Follow-ups need a positive delay; one minute is "right after".
+    step("Recap of the call", 1, [
       "This goes out right after our call with them; the recorded meeting summary in recentConversation is what was said.",
       "Thank them for their time in one line (if a colleague named in the summary held the call, mention them naturally).",
       "Recap in three to five short bullet points what matters to them and what we agreed, including any price or offer exactly as stated on the call.",
