@@ -79,6 +79,7 @@ import {
   type CrmClassificationStatus,
 } from "./schema";
 import { sendDraft, sendThroughCrmProvider, sendWhatsappThroughCrm, type CrmSendAdapter } from "./send";
+import { crmSendErrorMessage } from "./sendErrors";
 
 const CHANNEL_PAUSE: Record<CrmChannel, MigrationControl> = {
   email: "emailOutbound",
@@ -528,7 +529,7 @@ async function runOrganization(summary: AutoFollowUpRunSummary, now: Date, send:
       summary.sent += 1;
     } catch (error) {
       summary.failed += 1;
-      console.error(`[crm/autoFollowUps] Draft ${candidate.draftId} was not sent:`, error instanceof Error ? error.message : error);
+      console.error(`[crm/autoFollowUps] Draft ${candidate.draftId} was not sent:`, crmSendErrorMessage(error));
       // A definite failure has already put the record in Problems, and an
       // uncertain one asks a person to reconcile. A refusal before sending
       // (Do Not Contact, the draft just went stale) changed nothing, so the

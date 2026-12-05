@@ -45,6 +45,7 @@ import {
   type CrmSendActorType,
 } from "./schema";
 import { assertCurrentCrmContext } from "./stateMachine";
+import { crmSendErrorMessage, providerStatusIsDefinite } from "./sendErrors";
 import {
   adoptCurrentSequenceStepInTransaction,
   continueWithThenSequenceInTransaction,
@@ -157,10 +158,7 @@ export class DefiniteCrmSendError extends Error {
 function providerErrorIsDefinite(error: unknown): boolean {
   // Nothing was submitted: the platform was never connected.
   if (error instanceof DefiniteCrmSendError || isPlatformNotConnectedError(error)) return true;
-  if (!error || typeof error !== "object") return false;
-  const value = error as { code?: unknown; status?: unknown; response?: { status?: unknown } };
-  const status = Number(value.status ?? value.response?.status ?? value.code);
-  return Number.isInteger(status) && status >= 400 && status < 500 && ![408, 409, 425, 429].includes(status);
+  return providerStatusIsDefinite(error);
 }
 
 export const sendThroughCrmProvider: CrmSendAdapter = async (input) => {
@@ -656,7 +654,7 @@ async function finishSuccessfulSend(
 }
 
 async function finishFailedSend(prepared: PreparedSend, error: unknown, definite: boolean, actorRef?: string | null) {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = crmSendErrorMessage(error);
   return withCrmTransaction(async (tx) => {
     const [attempt] = await tx.select().from(crmSendAttempts)
       .where(eq(crmSendAttempts.id, prepared.attemptId)).limit(1).for("update");
