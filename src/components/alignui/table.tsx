@@ -9,8 +9,10 @@ const Table = React.forwardRef<
   HTMLTableElement,
   React.TableHTMLAttributes<HTMLTableElement>
 >(({ className, ...rest }, forwardedRef) => {
+  // relative: an absolutely positioned cell child (sr-only labels) must belong
+  // to this scroller, or it widens the page's own scroll area.
   return (
-    <div className={cn('w-full overflow-x-auto', className)}>
+    <div className={cn('relative w-full overflow-x-auto', className)}>
       <table ref={forwardedRef} className='w-full' {...rest} />
     </div>
   );
