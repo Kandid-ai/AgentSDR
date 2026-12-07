@@ -21,6 +21,7 @@ import type {
   StationInboundMessage,
   StationInboundSource,
   StationSendResult,
+  WorkerGroupJob,
 } from "../../../src/lib/calls/stationContract";
 
 /** A call placed from the app, which the next recording belongs to. */
@@ -120,7 +121,12 @@ export type AgentCommand =
    * the agent, press Accept. Answered with a BridgeResult once armed; the
    * call's outcome is reported like a placed call's.
    */
-  | { target: "wa-agent"; type: "answer"; call: WaCall };
+  | { target: "wa-agent"; type: "answer"; call: WaCall }
+  /**
+   * Create a WhatsApp group or add people to one (station mode; wa-hook does
+   * it). Answered with a StationGroupJobResult within `timeoutMs`.
+   */
+  | { target: "wa-agent"; type: "group-job"; job: WorkerGroupJob; timeoutMs: number };
 
 /**
  * wa-agent's answer to send-message: the station's result, or `reload` — the

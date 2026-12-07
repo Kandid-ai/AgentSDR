@@ -1,6 +1,13 @@
 import type { BrowserContext, Worker } from "playwright-core";
 import type { RecorderCallRequest } from "../../../src/lib/calls/contract";
-import type { StationIncomingCall, StationInboundTake, StationSendResult, WorkerCall } from "../../../src/lib/calls/stationContract";
+import type {
+  StationGroupJobResult,
+  StationIncomingCall,
+  StationInboundTake,
+  StationSendResult,
+  WorkerCall,
+  WorkerGroupJob,
+} from "../../../src/lib/calls/stationContract";
 
 /**
  * Station mode for calls. Messaging needs 0.21.0+ and answering incoming
@@ -9,10 +16,12 @@ import type { StationIncomingCall, StationInboundTake, StationSendResult, Worker
  * version (supportsRepCalls), since it adds no function of its own (0.23.x
  * linked the rep by WebRTC, which a GoLogin browser rewrites and strips, and
  * expects a WebRTC offer where 0.24.0 takes `remoteRep: true` and AgentSDR's
- * audio relay).
+ * audio relay). Group jobs (create a WhatsApp group, add people) need
+ * 0.29.0+, detected by runGroupJob (supportsGroups).
  */
 export const MIN_EXTENSION_VERSION = "0.17.0";
 export const REP_CALL_MIN_VERSION = "0.24.0";
+export const GROUP_JOBS_MIN_VERSION = "0.29.0";
 
 export type StationCallRequest = Omit<RecorderCallRequest, "source" | "type" | "requestId">;
 export type StationResult = { ok: true } | { ok: false; error: string };
@@ -39,6 +48,10 @@ export type StationWorker = {
   answerCall(req: StationCallRequest & { waCallId: string }): Promise<StationResult>;
   /** The extension can place a call the rep talks on from AgentSDR (`remoteRep`, 0.24.0+). */
   supportsRepCalls: boolean;
+  /** The extension has runGroupJob (0.29.0+); without it runGroupJob throws. */
+  supportsGroups: boolean;
+  /** Creates a WhatsApp group from the number, or adds people to one (0.29.0+). */
+  runGroupJob(job: WorkerGroupJob): Promise<StationGroupJobResult>;
 };
 
 /**
@@ -72,28 +85,36 @@ function versionAtLeast(version: string, min: string): boolean {
 
 const isRecorderWorker = (w: Worker) => w.url().startsWith("chrome-extension://") && w.url().endsWith("/background.js");
 
-type Probe = { version: string | null; api: boolean; messaging: boolean; incoming: boolean };
+type Probe = { version: string | null; api: boolean; messaging: boolean; incoming: boolean; groups: boolean };
 
 /** The extension's station version in this worker, and whether its chrome.* calls work. */
 async function probe(worker: Worker): Promise<Probe> {
   return worker
     .evaluate(async () => {
       const scope = globalThis as unknown as {
-        agentsdrStation?: { version: string; sendMessage?: unknown; takeInbound?: unknown; takeIncomingCalls?: unknown; answerCall?: unknown };
+        agentsdrStation?: {
+          version: string;
+          sendMessage?: unknown;
+          takeInbound?: unknown;
+          takeIncomingCalls?: unknown;
+          answerCall?: unknown;
+          runGroupJob?: unknown;
+        };
         chrome: { storage: { session: { get(keys: null): Promise<unknown> } } };
       };
       const station = scope.agentsdrStation;
       const version = station?.version ?? null;
       const messaging = typeof station?.sendMessage === "function" && typeof station?.takeInbound === "function";
       const incoming = typeof station?.takeIncomingCalls === "function" && typeof station?.answerCall === "function";
+      const groups = typeof station?.runGroupJob === "function";
       try {
         await scope.chrome.storage.session.get(null);
-        return { version, api: true, messaging, incoming };
+        return { version, api: true, messaging, incoming, groups };
       } catch {
-        return { version, api: false, messaging, incoming };
+        return { version, api: false, messaging, incoming, groups };
       }
     })
-    .catch(() => ({ version: null, api: false, messaging: false, incoming: false }));
+    .catch(() => ({ version: null, api: false, messaging: false, incoming: false, groups: false }));
 }
 
 /**
@@ -107,12 +128,12 @@ async function probe(worker: Worker): Promise<Probe> {
 async function liveWorker(
   context: BrowserContext,
   timeoutMs: number,
-): Promise<{ worker: Worker; version: string; messaging: boolean; incoming: boolean } | null> {
+): Promise<{ worker: Worker; version: string; messaging: boolean; incoming: boolean; groups: boolean } | null> {
   const deadline = Date.now() + timeoutMs;
   do {
     for (const worker of context.serviceWorkers().filter(isRecorderWorker).reverse()) {
-      const { version, api, messaging, incoming } = await probe(worker);
-      if (version && api) return { worker, version, messaging, incoming };
+      const { version, api, messaging, incoming, groups } = await probe(worker);
+      if (version && api) return { worker, version, messaging, incoming, groups };
     }
     await new Promise((r) => setTimeout(r, 500));
   } while (Date.now() < deadline);
@@ -150,6 +171,7 @@ export async function stationWorker(context: BrowserContext): Promise<StationWor
     takeInbound(): Promise<unknown>;
     takeIncomingCalls(): Promise<unknown>;
     answerCall(r: unknown): Promise<unknown>;
+    runGroupJob(job: unknown): Promise<unknown>;
   };
   return {
     version,
@@ -186,5 +208,10 @@ export async function stationWorker(context: BrowserContext): Promise<StationWor
       return (await live()).evaluate((r) => (globalThis as unknown as { agentsdrStation: Station }).agentsdrStation.answerCall(r), req) as Promise<StationResult>;
     },
     supportsRepCalls: versionAtLeast(version, REP_CALL_MIN_VERSION),
+    supportsGroups: found.groups,
+    runGroupJob: async (job) => {
+      if (!found.groups) throw new Error(`The recorder extension ${version} cannot run group jobs (needs ${GROUP_JOBS_MIN_VERSION}+)`);
+      return (await live()).evaluate((j) => (globalThis as unknown as { agentsdrStation: Station }).agentsdrStation.runGroupJob(j), job) as Promise<StationGroupJobResult>;
+    },
   };
 }

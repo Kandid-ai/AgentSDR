@@ -1,5 +1,16 @@
 import { LEASE_RENEW_MS } from "../../../src/lib/calls/stationContract";
-import { claim, claimMessage, leaseStations, postIncomingCall, postInbound, releaseCall, reportMessageResult, reportStationState } from "./api";
+import {
+  claim,
+  claimGroupJob,
+  claimMessage,
+  leaseStations,
+  postIncomingCall,
+  postInbound,
+  releaseCall,
+  reportGroupResult,
+  reportMessageResult,
+  reportStationState,
+} from "./api";
 import { config } from "./config";
 import { stationWorker } from "./extension";
 import { activeCallsForShutdown, prepareWhatsApp, requestStop, runCall, runLink, watchConsole } from "./jobs";
@@ -57,9 +68,11 @@ function startMessaging(stations: OpenStations): Messaging {
   const m = new Messaging(
     {
       idleReady: () => stations.idleReady(),
-      acquireIdle: (id) => stations.acquireIdle(id),
+      acquireIdle: (id, callWaitMs) => stations.acquireIdle(id, callWaitMs),
       claim: async (ids) => (await claimMessage({ workerId: cfg.workerId, stations: ids })).job,
       report: (id, body) => reportMessageResult(id, body),
+      claimGroup: async (ids) => (await claimGroupJob({ workerId: cfg.workerId, stations: ids })).job,
+      reportGroup: (id, body) => reportGroupResult(id, body),
       postInbound: (id, body) => postInbound(id, body),
       connect: (ready) => stationWorker(ready.browser.context),
       log,

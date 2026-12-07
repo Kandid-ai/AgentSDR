@@ -60,6 +60,7 @@ import { ErrorState, primaryButtonClass, secondaryButtonClass } from "./CrmLayou
 import { RowsSkeleton } from "./CrmSkeletons";
 import { ReferralRowTools } from "./ReferralCard";
 import type { ReferralSummary } from "@/lib/crm/referralTypes";
+import { WhatsappGroupRowTools } from "./WhatsappGroupBox";
 import { CategoryDot, ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, HoverPreview, HoverPreviewProvider, FollowUpDialog, followUpSuccessMessage, InlineDraftEditor, MeetingOutcomeTools, UpcomingMeetingBadge, RegenerateDraftDialog, humanize, type RowMutation, type StageChangeExtra } from "./ActionRowTools";
 import { asList, asObject, CATEGORY_LABELS, crmFetch, displayName, errorMessage, formatDate, relativeDate, timeAgo } from "./crm-utils";
 import { OWNER_ME, OWNER_UNASSIGNED, RowMetaContext, memberName, pipelineFieldsOf, useMembers, usePipelineCategories, usePipelines, useRowMeta, type RowMeta } from "./PipelineControls";
@@ -811,6 +812,8 @@ export function describeAction(action: Action, categories: Data[], pipeline: boo
     proposedCategoryKey, proposedSubcategoryId, proposedLabel, keepCategoryKey, keepSubcategoryId,
     dueLabel, dueDetail, dueColor, dueIcon, actionText, name, companyDomain, companyLabel,
     dueMeeting: asDueMeeting(action.dueMeeting),
+    // The queue group (crmActionGroupSql): a Demo done record that should get a customer WhatsApp group.
+    wantsWhatsappGroup: action.group === "whatsapp_group",
     // The earliest upcoming meeting and the latest one that has happened (listCrmActions).
     nextMeeting: parseRowNextMeeting(action.nextMeeting),
     lastMeeting: parseRowLastMeeting(action.lastMeeting),
@@ -1081,7 +1084,7 @@ function ActionRow({ action, categories, busy, editing, pipeline, columns, dealF
         {row.referral?.status === "pending" ? <div className="space-y-2">
           <ReferralRowTools referral={row.referral} href={href} busy={busy} onMutate={onMutate} />
           {row.draftReply && <div className="border-t border-stroke-soft-200 pt-2">{draftPreview}</div>}
-        </div> : row.dueMeeting ? <MeetingOutcomeTools recordId={id} meeting={row.dueMeeting} busy={busy} onMutate={onMutate} /> : draftPreview}
+        </div> : row.dueMeeting ? <MeetingOutcomeTools recordId={id} meeting={row.dueMeeting} busy={busy} onMutate={onMutate} /> : row.wantsWhatsappGroup ? <WhatsappGroupRowTools recordId={id} name={row.name} busy={busy} onMutate={onMutate} onDone={onRefresh} /> : draftPreview}
         {editable && !editing && <div data-row-tools className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1 rounded-lg bg-bg-white-0 p-1 opacity-0 shadow-regular-md ring-1 ring-inset ring-stroke-soft-200 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100">
           <Button.Root variant="neutral" mode="ghost" size="xxsmall" onClick={onToggleEdit} aria-label={`Edit the draft to ${row.name}`} title="Edit the draft here"><Button.Icon as={RiPencilLine} /></Button.Root>
           <Button.Root variant="primary" mode="filled" size="xxsmall" disabled={!sendable} onClick={() => sendDraft(row, onMutate)} aria-label={`Send the draft to ${row.name}`} title={sendTitle}><Button.Icon as={RiSendPlaneFill} />Send</Button.Root>
@@ -1391,6 +1394,7 @@ export function ActionCard({ action, categories, now, busy, onOpen, onMutate, on
         asking for a missing email or number) still shows. */}
     {row.referral?.status === "pending" && !row.draftReply ? null
     : row.dueMeeting && row.referral?.status !== "pending" ? <div className="mt-3 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200"><MeetingOutcomeTools recordId={id} meeting={row.dueMeeting} busy={busy} onMutate={onMutate} /></div>
+      : row.wantsWhatsappGroup ? <div className="mt-3 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200"><WhatsappGroupRowTools recordId={id} name={row.name} busy={busy} onMutate={onMutate} onDone={() => onRefresh?.()} /></div>
       : !show("draft") ? null
       : row.draftReply ? <div className="mt-3 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200">
       <HoverPreview

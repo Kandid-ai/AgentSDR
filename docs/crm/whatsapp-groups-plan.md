@@ -1,6 +1,20 @@
 # WhatsApp groups after the demo — plan
 
-Status: proposal, 7 Dec 2026. Nothing built yet.
+Status: agreed 7 Dec 2026 (decisions below). Nothing built yet.
+
+## Decided (7 Dec 2026)
+
+- **Name:** the company's (`{{company}} × Kandid` by default, editable per group).
+- **Our side of every group:** Bhavya and the customer number. Bhavya is made **admin**
+  right after the group is created, so she can add or remove anyone from her own phone.
+- **The customer number** is a second WhatsApp on Bhavya's phone, kept online through
+  **GoLogin** — i.e. a calling station (`launcher = gologin`) with purpose `customer`,
+  driven by the extension's station mode, not Unipile. It never calls and never does
+  outreach.
+- **Trigger:** a lead in Demo done gets "Create WhatsApp group" in Action required.
+- **Backfill:** the recent Demo done leads get the same item now.
+- **Later:** add the customer number to groups that already exist and mark which company
+  each belongs to ("link an existing group").
 
 ## The goal
 
@@ -46,67 +60,77 @@ who joins needs a human, and adding strangers by mistake is the fastest way to l
 
 ## The customer number (separate from calling)
 
-A new SIM, used only for customers, never for cold outreach.
+A second WhatsApp on Bhavya's phone (WhatsApp Business as the second account), used only
+for customers, never for cold outreach. It stays online as a **calling station on GoLogin**:
+its WhatsApp Web lives in a GoLogin profile on the call worker, linked once with "Log in
+with phone number", exactly like today's stations — so nothing depends on Bhavya's phone
+being open, and the phone remains the number's primary device for her own use.
 
-- **Linked through Unipile, not a calling station.** Use the WhatsApp Business app on a
-  real phone kept in the office, linked as a device in Unipile. A station is a cloud
-  browser run by automation, the kind of number we expect to get banned.
-  Our outreach numbers stay as they are: one Unipile number and one station number today.
-- **`whatsapp_accounts.purpose`:** `outreach` (default, every number today) or
-  `customer`. A customer number:
-  - never appears in email, WhatsApp, calling or AI-calling campaign pickers, Call now or the dialer;
-  - never starts a 1:1 chat with someone who is not a record past the demo
-    (Onboarding or Customers pipeline), enforced in `sendWhatsapp`, not only in the UI;
-  - is the only number allowed to create groups;
-  - is never the organization's default WhatsApp number.
-- **Warm-up before first use.** Set up the WhatsApp Business profile (Kandid name, logo,
-  description). Chat normally with Bhavya and the team for a few days. Respect Unipile's 24 h after
-  linking (the existing guardrail already blocks new chats for that time).
-- **Group limits as Sending rules** (`src/lib/channels/rules.ts`, WhatsApp):
-  - `groupsPerDay` (default 5);
-  - `groupAddGapSeconds` (default 20) between adding each person;
-  - the existing 10 s between sends.
-
-  Groups never go out in bulk.
+- **`calling_stations.purpose`** (and the matching `whatsapp_accounts.purpose`):
+  `outreach` (default, every station today) or `customer`. A customer station:
+  - is never offered in AI or rep calling campaigns, "AI call", "Call now", the dialer, or
+    incoming-call answering (a customer calling it rings out to Bhavya's phone as normal);
+  - is never in WhatsApp message campaigns, and its `whatsapp_accounts` row is never the
+    organization's default;
+  - never starts a 1:1 chat with someone who is not a record past the demo (Onboarding or
+    Customers pipeline) — enforced in `sendWhatsapp`, not only in the UI;
+  - is the only kind of number allowed to create groups.
+- **Warm-up before first use.** Set up the Business profile (Kandid name, logo,
+  description) and let it chat normally with the team for a few days; the existing
+  24 h-after-linking guardrail applies.
+- **Group limits as Sending rules** (`src/lib/channels/rules.ts`, WhatsApp): `groupsPerDay`
+  (default 5) and `groupAddGapSeconds` (default 20) between adding each person; plus the
+  existing 10 s between sends. Groups are never created in bulk — the backfill too goes
+  one Action required item at a time.
 
 ## How the group is created
 
-Unipile (v1) supports this; docs read 7 Dec:
+The station's WhatsApp Web does it, through the same internal modules whatsapp-web.js uses
+(read 7 Dec 2026; internals, so each one is proven on a live session in phase 0 and
+guarded by a version check like the rest of `wa-hook.ts`):
 
-- `POST /api/v1/chats` with `account_id`, `attendees_ids` (WhatsApp ids such as
-  `919876543210@s.whatsapp.net`) and `subject` (the group name) creates the group.
-  The guide calls the field `title`, but the reference and its example use `subject`.
-- `PATCH /api/v1/chats/{chat_id}`, `{ action: "addParticipant" | "removeParticipant", value }`,
-  adds or removes a person. Our number must be admin, which the creator is.
-- `PATCH … { action: "getInviteLink" }` returns `invite_link`.
-- `POST /api/v1/chats/{chat_id}/messages` sends to the group.
-- **Not available:** renaming, description, group picture. Set those by hand on the phone if wanted.
+| Step | WhatsApp Web module |
+|---|---|
+| does the number exist | `WAWebQueryExistsJob.queryWidExists` |
+| create with title + first members | `WAWebGroupCreateJob.createGroup({ title, … }, members)` |
+| add a member | the add-participants RPC — per person `200` added, `403` privacy (invite only), `404` not on WhatsApp, `408` recently left, `409` already in |
+| make Bhavya admin | `WAWebModifyParticipantsGroupAction.promoteParticipants` |
+| invite link | `WAWebMexFetchGroupInviteCodeJob.fetchMexGroupInviteCode` → `https://chat.whatsapp.com/<code>` |
+| send to the group | the station's existing send, on the group chat |
 
-Order of operations, run by a job rather than the request, so a slow or refused add never
-leaves things half-done:
+New station job kinds beside today's message job (`group_create`, `group_add`,
+`group_send`), claimed the same way: only while the worker holds the station's lease and
+the station has no open call, one at a time, a claim per job so a retry never acts twice,
+and a claimed job with no report in 2 minutes failed as uncertain, never re-run blindly.
 
-1. Create the group with **our** people only (Bhavya). WhatsApp needs at least one member
-   besides the creator, and this way creation never fails because of a lead's privacy setting.
+Order:
+
+1. Create the group with **Bhavya** as the first member (WhatsApp needs one besides the
+   creator; ours never refuses), then **promote her to admin**.
 2. Fetch and store the invite link.
-3. Add their people one at a time, `groupAddGapSeconds` apart. Each member row is claimed
-   before the call, so a retry never adds twice. A refusal (403) marks that member
-   `invite_needed` and puts the invite-link draft in Action required.
-4. Post a short welcome as the first message (a stock template, editable in the box), so
-   the group does not open on silence.
+3. Add their people one at a time, `groupAddGapSeconds` apart. A `403` marks that member
+   `invite_needed` and puts the invite-link draft in Action required (on their email
+   thread, or the lead's 1:1 WhatsApp from the customer number when they are a record
+   past the demo); `404` is "not on WhatsApp — check the number".
+4. Post the welcome message (stock text, editable in the box).
 
 ## Messages in the group → the CRM
 
-Today `parseWhatsappWebhook` (`src/lib/whatsapp/parse.ts`) ignores every group. Change:
-a group chat whose id is a known `crm_whatsapp_groups.provider_chat_id` on that account
-goes to a group handler. Unknown groups are still ignored. The same goes for
-`stationParse.ts`, which stays ignore-only because groups are never on stations.
+Today the station reader drops every group (`stationParse.ts`). Change: on a
+**customer** station only, `wa-hook.ts` also reads group messages, sending the group id
+and each message's author (resolved from `@lid` to a phone number the way 1:1 chats are,
+`WAWebLidMigrationUtils`); the server keeps those whose group is a known
+`crm_whatsapp_groups.provider_chat_id` for that station and drops the rest. Outreach
+stations and a rep's own WhatsApp Web never read groups. Unipile's parser stays
+ignore-only.
 
 - Each message is stored on the record's **group conversation**: one `crm_conversations` row per group,
   channel `whatsapp`, linked by `group_id`. A new `sender_name` / `sender_phone`
   shows who wrote it.
 - **Direction:** a message from our number or one of our team members is `outbound`
   (we answered); anyone else is `inbound` (their side).
-- System events (Unipile `event_type` 5–7: added, removed, left) update member status.
+- Group system messages (WhatsApp's `gp2`: add, remove, leave, promote) update member
+  status.
   They are not messages. A member who leaves is shown on the card.
 - **Bursts:** five quick messages make one Action required item and one draft. The draft is
   written 3 minutes after the last inbound, and each new message resets that time.
@@ -118,12 +142,11 @@ goes to a group handler. Unknown groups are still ignored. The same goes for
 
 ### The first thing to prove (phase 0)
 
-Unipile's docs do not say how a group message identifies its sender. WhatsApp now often
-uses `@lid` ids inside groups instead of phone numbers. Before building, link a test
-number, create a group, add a second phone, write from both, and record the real
-webhook payloads and `GET /chats/{id}/attendees`. Those become the parser's test fixtures.
-If the sender arrives as `@lid` only, we match members through the attendees list,
-which has a `provider_id` and a name. A half-day spike; everything below assumes it passes.
+On the customer number's station, from the browser console of its WhatsApp Web: create a
+test group with Bhavya and a second phone, promote Bhavya, fetch the invite code, add a
+third number whose privacy blocks it (expect `403`), send, and capture what the message
+store holds for group messages (`author`, `@lid` or phone, `gp2` events). Those payloads
+become the parser's test fixtures. Half a day once the number is linked.
 
 ## Follow-ups and updates in the group
 
@@ -159,7 +182,8 @@ which has a `provider_id` and a name. A half-day spike; everything below assumes
 Migration `scripts/create-crm-whatsapp-groups.ts`. The tables go in `OWNED_TABLES`, are
 classified in the tenancy registry, and get Drizzle in `src/lib/crm/schema.ts`.
 
-- `whatsapp_accounts.purpose text NOT NULL DEFAULT 'outreach'` (`'outreach' | 'customer'`).
+- `calling_stations.purpose` and `whatsapp_accounts.purpose`, `text NOT NULL DEFAULT 'outreach'`
+  (`'outreach' | 'customer'`).
 - `crm_whatsapp_groups` (scoped):
   - `id`, `organization_id`, `crm_record_id`, `whatsapp_account_id`;
   - `provider_chat_id` (unique **globally**: a provider identity, so the inbound webhook
@@ -179,8 +203,10 @@ classified in the tenancy registry, and get Drizzle in `src/lib/crm/schema.ts`.
   `sender_phone` (nullable).
 - `crm_settings.whatsapp_group_defaults` jsonb: `{ nameTemplate: "{{company}} × Kandid",
   team: [{ userId?, name, phone }], welcomeMessage }`, edited on Settings → WhatsApp → Customer groups.
-- **Job** `crm-whatsapp-groups` (every minute, production only, `PAUSE_WHATSAPP_GROUPS`):
-  creates `creating` groups and adds `pending` members, one action per customer number per tick.
+- **Station jobs** `group_create` / `group_add` / `group_send` (beside today's message
+  jobs; `PAUSE_WHATSAPP_GROUPS` stops queuing them); members are added by the job runner one
+  per `groupAddGapSeconds`. Needs a new extension version (station mode gains the group
+  calls); the server refuses group jobs for an older one.
 - **MCP:** `crm_create_whatsapp_group`, a send scope, annotated destructive/open-world
   like sending. Group messages appear in `crm_get_record`.
 
@@ -188,8 +214,8 @@ classified in the tenancy registry, and get Drizzle in `src/lib/crm/schema.ts`.
 
 | Phase | What | Rough size |
 |---|---|---|
-| 0 | Spike: real group payloads, `@lid` question, Unipile create/add/invite on a test number | ½ day |
-| 1 | Customer number (`purpose`, kept out of campaigns/calling); create group from the record and Action required; members, invite-link fallback, welcome message | 2–3 days |
+| 0 | Customer number linked on a GoLogin station; spike the WhatsApp Web group calls and capture real group messages | ½ day (after the number exists) |
+| 1 | `purpose` (kept out of campaigns/calling); station group jobs + extension; create group from the record and Action required (Bhavya admin, invite-link fallback, welcome); backfill for recent Demo done leads | 3–4 days |
 | 2 | Group messages into the CRM; reply drafts to the group; send from the CRM | 2 days |
 | 3 | Sequence step channel `group`; Demo done nudges move to the group; Funnel column and filter | 1–2 days |
 | 4 | Weekly update drafts from deal fields | 1 day |
@@ -197,13 +223,9 @@ classified in the tenancy registry, and get Drizzle in `src/lib/crm/schema.ts`.
 Each phase is usable on its own. After phase 1, groups are created and tracked. After
 phase 2, the conversation lives in the CRM.
 
-## Decisions needed
+## What has to happen first (outside the code)
 
-1. **Group name:** `<Company> × Kandid`, or something else?
-2. **Our side of every group:** Bhavya only, or also Pulkit / Sid?
-3. **The SIM:** who holds the phone with the customer number? It has to stay online for
-   Unipile, like the current outreach number.
-4. **Existing customers:** create groups for leads already past Demo done (an Action
-   required item each, or a one-off list), or only from now on?
-5. **Groups that already exist** (made by hand on someone's phone): leave them alone, or
-   support "link an existing group"? Linking needs the customer number to be in it.
+1. Bhavya installs the second WhatsApp (WhatsApp Business) on her phone with the new SIM.
+2. In AgentSDR, Settings → WhatsApp → Calling numbers: add a station on **GoLogin** and link
+   it with the phone-number code — then mark it **Customer** (phase 1 adds the switch).
+3. A few days of normal use before the first customer group.

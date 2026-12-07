@@ -164,7 +164,8 @@ async function campaignNumbers(campaignId: string, now: Date): Promise<{ dayStar
     .orderBy(sql`${callingStations.lastCallAt} asc nulls first`, asc(callingStations.name));
   const numbers = rows.map(({ station, callsToday }) => ({
     station,
-    usable: station.status === "active" && (!station.linkedPhone || station.linkedPhone === station.phone),
+    // A customer number never calls or messages leads, even if left on a campaign.
+    usable: station.status === "active" && station.purpose === "outreach" && (!station.linkedPhone || station.linkedPhone === station.phone),
     open: !!station.leaseUntil && station.leaseUntil.getTime() > now.getTime(),
     withinHours: withinCallingHours(station.callingHours ?? rules.callingHours, now),
     callsToday: Number(callsToday),

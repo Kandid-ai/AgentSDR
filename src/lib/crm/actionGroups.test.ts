@@ -47,6 +47,17 @@ describe("crmActionGroupSql", () => {
     expect(actionable).toContain('"crm_records"."id" in (select stuck_record.id');
   });
 
+  test("a Demo done record whose demo showed and has no group is its own group, after the drafts and before a task", () => {
+    const { sql } = new PgDialect().sqlToQuery(crmActionGroupSql(crmRecords));
+    expect(sql).toContain("wg_stage.key = 'demo_done'");
+    expect(sql).toContain("wg_meeting.outcome = 'showed'");
+    expect(sql).toContain("wg_group.status <> 'failed'");
+    expect(sql).toContain("wg_station.purpose = 'customer' and wg_station.status <> 'banned'");
+    expect(sql.indexOf("from crm_drafts d")).toBeLessThan(sql.indexOf("then 'whatsapp_group'"));
+    expect(sql.indexOf("then 'whatsapp_group'")).toBeLessThan(sql.indexOf("then 'task'"));
+    expect(new PgDialect().sqlToQuery(crmActionableSql(crmRecords)).sql).toContain("wg_record.id");
+  });
+
   test("a record parked with Follow up later sets aside what was already waiting until the date", () => {
     const { sql } = new PgDialect().sqlToQuery(crmActionableSql(crmRecords));
     expect(sql).toContain("parked_event.event_type = 'record.follow_up_scheduled'");

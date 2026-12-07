@@ -6,6 +6,9 @@ import type {
   WorkerCallStatus,
   WorkerClaimRequest,
   WorkerClaimResponse,
+  WorkerGroupClaimRequest,
+  WorkerGroupClaimResponse,
+  WorkerGroupResultRequest,
   WorkerIncomingCallRequest,
   WorkerIncomingCallResponse,
   WorkerInboundRequest,
@@ -100,4 +103,12 @@ export function postInbound(stationId: string, body: WorkerInboundRequest): Prom
 
 export function postIncomingCall(stationId: string, body: WorkerIncomingCallRequest): Promise<WorkerIncomingCallResponse> {
   return request("POST", `/api/call-worker/stations/${encodeURIComponent(stationId)}/incoming`, body);
+}
+
+export function claimGroupJob(body: WorkerGroupClaimRequest): Promise<WorkerGroupClaimResponse> {
+  return request("POST", "/api/call-worker/groups/claim", body);
+}
+
+export async function reportGroupResult(jobId: string, body: WorkerGroupResultRequest): Promise<void> {
+  await request<{ ok: true }>("POST", `/api/call-worker/groups/${encodeURIComponent(jobId)}/result`, body);
 }

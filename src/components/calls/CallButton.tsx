@@ -209,7 +209,7 @@ export function CallButton({ personId, crmRecordId, campaignContactId, phone, on
     setAgentOpen(true);
     void listCallingStations()
       .then(({ stations: all }) => {
-        const active = all.filter((station) => station.status === "active");
+        const active = all.filter((station) => station.status === "active" && station.purpose !== "customer");
         setStations(active);
         if (active.length > 0) setCallFrom(active[0].id);
       })

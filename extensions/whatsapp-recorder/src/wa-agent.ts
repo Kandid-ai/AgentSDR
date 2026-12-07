@@ -31,7 +31,7 @@ import { whatsappContactName, type WhatsappContactName } from "../../../src/lib/
 import { AgentSession } from "./agent-session";
 import { RepRelay } from "./rep-relay";
 import { pcm16Wav } from "./wav";
-import type { StationInboundMessage } from "../../../src/lib/calls/stationContract";
+import type { StationGroupJobResult, StationInboundMessage, WorkerGroupJob } from "../../../src/lib/calls/stationContract";
 import { isNonPersonalJid, jidToPhone, parseMessageId, parsePrePlainText } from "./inbound";
 import {
   AGENT_MESSAGING_SOURCE,
@@ -1078,6 +1078,13 @@ chrome.runtime.onMessage.addListener((message: AgentCommand, _sender, sendRespon
     );
     return true;
   }
+  if (message.type === "group-job") {
+    void runGroupJobViaHook(message.job, message.timeoutMs).then(sendResponse, (error: unknown) =>
+      // The hook may have been asked already: never say it is safe to retry.
+      sendResponse({ ok: false, uncertain: true, error: `The group job failed: ${describeError(error)}` } satisfies StationGroupJobResult),
+    );
+    return true;
+  }
   if (message.type === "scan-inbound") {
     void scanUnreadChats().then(sendResponse, (error: unknown) =>
       sendResponse({ ok: false, skipped: false, error: describeError(error) } satisfies WaScanResult),
@@ -1128,6 +1135,7 @@ function whatsappReady(): boolean {
  */
 async function sendWhatsappMessage(phone: string, text: string, afterReload: boolean): Promise<WaSendOutcome> {
   if (sendingMessage) return { ok: false, retryable: true, error: "Another message is being sent from this number" };
+  if (groupJobRunning) return { ok: false, retryable: true, error: "A group job is running on this number" };
   sendingMessage = true;
   try {
     return await sendWhatsappMessageNow(digitsOnly(phone), text, afterReload);
@@ -1405,6 +1413,50 @@ async function findSentViaHook(chatDigits: string, body: string, sinceMs: number
   return null;
 }
 
+// --- group jobs (station mode) -------------------------------------------------
+
+let groupJobRunning = false;
+
+/**
+ * Hands a group job to wa-hook, which does it with WhatsApp Web's own modules
+ * (groups.ts, wa-hook.ts), and waits for its answer. Refused, with nothing
+ * done, while a call or a send is on; once the hook was asked, no answer in
+ * time is uncertain.
+ */
+async function runGroupJobViaHook(job: WorkerGroupJob, timeoutMs: number): Promise<StationGroupJobResult> {
+  if (groupJobRunning) return { ok: false, retryable: true, error: "Another group job is running on this number; nothing was done" };
+  if (sendingMessage) return { ok: false, retryable: true, error: "A message is being sent from this number; nothing was done" };
+  const busy = await callBlocksMessaging();
+  if (busy) return { ok: false, retryable: true, error: `Not now: ${busy}; nothing was done` };
+  if (!whatsappReady()) return { ok: false, retryable: true, error: "WhatsApp Web is not ready (still loading, or not logged in); nothing was done" };
+  groupJobRunning = true;
+  try {
+    msgLog(`group: ${job.kind} job ${job.id.slice(0, 8)} handed to the page`);
+    return await new Promise<StationGroupJobResult>((resolve) => {
+      const requestId = crypto.randomUUID();
+      const timeout = setTimeout(
+        () => finish({ ok: false, uncertain: true, error: `WhatsApp Web did not finish the group job within ${Math.round(timeoutMs / 1000)} s — it may have been done` }),
+        Math.max(timeoutMs, 1_000),
+      );
+      function finish(result: StationGroupJobResult) {
+        clearTimeout(timeout);
+        window.removeEventListener("message", onResult);
+        resolve(result);
+      }
+      function onResult(event: MessageEvent) {
+        const data = event.data as HookToAgentMessaging | null;
+        if (event.source === window && data?.source === HOOK_MESSAGING_SOURCE && data.type === "group-job-result" && data.requestId === requestId) {
+          finish(data.result);
+        }
+      }
+      window.addEventListener("message", onResult);
+      toHookMessaging({ source: AGENT_MESSAGING_SOURCE, type: "group-job", requestId, job });
+    });
+  } finally {
+    groupJobRunning = false;
+  }
+}
+
 // --- reading unread chats from the page (when the store cannot be read) --------
 
 /**
@@ -1416,6 +1468,7 @@ async function scanUnreadChats(): Promise<WaScanResult> {
   const busy = await callBlocksMessaging();
   if (busy) return { ok: false, skipped: true, error: busy };
   if (sendingMessage) return { ok: false, skipped: true, error: "a message is being sent" };
+  if (groupJobRunning) return { ok: false, skipped: true, error: "a group job is running" };
   if (!whatsappReady()) return { ok: false, skipped: false, error: "WhatsApp Web is not ready (still loading, or not logged in)" };
 
   const unread = unreadChats();

@@ -2,13 +2,15 @@ import {
   MAX_INBOUND_BATCH,
   type StationInboundMessage,
   type StationInboundSource,
+  type WorkerGroupJob,
+  type WorkerGroupResultRequest,
   type WorkerInboundRequest,
   type WorkerInboundResponse,
   type WorkerMessageJob,
   type WorkerMessageResultRequest,
   type WorkerStation,
 } from "../../../src/lib/calls/stationContract";
-import type { StationWorker } from "./extension";
+import { GROUP_JOBS_MIN_VERSION, type StationWorker } from "./extension";
 import type { ReadyWhatsApp } from "./jobs";
 import type { MessageHold } from "./openStations";
 
@@ -27,17 +29,31 @@ import type { MessageHold } from "./openStations";
  *   and posted to /stations/:id/inbound in batches. A batch whose post fails
  *   stays queued in memory and goes first next time.
  *
+ * - **Groups.** When no message was waiting, the same offer for group jobs
+ *   (create a customer's WhatsApp group, add people to one; extension
+ *   0.29.0+): claimed, run through agentsdrStation.runGroupJob under the same
+ *   hold (90 s at most), reported. A claimed group job is never retried here:
+ *   a second create would make a second group. Anything after it may have
+ *   reached WhatsApp — a timeout, a thrown error, a garbled answer — is
+ *   reported `uncertain`.
+ *
  * Calls keep priority: the claim loop in main.ts never waits on this one,
- * except for a send already on the number it wants (bounded, see OpenStations).
+ * except for a send or group job already on the number it wants (bounded,
+ * see OpenStations).
  */
 
-export type MessagingExtension = Pick<StationWorker, "version" | "supportsMessaging" | "sendMessage" | "takeInbound">;
+export type MessagingExtension = Pick<StationWorker, "version" | "supportsMessaging" | "sendMessage" | "takeInbound"> &
+  Partial<Pick<StationWorker, "supportsGroups" | "runGroupJob">>;
 
 export type MessagingDeps = {
   idleReady(): { station: WorkerStation; ready: ReadyWhatsApp }[];
-  acquireIdle(stationId: string): MessageHold | null;
+  /** `callWaitMs`: how long a call waits for this hold before going ahead (see OpenStations.acquireIdle). */
+  acquireIdle(stationId: string, callWaitMs?: number): MessageHold | null;
   claim(stations: string[]): Promise<WorkerMessageJob | null>;
   report(messageId: string, body: WorkerMessageResultRequest): Promise<void>;
+  /** Group jobs (POST /api/call-worker/groups/claim and /:id/result); without both, none are claimed. */
+  claimGroup?(stations: string[]): Promise<WorkerGroupJob | null>;
+  reportGroup?(jobId: string, body: WorkerGroupResultRequest): Promise<void>;
   postInbound(stationId: string, body: WorkerInboundRequest): Promise<WorkerInboundResponse>;
   /** The recorder extension in this number's browser. */
   connect(ready: ReadyWhatsApp): Promise<MessagingExtension>;
@@ -50,6 +66,7 @@ export type MessagingOptions = {
   messagePollMs: number;
   inboundPollMs: number;
   sendTimeoutMs?: number;
+  groupTimeoutMs?: number;
   takeTimeoutMs?: number;
   /** Waits between attempts to report a send's result. */
   reportRetryDelaysMs?: number[];
@@ -60,6 +77,9 @@ export type MessagingOptions = {
 };
 
 export const SEND_TIMEOUT_MS = 45_000;
+/** A group job, from the call into the extension to its answer (the extension answers within 80 s). */
+export const GROUP_TIMEOUT_MS = 90_000;
+const GROUP_CLAIM_ERROR_QUIET_MS = 5 * 60 * 1000;
 const TAKE_TIMEOUT_MS = 15_000;
 const REPORT_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
 export const PENDING_INBOUND_CAP = 1000;
@@ -78,6 +98,35 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT
 }
 
 type Pending = { source: StationInboundSource; message: StationInboundMessage };
+
+const isGroupJid = (value: unknown): value is string => typeof value === "string" && value.endsWith("@g.us");
+
+/**
+ * The extension's answer to a group job as the body to report. A malformed
+ * answer is an uncertain failure (never re-run); `uncertain` wins over
+ * `retryable`.
+ */
+export function groupResultBody(raw: unknown): WorkerGroupResultRequest {
+  if (!raw || typeof raw !== "object") return { ok: false, uncertain: true, error: "the extension gave no answer" };
+  const r = raw as Record<string, unknown>;
+  const groupJid = isGroupJid(r.groupJid) ? r.groupJid : null;
+  if (r.ok === true) {
+    if (!groupJid || !Array.isArray(r.members)) return { ok: false, uncertain: true, groupJid, error: "the extension gave a malformed answer" };
+    return {
+      ok: true,
+      groupJid,
+      members: (r.members as unknown[]).filter(
+        (m): m is { phone: string; code: number } =>
+          !!m && typeof m === "object" && typeof (m as { phone?: unknown }).phone === "string" && typeof (m as { code?: unknown }).code === "number",
+      ),
+      promoted: Array.isArray(r.promoted) ? (r.promoted as unknown[]).filter((p): p is string => typeof p === "string") : [],
+      inviteCode: typeof r.inviteCode === "string" && r.inviteCode ? r.inviteCode : null,
+    };
+  }
+  const error = typeof r.error === "string" && r.error ? r.error : "group job failed";
+  if (r.ok !== false || r.uncertain === true) return { ok: false, uncertain: true, groupJid, error };
+  return { ok: false, error, ...(r.retryable === true ? { retryable: true } : {}), ...(groupJid ? { groupJid } : {}) };
+}
 
 /** Splits queued messages into posts: at most `max` each, one source per post, in order. */
 export function inboundBatches(items: Pending[], max = MAX_INBOUND_BATCH): WorkerInboundRequest[] {
@@ -148,6 +197,8 @@ export class Messaging {
   readonly inbound: InboundQueue;
   private readonly extensions = new Map<string, ExtensionEntry>();
   private readonly toldUnsupported = new Set<string>();
+  private readonly toldNoGroups = new Set<string>();
+  private groupClaimQuietUntil = 0;
   private readonly lastSource = new Map<string, StationInboundSource>();
   /** Numbers whose inbound should be read soon (a call on them just ended). */
   private readonly due = new Set<string>();
@@ -197,10 +248,10 @@ export class Messaging {
           await this.inboundPass(only);
         }
         if (this.stopped) break;
-        const sent = await this.messageOnce();
+        const worked = (await this.messageOnce()) || (!this.stopped && (await this.groupOnce()));
         backoff = 0;
         // After a job there may be more: claim again straight away.
-        if (!sent) await this.idle(this.options.messagePollMs);
+        if (!worked) await this.idle(this.options.messagePollMs);
       } catch (e) {
         backoff = Math.min(backoff ? backoff * 2 : 1000, MAX_ERROR_BACKOFF_MS);
         this.deps.log(`messages: ${errorText(e)} (retry in ${backoff / 1000}s)`);
@@ -301,18 +352,92 @@ export class Messaging {
     return true;
   }
 
-  private async report(messageId: string, body: WorkerMessageResultRequest): Promise<void> {
+  /**
+   * One claim of a group job for the idle numbers whose extension can run them,
+   * and the job if one came back. True when a job was handled.
+   */
+  async groupOnce(): Promise<boolean> {
+    const { claimGroup, reportGroup } = this.deps;
+    if (!claimGroup || !reportGroup) return false;
+    type Runner = MessagingExtension & Required<Pick<MessagingExtension, "runGroupJob">>;
+    const offered = new Map<string, { station: WorkerStation; ready: ReadyWhatsApp; extension: Runner }>();
+    for (const { station, ready } of this.deps.idleReady()) {
+      const extension = this.extensionFor(station, ready);
+      if (!extension) continue;
+      if (!extension.supportsGroups || !extension.runGroupJob) {
+        if (!this.toldNoGroups.has(station.id)) {
+          this.toldNoGroups.add(station.id);
+          this.deps.log(`groups: ${station.name}'s recorder extension is ${extension.version}; group jobs need extension ${GROUP_JOBS_MIN_VERSION}+ — not running them on it`);
+        }
+        continue;
+      }
+      this.toldNoGroups.delete(station.id);
+      offered.set(station.id, { station, ready, extension: extension as Runner });
+    }
+    if (!offered.size || this.stopped) return false;
+    let job: WorkerGroupJob | null;
+    try {
+      job = await claimGroup([...offered.keys()]);
+    } catch (e) {
+      // Kept out of the loop's backoff, so a failing group route never slows messages; said at most every 5 min.
+      const now = this.deps.now();
+      if (now >= this.groupClaimQuietUntil) {
+        this.groupClaimQuietUntil = now + GROUP_CLAIM_ERROR_QUIET_MS;
+        this.deps.log(`groups: claiming a group job failed: ${errorText(e)}`);
+      }
+      return false;
+    }
+    if (!job) return false;
+    const target = offered.get(job.stationId);
+    const timeoutMs = this.options.groupTimeoutMs ?? GROUP_TIMEOUT_MS;
+    // A call waits for the group job to end rather than drive the page under it.
+    const hold = target ? this.deps.acquireIdle(job.stationId, timeoutMs + 5_000) : null;
+    if (!target || !hold || hold.ready.browser !== target.ready.browser) {
+      await hold?.done();
+      this.deps.log(`groups: group job ${job.id} came for station ${job.stationId}, which is busy; handing it back`);
+      const busy: WorkerGroupResultRequest = { ok: false, retryable: true, error: "station busy; nothing was done" };
+      await this.reportWithRetry(`group job ${job.id}`, busy, (body) => reportGroup(job.id, body));
+      return true;
+    }
+    const startedAt = this.deps.now();
+    let body: WorkerGroupResultRequest;
+    try {
+      const result = await withTimeout(target.extension.runGroupJob(job), timeoutMs);
+      body = result === TIMED_OUT ? { ok: false, uncertain: true, error: "timed out — the group job may have been done" } : groupResultBody(result);
+    } catch (e) {
+      // It may have failed after WhatsApp acted: never retried.
+      body = { ok: false, uncertain: true, error: `extension: ${errorText(e)}` };
+    } finally {
+      await hold.done();
+    }
+    const took = Math.round((this.deps.now() - startedAt) / 100) / 10;
+    this.deps.log(
+      `groups: ${job.kind} job ${job.id} via ${target.station.name}: ${
+        body.ok
+          ? `done (${body.members.filter((m) => m.code === 200).length}/${body.members.length} added, ${body.promoted.length} admin(s), invite ${body.inviteCode ? "read" : "not read"})`
+          : `not done (${body.error}${body.uncertain ? ", uncertain" : body.retryable ? ", retryable" : ""})`
+      } in ${took} s`,
+    );
+    await this.reportWithRetry(`group job ${job.id}`, body, (b) => reportGroup(job.id, b));
+    return true;
+  }
+
+  private report(messageId: string, body: WorkerMessageResultRequest): Promise<void> {
+    return this.reportWithRetry(messageId, body, (b) => this.deps.report(messageId, b));
+  }
+
+  private async reportWithRetry<B>(what: string, body: B, send: (body: B) => Promise<void>): Promise<void> {
     const delays = this.options.reportRetryDelaysMs ?? REPORT_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.deps.report(messageId, body);
+        await send(body);
         return;
       } catch (e) {
         if (attempt >= delays.length) {
-          this.deps.log(`messages: gave up reporting ${messageId} (${JSON.stringify(body)}): ${errorText(e)}`);
+          this.deps.log(`messages: gave up reporting ${what} (${JSON.stringify(body)}): ${errorText(e)}`);
           return;
         }
-        this.deps.log(`messages: reporting ${messageId} failed (${errorText(e)}); retrying in ${delays[attempt] / 1000}s`);
+        this.deps.log(`messages: reporting ${what} failed (${errorText(e)}); retrying in ${delays[attempt] / 1000}s`);
         await this.deps.sleep(delays[attempt]);
       }
     }

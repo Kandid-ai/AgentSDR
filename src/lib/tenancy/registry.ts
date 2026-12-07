@@ -78,6 +78,10 @@ export const SCOPED_TABLES: readonly ScopedTable[] = [
   snake("calling_stations"),
   snake("call_messages"),
   snake("station_message_jobs"),
+  // Customer WhatsApp groups (docs/crm/whatsapp-groups-plan.md)
+  snake("crm_whatsapp_groups"),
+  snake("crm_whatsapp_group_members"),
+  snake("station_group_jobs"),
   snake("whatsapp_accounts"),
   snake("whatsapp_campaigns"),
   // LinkedIn (ex-Prisma, camelCase columns)

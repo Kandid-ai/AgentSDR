@@ -28,6 +28,19 @@ export function usesGoLogin(launcher: StationLauncher): boolean {
   return launcher === "gologin_sdk" || launcher === "gologin_cloud";
 }
 
+export const STATION_PURPOSES = ["outreach", "customer"] as const;
+/**
+ * What a number is for. `outreach` (every number before 7 Dec 2026): calling
+ * campaigns, AI calls, Call now, the dialer, message campaigns, incoming calls.
+ * `customer`: a number kept for customers after the demo — it creates their
+ * WhatsApp groups and never calls or does outreach, so a cold-calling ban
+ * never reaches it (docs/crm/whatsapp-groups-plan.md).
+ */
+export type StationPurpose = (typeof STATION_PURPOSES)[number];
+
+/** Someone of ours added to every group a customer number creates, made admin. */
+export type StationGroupAdmin = { name: string; /** E.164. */ phone: string };
+
 export const STATION_STATUSES = ["onboarding", "active", "paused", "logged_out", "banned"] as const;
 export type StationStatus = (typeof STATION_STATUSES)[number];
 
@@ -61,6 +74,9 @@ export type CallingStation = {
   linkedPhone: string | null;
   /** The call worker keeping its WhatsApp Web open right now, if any (see WorkerLeaseRequest). */
   openOn: string | null;
+  purpose: StationPurpose;
+  /** Customer numbers: our people added to every group it creates, as admins. */
+  groupAdmins: StationGroupAdmin[];
 };
 
 /**
@@ -100,6 +116,8 @@ export type UpdateStationRequest = {
   proxyId?: string | null;
   /** Only active ⇄ paused from the app; the worker sets the rest. */
   status?: "active" | "paused";
+  purpose?: StationPurpose;
+  groupAdmins?: StationGroupAdmin[];
 };
 
 /**
@@ -440,3 +458,72 @@ export type WorkerIncomingCallResponse =
 
 /** A ring older than this is not answered: WhatsApp gives up on a call after about 45 s. */
 export const INCOMING_CALL_MAX_AGE_MS = 30_000;
+
+// --- WhatsApp groups created by a customer number ---------------------------
+// docs/crm/whatsapp-groups-plan.md. A group job runs on the station's page like
+// a message job (lease held, no open call, one thing at a time) and is never
+// re-run once claimed: a second create would make a second group.
+
+/**
+ * What WhatsApp answered for one person added to a group (its own codes):
+ * 200 added, 403 their privacy lets only contacts add them (send the invite
+ * link), 404 not on WhatsApp, 408 they left the group recently, 409 already
+ * in, anything else a failure.
+ */
+export type GroupMemberResult = { /** E.164. */ phone: string; code: number };
+
+export type WorkerGroupJob =
+  | {
+      id: string;
+      stationId: string;
+      kind: "create";
+      /** The group's name (WhatsApp's subject). */
+      title: string;
+      /** Everyone to add at creation, E.164: our admins first, then their side. */
+      members: string[];
+      /** Of `members`, those to promote to admin right after creating it. */
+      admins: string[];
+    }
+  | {
+      id: string;
+      stationId: string;
+      kind: "add";
+      /** The group's WhatsApp id ("<id>@g.us"). */
+      groupJid: string;
+      members: string[];
+    };
+
+/** POST /api/call-worker/groups/claim — same body as a message claim. */
+export type WorkerGroupClaimRequest = WorkerMessageClaimRequest;
+export type WorkerGroupClaimResponse = { job: WorkerGroupJob | null };
+
+/**
+ * POST /api/call-worker/groups/:id/result. `retryable`: nothing reached
+ * WhatsApp (WhatsApp Web not ready, the module missing) — the job goes back to
+ * the queue once, then fails. A failure after the group may exist carries
+ * `uncertain` (and `groupJid` when it was read): never re-run.
+ */
+export type WorkerGroupResultRequest =
+  | {
+      ok: true;
+      groupJid: string;
+      members: GroupMemberResult[];
+      /** E.164 numbers WhatsApp made admin; an admin missing here was not promoted. */
+      promoted: string[];
+      /** The invite code (https://chat.whatsapp.com/<code>), when it could be read. */
+      inviteCode: string | null;
+    }
+  | { ok: false; error: string; retryable?: boolean; uncertain?: boolean; groupJid?: string | null };
+
+/** What `agentsdrStation.runGroupJob` resolves to: the result to report. */
+export type StationGroupJobResult = WorkerGroupResultRequest;
+
+/** A claimed group job whose worker went quiet this long fails as uncertain. */
+export const GROUP_CLAIM_STALE_MS = 3 * 60 * 1000;
+/** A queued group job no worker claimed in this long fails: the number is not open anywhere. */
+export const GROUP_QUEUED_EXPIRES_MS = 6 * 60 * 60 * 1000;
+
+/** The link people join a group by. */
+export function groupInviteLink(code: string | null): string | null {
+  return code ? `https://chat.whatsapp.com/${code}` : null;
+}

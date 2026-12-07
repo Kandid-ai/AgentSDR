@@ -30,6 +30,8 @@ import {
 } from "./messages";
 import { whatsappAccounts, whatsappChats, whatsappMessages } from "./schema";
 import { CallApiError, callApiErrorResponse } from "@/lib/calls/sessions";
+import { stationHasNoClaimedJob } from "@/lib/calls/stations";
+import { expireStaleGroupJobs } from "@/lib/calls/groups.server";
 import { isUuid, jidPhone, jobOutcomeForResult, StationReportError, jobOutcomeWhenStale, UNCERTAIN_DELIVERY_ERROR, stationChatId, stationMessageKey, type JobOutcome } from "./stationParse";
 
 /**
@@ -99,6 +101,7 @@ export async function queueStationMessage(input: QueueStationMessageInput): Prom
     .where(and(inOrg(callingStations), eq(callingStations.id, input.stationId)))
     .limit(1);
   if (!station) throw new WhatsappApiError(404, "Calling number not found");
+  if (station.purpose === "customer") throw customerNumberRefusal(station.name);
   const account = await ensureStationWhatsappAccount(station);
   const phone = normalizePhone(input.phone);
   if (!phone) throw new WhatsappSendRefusedError(`"${input.phone}" is not a phone number with its country code`, 400, null, "invalid_number");
@@ -107,6 +110,16 @@ export async function queueStationMessage(input: QueueStationMessageInput): Prom
   }
   const queued = await queueStationSend({ account, chat: null, phone, personId: input.personId, text: input.body });
   return { whatsappMessageId: queued.message.id, jobId: queued.jobId };
+}
+
+/** A customer number messages no lead in this phase: it only creates groups (docs/crm/whatsapp-groups-plan.md). */
+function customerNumberRefusal(name: string | null): WhatsappSendRefusedError {
+  return new WhatsappSendRefusedError(
+    `${name ?? "This number"} is a customer number: it creates customers' WhatsApp groups and sends no messages to leads`,
+    409,
+    null,
+    "not_connected",
+  );
 }
 
 export type StationSendTarget = {
@@ -137,6 +150,12 @@ export async function queueStationSend(target: StationSendTarget): Promise<{ cha
   const phone = givenChat?.phone ?? target.phone ?? jidPhone(target.unipileChatId);
   if (!givenChat && !phone && !target.unipileChatId) throw new WhatsappSendRefusedError("There is no chat or number to send to", 400, null, "no_target");
   const stationId = account.stationId;
+  const [purpose] = await db
+    .select({ purpose: callingStations.purpose })
+    .from(callingStations)
+    .where(and(inOrg(callingStations), eq(callingStations.id, stationId)))
+    .limit(1);
+  if (purpose?.purpose === "customer") throw customerNumberRefusal(account.name);
   const guardrails = whatsappGuardrails(await channelRules("whatsapp"), account);
 
   return db.transaction(async (tx) => {
@@ -216,13 +235,9 @@ export async function queueStationSend(target: StationSendTarget): Promise<{ cha
 
 // --- the worker's side ------------------------------------------------------------
 
-/** No other job on the station is being sent (a stale claim does not count). */
+/** No other job on the station is running — a message or a group job (a stale claim does not count). */
 function noClaimedJob(stationIdColumn: typeof callingStations.id) {
-  return sql`NOT EXISTS (
-    SELECT 1 FROM station_message_jobs other
-     WHERE other.station_id = ${stationIdColumn}
-       AND other.status = 'claimed'
-       AND other.claimed_at > now() - interval '${sql.raw(String(MESSAGE_CLAIM_STALE_MS))} milliseconds')`;
+  return stationHasNoClaimedJob(stationIdColumn);
 }
 
 /** No claimed cloud call on the station is still open (the same rule as stations.ts's claim). */
@@ -246,6 +261,8 @@ export async function claimStationMessageJob(input: WorkerMessageClaimRequest): 
   if (Date.now() - lastSweepAt > SWEEP_EVERY_MS) {
     lastSweepAt = Date.now();
     await expireStaleMessageJobs().catch((error) => console.error("[station messages] sweep failed", error));
+    // Group jobs (customer numbers) are swept here too: every worker claims messages.
+    await expireStaleGroupJobs().catch((error) => console.error("[station groups] sweep failed", error));
   }
   if (input.stations.length === 0) return null;
   // Stations with something queued, oldest waiting first.

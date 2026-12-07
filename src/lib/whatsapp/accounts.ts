@@ -198,7 +198,7 @@ export async function hasConnectedWhatsappAccount(): Promise<boolean> {
 
 type StationForAccount = Pick<
   typeof callingStations.$inferSelect,
-  "id" | "organizationId" | "name" | "phone" | "linkedPhone" | "status" | "createdAt"
+  "id" | "organizationId" | "name" | "phone" | "linkedPhone" | "status" | "createdAt" | "purpose"
 >;
 
 /** A station's number can message while it is active and logged in as itself. */
@@ -212,9 +212,16 @@ export function stationAccountStatus(station: Pick<StationForAccount, "status" |
  * number, connected while the station is active). Runs in the station's
  * organization. Its warm-up starts from the station's creation: the number
  * has been linked to automation since then.
+ *
+ * A customer number (purpose 'customer') has no row: it never shows up in
+ * WhatsApp pickers, message campaigns or as the default, and never messages
+ * leads (docs/crm/whatsapp-groups-plan.md). Asking for its row is refused.
  */
 export async function ensureStationWhatsappAccount(station: StationForAccount): Promise<WhatsappAccountRow> {
   if (station.organizationId !== currentOrganizationId()) throw new Error("ensureStationWhatsappAccount outside the station's organization");
+  if (station.purpose === "customer") {
+    throw new WhatsappApiError(409, `${station.name} is a customer number: it only creates customers' WhatsApp groups and does no messaging`);
+  }
   const status = stationAccountStatus(station);
   const phone = station.linkedPhone ?? station.phone;
   const now = new Date();
@@ -251,6 +258,30 @@ export async function ensureStationWhatsappAccount(station: StationForAccount): 
   const existing = await findWhatsappAccountByUnipileId(stationAccountRef(station.id));
   if (!existing) throw new Error(`whatsapp_accounts row for station ${station.id} could not be written`);
   return existing;
+}
+
+/**
+ * A customer number's row goes: it never shows up in WhatsApp pickers or
+ * campaigns. `dropChats` (the moment it becomes one; updateStation has checked
+ * it never did outreach) removes it with the chats it read; otherwise a row
+ * holding messages is only disconnected. Never the default afterwards.
+ */
+export async function removeStationWhatsappAccount(stationId: string, { dropChats = false }: { dropChats?: boolean } = {}): Promise<void> {
+  const removed = await db
+    .delete(whatsappAccounts)
+    .where(and(
+      inOrg(whatsappAccounts),
+      eq(whatsappAccounts.stationId, stationId),
+      dropChats
+        ? sql`true`
+        : sql`not exists (select 1 from whatsapp_chats c join whatsapp_messages m on m.chat_id = c.id where c.account_id = whatsapp_accounts.id)`,
+    ))
+    .returning({ id: whatsappAccounts.id });
+  if (removed.length === 0) await disconnectStationWhatsappAccount(stationId);
+  await db
+    .update(whatsappAccounts)
+    .set({ isDefault: false, updatedAt: new Date() })
+    .where(and(inOrg(whatsappAccounts), eq(whatsappAccounts.stationId, stationId), eq(whatsappAccounts.isDefault, true)));
 }
 
 /** A station that is gone: its number stays (with its chats), disconnected. */

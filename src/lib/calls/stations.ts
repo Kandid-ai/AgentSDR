@@ -1,13 +1,13 @@
 import "server-only";
 
 import { timingSafeEqual } from "node:crypto";
-import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { companies, people } from "@/lib/leads/schema";
 import { personCompanyName } from "@/lib/leads/companyName";
 import { getPlatformCredentials } from "@/lib/platform/credentials";
 import { currentOrganizationId, inOrg, runInOrganization } from "@/lib/tenancy/scope";
-import { callSessions, callingProxies, callingStations } from "./schema";
+import { callCampaignStations, callSessions, callingProxies, callingStations } from "./schema";
 import { traceAgentConversation } from "./callTrace";
 import { requireProxy, workerProxy } from "./proxies";
 import { deleteObject, headRecording, presignRecordingDownload, presignRecordingUpload, stationProfileKey } from "./storage";
@@ -19,12 +19,15 @@ import {
   usesGoLogin,
   LEASE_TTL_MS,
   MAX_TIMELINE_ENTRIES,
+  GROUP_CLAIM_STALE_MS,
   MESSAGE_CLAIM_STALE_MS,
+  STATION_PURPOSES,
   type CallTimelineEntry,
   type CallingStation,
   type CloudCallPhase,
   type CreateStationRequest,
   type StationLauncher,
+  type StationPurpose,
   type UpdateStationRequest,
   type WorkerCallStatus,
   type WorkerClaimRequest,
@@ -38,7 +41,9 @@ import {
   type WorkerStationStateRequest,
 } from "./stationContract";
 import { MAX_AGENT_BRIEF_CHARS, TERMINAL_CALL_STATUSES, type RecorderCallPhase } from "./contract";
-import { disconnectStationWhatsappAccount, ensureStationWhatsappAccount } from "@/lib/whatsapp/accounts";
+import { disconnectStationWhatsappAccount, ensureStationWhatsappAccount, removeStationWhatsappAccount } from "@/lib/whatsapp/accounts";
+import { whatsappAccounts, whatsappCampaignAccounts, whatsappChats, whatsappMessages } from "@/lib/whatsapp/schema";
+import { parseGroupAdmins } from "./groups";
 
 /**
  * Cloud calling stations: WhatsApp numbers whose WhatsApp Web runs in a remote
@@ -100,6 +105,8 @@ export function toCallingStation(row: StationRow, busyCallId: string | null, pro
     },
     linkedPhone: row.linkedPhone,
     openOn: row.leaseHolder && row.leaseUntil && row.leaseUntil.getTime() > Date.now() ? row.leaseHolder : null,
+    purpose: row.purpose,
+    groupAdmins: row.groupAdmins ?? [],
   };
 }
 
@@ -203,7 +210,13 @@ export function parseCreateStationRequest(value: unknown): CreateStationRequest 
   };
 }
 
-export function parseUpdateStationRequest(value: unknown): UpdateStationRequest {
+function parsePurpose(value: unknown): StationPurpose {
+  if (typeof value === "string" && (STATION_PURPOSES as readonly string[]).includes(value)) return value as StationPurpose;
+  throw new CallApiError(400, `purpose must be one of ${STATION_PURPOSES.join(", ")}`);
+}
+
+/** `defaultCountry`: the organization's, for group admins' numbers typed without a +. */
+export function parseUpdateStationRequest(value: unknown, defaultCountry?: string): UpdateStationRequest {
   const body = asObject(value);
   const update: UpdateStationRequest = {};
   if (body.name !== undefined) update.name = parseName(body.name);
@@ -218,6 +231,12 @@ export function parseUpdateStationRequest(value: unknown): UpdateStationRequest 
   if (body.status !== undefined) {
     if (body.status !== "active" && body.status !== "paused") throw new CallApiError(400, "status can only be set to active or paused");
     update.status = body.status;
+  }
+  if (body.purpose !== undefined) update.purpose = parsePurpose(body.purpose);
+  if (body.groupAdmins !== undefined) {
+    const admins = parseGroupAdmins(body.groupAdmins, defaultCountry);
+    if (!admins.ok) throw new CallApiError(400, admins.error);
+    update.groupAdmins = admins.value;
   }
   return update;
 }
@@ -255,6 +274,17 @@ export async function updateStation(id: string, input: UpdateStationRequest): Pr
   if (usesGoLogin(launcher) && !profileId) throw new CallApiError(400, "A GoLogin number needs its GoLogin profile id");
   if (input.status === "active" && current.status === "banned") throw new CallApiError(409, "A banned number can't be resumed");
   if (input.proxyId) await assertProxyFree(input.proxyId, id);
+  const purpose = input.purpose ?? current.purpose;
+  if (input.groupAdmins !== undefined && input.groupAdmins.length > 0 && purpose !== "customer") {
+    throw new CallApiError(400, "Group admins are only for a customer number — set its purpose to customer first");
+  }
+  if (purpose === "customer") {
+    const ownNumbers = new Set([input.phone ?? current.phone, current.linkedPhone].filter(Boolean));
+    const clash = (input.groupAdmins ?? current.groupAdmins ?? []).find((admin) => ownNumbers.has(admin.phone));
+    if (clash) throw new CallApiError(400, `${clash.name}'s number is this customer number itself — give her own WhatsApp number`);
+  }
+  const becomesCustomer = input.purpose === "customer" && current.purpose !== "customer";
+  if (becomesCustomer) await assertCanBecomeCustomer(current);
   const renumbered = input.phone !== undefined && input.phone !== current.phone;
   if (renumbered) {
     if ((await busyCalls([id])).size > 0) throw new CallApiError(409, "This number is on a call — wait for it to end");
@@ -273,8 +303,59 @@ export async function updateStation(id: string, input: UpdateStationRequest): Pr
     .where(and(inOrg(callingStations), eq(callingStations.id, id)))
     .returning();
   // Its WhatsApp number (messaging) follows: renamed, renumbered, paused or resumed.
-  if (row) await ensureStationWhatsappAccount(row);
+  // A customer number has none: it never shows up in WhatsApp pickers or campaigns.
+  if (row) {
+    if (row.purpose === "customer") await removeStationWhatsappAccount(row.id, { dropChats: becomesCustomer });
+    else await ensureStationWhatsappAccount(row);
+  }
   return stationView(row ?? current);
+}
+
+/**
+ * A number turns into a customer number only when it never did outreach: no
+ * call campaign, no message campaign, no message AgentSDR sent from it, no
+ * chat with a lead, no open call. Its whatsapp_accounts row is then removed,
+ * with whatever chats it read (the team's, while the number warmed up).
+ */
+async function assertCanBecomeCustomer(station: StationRow): Promise<void> {
+  if ((await busyCalls([station.id])).size > 0) throw new CallApiError(409, "This number is on a call — wait for it to end");
+  const [campaign] = await db
+    .select({ id: callCampaignStations.campaignId })
+    .from(callCampaignStations)
+    .where(eq(callCampaignStations.stationId, station.id))
+    .limit(1);
+  if (campaign) {
+    throw new CallApiError(409, `${station.name} is on a calling campaign — take it off every campaign before making it a customer number`);
+  }
+  const [account] = await db
+    .select({ id: whatsappAccounts.id })
+    .from(whatsappAccounts)
+    .where(and(inOrg(whatsappAccounts), eq(whatsappAccounts.stationId, station.id)))
+    .limit(1);
+  if (!account) return;
+  const [inCampaign] = await db
+    .select({ id: whatsappCampaignAccounts.campaignId })
+    .from(whatsappCampaignAccounts)
+    .where(eq(whatsappCampaignAccounts.accountId, account.id))
+    .limit(1);
+  if (inCampaign) {
+    throw new CallApiError(409, `${station.name} sends a WhatsApp message campaign — take it off the campaign before making it a customer number`);
+  }
+  // Outreach left a trace: a message AgentSDR sent, a chat with a lead, or one on the CRM.
+  // (The number's own chats with the team while it warms up do not count; they are dropped.)
+  const [outreach] = await db
+    .select({ id: whatsappChats.id })
+    .from(whatsappChats)
+    .leftJoin(whatsappMessages, eq(whatsappMessages.chatId, whatsappChats.id))
+    .where(and(
+      // Scoped through the account, read in this organization above.
+      eq(whatsappChats.accountId, account.id),
+      or(isNotNull(whatsappChats.personId), eq(whatsappMessages.origin, "agentsdr"), isNotNull(whatsappMessages.crmConversationMessageId)),
+    ))
+    .limit(1);
+  if (outreach) {
+    throw new CallApiError(409, `${station.name} has already messaged leads — a customer number must never have been used for outreach`);
+  }
 }
 
 export async function deleteStation(id: string): Promise<void> {
@@ -338,6 +419,7 @@ export async function stationForCloudCall(
   let station: StationRow | undefined;
   if (stationId) {
     station = await requireStation(stationId);
+    if (station.purpose === "customer") throw new CallApiError(409, `${station.name} is a customer number: it creates customers' WhatsApp groups and never calls`);
     if (station.status !== "active") throw new CallApiError(409, `${station.name} isn't active (${station.status.replace("_", " ")})`);
     const wrongAccount = wrongAccountError(station);
     if (wrongAccount) throw new CallApiError(409, `${station.name}: ${wrongAccount}`);
@@ -349,6 +431,8 @@ export async function stationForCloudCall(
         and(
           inOrg(callingStations),
           eq(callingStations.status, "active"),
+          // A customer number never calls.
+          eq(callingStations.purpose, "outreach"),
           or(isNull(callingStations.linkedPhone), eq(callingStations.linkedPhone, callingStations.phone)),
         ),
       )
@@ -494,16 +578,32 @@ const stationIsFree = sql`NOT EXISTS (
      AND busy.status IN ('pending', 'in_progress'))`;
 
 /**
- * No WhatsApp message is being sent from the station (a claimed
- * station_message_jobs row, not yet stale): a call or a link waits the few
- * seconds it takes. See src/lib/whatsapp/stationMessaging.ts, whose claim
- * waits for open calls in turn.
+ * Nothing is running in the station's WhatsApp Web: no WhatsApp message being
+ * sent (a claimed station_message_jobs row) and no group being created or
+ * added to (a claimed station_group_jobs row), neither stale yet. A call, a
+ * link, a message or a group job waits the few seconds it takes. Shared by
+ * this claim and the message and group claims (stationMessaging.ts,
+ * groups.server.ts), which wait for open calls in turn.
  */
-const stationIsNotMessaging = sql`NOT EXISTS (
-  SELECT 1 FROM station_message_jobs sending
-   WHERE sending.station_id = ${callingStations.id}
-     AND sending.status = 'claimed'
-     AND sending.claimed_at > now() - interval '${sql.raw(String(MESSAGE_CLAIM_STALE_MS))} milliseconds')`;
+export function stationHasNoClaimedJob(stationIdColumn: SQL | typeof callingStations.id = callingStations.id): SQL {
+  return sql`(NOT EXISTS (
+    SELECT 1 FROM station_message_jobs sending
+     WHERE sending.station_id = ${stationIdColumn}
+       AND sending.status = 'claimed'
+       AND sending.claimed_at > now() - interval '${sql.raw(String(MESSAGE_CLAIM_STALE_MS))} milliseconds')
+  AND NOT EXISTS (
+    SELECT 1 FROM station_group_jobs grp_job
+     WHERE grp_job.station_id = ${stationIdColumn}
+       AND grp_job.status = 'claimed'
+       AND grp_job.claimed_at > now() - interval '${sql.raw(String(GROUP_CLAIM_STALE_MS))} milliseconds'))`;
+}
+
+const stationIsNotMessaging = stationHasNoClaimedJob();
+
+/** Unscoped (the worker's routes): whether a station is a customer number. Unknown ids are 404. */
+export async function isCustomerStation(id: string): Promise<boolean> {
+  return (await workerStationRow(id)).purpose === "customer";
+}
 
 async function claimCall({ workerId, launchers, stations }: WorkerClaimRequest): Promise<WorkerJob | null> {
   const claimed = await db.transaction(async (tx) => {
@@ -520,6 +620,8 @@ async function claimCall({ workerId, launchers, stations }: WorkerClaimRequest):
           eq(callSessions.status, "pending"),
           isNull(callSessions.claimedAt),
           eq(callingStations.status, "active"),
+          // A customer number never calls (stationForCloudCall refuses it; this is the backstop).
+          eq(callingStations.purpose, "outreach"),
           inArray(callingStations.launcher, launchers),
           // Never call from a number whose WhatsApp Web is another account.
           or(isNull(callingStations.linkedPhone), eq(callingStations.linkedPhone, callingStations.phone)),
@@ -758,7 +860,7 @@ export async function reportStationState(id: string, state: WorkerStationStateRe
   }
   const [updated] = await db.update(callingStations).set(set).where(eq(callingStations.id, row.id)).returning();
   // The number's WhatsApp messaging is up while the station is active and logged in as itself.
-  if (updated && (state.status !== undefined || state.linkedPhone !== undefined || state.linkDone)) {
+  if (updated && updated.purpose !== "customer" && (state.status !== undefined || state.linkedPhone !== undefined || state.linkDone)) {
     await runInOrganization(updated.organizationId, () => ensureStationWhatsappAccount(updated));
   }
 }

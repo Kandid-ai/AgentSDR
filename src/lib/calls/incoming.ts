@@ -56,6 +56,8 @@ async function decide(station: StationRow, { workerId, call }: WorkerIncomingCal
   const no = (reason: string): WorkerIncomingCallResponse => ({ answer: false, reason });
 
   if (station.status !== "active") return no("the number is not active");
+  // A customer number never answers: the call rings out to the phone it lives on.
+  if (station.purpose === "customer") return no("a customer number");
   if (station.leaseHolder !== workerId || !station.leaseUntil || station.leaseUntil < now) return no("this worker does not hold the number");
   if (call.isGroup) return no("a group call");
   if (call.isVideo) return no("a video call");

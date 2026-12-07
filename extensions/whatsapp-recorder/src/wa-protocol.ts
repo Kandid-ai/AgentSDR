@@ -11,7 +11,12 @@
  * rep's own call.
  */
 
-import type { StationIncomingCall, StationInboundMessage } from "../../../src/lib/calls/stationContract";
+import type {
+  StationGroupJobResult,
+  StationIncomingCall,
+  StationInboundMessage,
+  WorkerGroupJob,
+} from "../../../src/lib/calls/stationContract";
 
 export const HOOK_SOURCE = "agentsdr-wa-hook";
 export const AGENT_SOURCE = "agentsdr-wa-agent";
@@ -113,7 +118,12 @@ export type AgentToHookMessaging =
       body: string;
       sinceMs: number;
       keyId: string | null;
-    };
+    }
+  /**
+   * Create a WhatsApp group or add people to one (station mode only; see
+   * groups.ts). Answered with group-job-result — once, whatever happens.
+   */
+  | { source: typeof AGENT_MESSAGING_SOURCE; type: "group-job"; requestId: string; job: WorkerGroupJob };
 
 export type HookToAgentMessaging =
   /** "store": the message-store listener is attached; "none": not (yet). */
@@ -121,6 +131,7 @@ export type HookToAgentMessaging =
   /** Messages WhatsApp added to its store (new ones, either direction). */
   | { source: typeof HOOK_MESSAGING_SOURCE; type: "messages"; messages: StationInboundMessage[] }
   | { source: typeof HOOK_MESSAGING_SOURCE; type: "found-sent"; requestId: string; providerMessageId: string | null }
+  | { source: typeof HOOK_MESSAGING_SOURCE; type: "group-job-result"; requestId: string; result: StationGroupJobResult }
   /** A step worth the station's log. */
   | { source: typeof HOOK_MESSAGING_SOURCE; type: "messaging-log"; text: string }
   /** A WhatsApp call started ringing on this number (from the call store, or the page's incoming-call screen). */

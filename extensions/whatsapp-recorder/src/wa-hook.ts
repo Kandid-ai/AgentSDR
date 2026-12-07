@@ -59,7 +59,25 @@ import {
   REP_RELAY_MAX_BUFFER_MS,
   REP_RELAY_SAMPLE_RATE,
 } from "../../../src/lib/calls/contract";
-import { INCOMING_CALL_MAX_AGE_MS, type StationInboundMessage } from "../../../src/lib/calls/stationContract";
+import {
+  INCOMING_CALL_MAX_AGE_MS,
+  type StationGroupJobResult,
+  type StationInboundMessage,
+  type WorkerGroupJob,
+} from "../../../src/lib/calls/stationContract";
+import {
+  GROUP_MEMBER_UNKNOWN,
+  addRpcCode,
+  checkedGroupResult,
+  createParticipants,
+  e164Digits,
+  inviteCodeFrom,
+  isGroupJid,
+  jidPhoneDigits,
+  memberResults,
+  normalizeGroupJob,
+  phoneJid,
+} from "./groups";
 import { isAcceptLabel, maskDigits, phoneFromScreenText } from "./incoming";
 import { isNonPersonalJid, jidToPhone, parseMessageId, serializedMessageId, storeMessage } from "./inbound";
 import {
@@ -1310,6 +1328,8 @@ function onMessagingRequest(event: MessageEvent): void {
         requestId: data.requestId,
         providerMessageId: findSent(data.chatDigits ?? "", data.body ?? "", data.sinceMs ?? 0, data.keyId ?? null),
       });
+    } else if (data.type === "group-job" && data.requestId) {
+      void handleGroupJob(data.requestId, data.job);
     }
   } catch (error) {
     messagingLog(`request failed: ${describe(error)}`);
@@ -2006,4 +2026,357 @@ function pressLikeUser(element: HTMLElement): void {
   element.dispatchEvent(new view.PointerEvent("pointerup", pointer));
   element.dispatchEvent(new view.MouseEvent("mouseup", at));
   element.dispatchEvent(new view.MouseEvent("click", { ...at, detail: 1 }));
+}
+
+// =============================================================================
+// --- group jobs (calling stations only) ---------------------------------------
+// =============================================================================
+//
+// A customer number creates its customers' WhatsApp groups and adds people to
+// them (docs/crm/whatsapp-groups-plan.md), through the same WhatsApp Web
+// modules whatsapp-web.js uses (main branch, read Dec 2026: Client.js
+// createGroup, GroupChat.js addParticipants / promoteParticipants /
+// getInviteCode, Utils.js getAddParticipantsRpcResult / enforceLidAndPnRetrieval).
+// Only on a station (messaging enabled by station mode), never a rep's own
+// WhatsApp Web. Every module is checked before anything is sent: one missing,
+// or WhatsApp Web not synced, answers `retryable` having done nothing. Once
+// createGroup was called, a failure is `uncertain` — never re-run, since a
+// second create makes a second group — except a failed promote or invite-code
+// read, which leaves the job ok without that admin / code. No invite messages
+// are sent to people whose privacy refuses the add (403): AgentSDR handles
+// those itself. The pure half is groups.ts.
+
+type WaGroupParticipant = { id?: WaWid | string; isAdmin?: boolean };
+type WaParticipants = {
+  get?: (id: string) => WaGroupParticipant | undefined;
+  getModelsArray?: () => WaGroupParticipant[];
+  models?: WaGroupParticipant[];
+};
+type WaGroupChat = { id?: WaWid; groupMetadata?: { participants?: WaParticipants } | null; iAmAdmin?: () => boolean };
+type WaGroupWid = WaWid & { $1?: string };
+
+type GroupModules = {
+  wid: { createWid(jid: string): WaGroupWid };
+  exists: { queryWidExists(wid: WaWid): Promise<unknown> };
+  chats: { get?(id: unknown): WaGroupChat | undefined; find?(id: unknown): Promise<WaGroupChat | undefined> };
+  groupQuery: { queryAndUpdateGroupMetadataById(arg: { id: string }): Promise<unknown> };
+  contact: { getCurrentLid?(wid: WaWid): WaWid | null | undefined } | null;
+  create: { createGroup(options: Record<string, unknown>, participants: { phoneNumber: WaWid }[]): Promise<unknown> } | null;
+  promote: { promoteParticipants(chat: WaGroupChat, participants: WaGroupParticipant[]): Promise<unknown> } | null;
+  invite: { fetchMexGroupInviteCode(groupJid: string): Promise<unknown> } | null;
+  addRpc: { sendAddParticipantsRPC(arg: { participantArgs: { participantJid: unknown }[]; iqTo: unknown }): Promise<unknown> } | null;
+  widToJid: { widToGroupJid(wid: WaWid): unknown; widToUserJid(wid: WaWid): unknown } | null;
+};
+
+/** One existence check, promote, invite read or add RPC. */
+const GROUP_STEP_TIMEOUT_MS = 12_000;
+const GROUP_CREATE_TIMEOUT_MS = 30_000;
+/** Between two people added to a group (whatsapp-web.js waits 250–500 ms). */
+const GROUP_ADD_GAP_MS: [number, number] = [250, 500];
+
+let groupJobRunning = false;
+
+async function handleGroupJob(requestId: string, rawJob: unknown): Promise<void> {
+  let result: StationGroupJobResult;
+  if (!messaging.enabled) {
+    result = { ok: false, retryable: true, error: "Group jobs run only on a calling station (station mode is not on in this tab); nothing was done" };
+  } else if (groupJobRunning) {
+    result = { ok: false, retryable: true, error: "Another group job is running on this number; nothing was done" };
+  } else {
+    groupJobRunning = true;
+    try {
+      result = await runGroupJob(rawJob);
+    } catch (error) {
+      // runGroupJob answers every failure itself; this is the backstop, and it may have acted.
+      result = { ok: false, uncertain: true, error: `The group job failed: ${describe(error)}` };
+    } finally {
+      groupJobRunning = false;
+    }
+  }
+  const checked = checkedGroupResult(result);
+  messagingLog(
+    checked.ok
+      ? `group: done ${checked.groupJid} — ${checked.members.map((m) => m.code).join(",")}; admins ${checked.promoted.length}; invite ${checked.inviteCode ? "read" : "not read"}`
+      : `group: failed (${checked.uncertain ? "uncertain" : checked.retryable ? "retryable" : "final"}) — ${checked.error}`,
+  );
+  postMessaging({ source: HOOK_MESSAGING_SOURCE, type: "group-job-result", requestId, result: checked });
+}
+
+async function runGroupJob(rawJob: unknown): Promise<StationGroupJobResult> {
+  const checked = normalizeGroupJob(rawJob);
+  if (!checked.ok) return { ok: false, error: checked.error };
+  const job = checked.job;
+  const socket = waModule<{ Socket?: { hasSynced?: boolean } }>("WAWebSocketModel")?.Socket;
+  if (socket?.hasSynced !== true) return { ok: false, retryable: true, error: "WhatsApp Web has not finished syncing; nothing was done" };
+  const modules = groupModules(job.kind);
+  if (!modules.ok) return { ok: false, retryable: true, error: `This WhatsApp Web lacks ${modules.missing.join(", ")}; nothing was done` };
+  return job.kind === "create" ? createGroupJob(job, modules.modules) : addGroupJob(job, modules.modules);
+}
+
+/** The modules a job needs, each checked for the functions it calls; what is missing otherwise. */
+function groupModules(kind: WorkerGroupJob["kind"]): { ok: true; modules: GroupModules } | { ok: false; missing: string[] } {
+  const missing: string[] = [];
+  function need<T>(name: string, methods: string[]): T | null {
+    const mod = waModule<Record<string, unknown>>(name);
+    const absent = methods.filter((method) => {
+      try {
+        return typeof mod?.[method] !== "function";
+      } catch {
+        return true;
+      }
+    });
+    if (!mod || absent.length) {
+      missing.push(mod ? `${name}.${absent.join("/")}` : name);
+      return null;
+    }
+    return mod as T;
+  }
+  const wid = need<GroupModules["wid"]>("WAWebWidFactory", ["createWid"]);
+  const exists = need<GroupModules["exists"]>("WAWebQueryExistsJob", ["queryWidExists"]);
+  const groupQuery = need<GroupModules["groupQuery"]>("WAWebGroupQueryJob", ["queryAndUpdateGroupMetadataById"]);
+  const chats = waCollections()?.Chat as GroupModules["chats"] | undefined;
+  if (typeof chats?.get !== "function" || typeof chats?.find !== "function") missing.push("WAWebCollections.Chat");
+  // Optional: a lid lookup by phone; participants are also matched by scanning.
+  const contact = waModule<GroupModules["contact"]>("WAWebApiContact");
+  let create: GroupModules["create"] = null;
+  let promote: GroupModules["promote"] = null;
+  let invite: GroupModules["invite"] = null;
+  let addRpc: GroupModules["addRpc"] = null;
+  let widToJid: GroupModules["widToJid"] = null;
+  if (kind === "create") {
+    create = need("WAWebGroupCreateJob", ["createGroup"]);
+    promote = need("WAWebModifyParticipantsGroupAction", ["promoteParticipants"]);
+    invite = need("WAWebMexFetchGroupInviteCodeJob", ["fetchMexGroupInviteCode"]);
+  } else {
+    addRpc = need("WASmaxGroupsAddParticipantsRPC", ["sendAddParticipantsRPC"]);
+    widToJid = need("WAWebWidToJid", ["widToGroupJid", "widToUserJid"]);
+  }
+  if (missing.length || !wid || !exists || !groupQuery || !chats) return { ok: false, missing };
+  return { ok: true, modules: { wid, exists, chats, groupQuery, contact, create, promote, invite, addRpc, widToJid } };
+}
+
+function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer = 0;
+  return Promise.race([
+    promise.finally(() => window.clearTimeout(timer)),
+    new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error(`${what} took longer than ${Math.round(ms / 1000)} s`)), ms);
+    }),
+  ]);
+}
+
+/** The numbers (digits) WhatsApp says are not on WhatsApp. Throws when a check fails. */
+async function notOnWhatsapp(m: GroupModules, digits: string[]): Promise<Set<string>> {
+  const missing = new Set<string>();
+  for (const d of digits) {
+    const answer = (await within(m.exists.queryWidExists(m.wid.createWid(phoneJid(d))), GROUP_STEP_TIMEOUT_MS, "Checking a number on WhatsApp")) as {
+      wid?: unknown;
+    } | null;
+    if (!answer?.wid) missing.add(d);
+  }
+  return missing;
+}
+
+/** A participant's phone digits: from a phone id, or a "@lid" resolved through WhatsApp's lid↔phone map. */
+function participantDigits(wid: unknown): string | null {
+  const jid = widString(wid as WaWid | string | null) ?? (wid as WaGroupWid | null)?.$1 ?? null;
+  if (!jid) return null;
+  return jidPhoneDigits(jid) ?? (jid.endsWith("@lid") ? lidToPhoneDigits(wid as WaWid) : null);
+}
+
+function groupJidOf(wid: unknown): string | null {
+  const jid = widString(wid as WaWid | string | null) ?? (wid as WaGroupWid | null)?.$1 ?? null;
+  return isGroupJid(jid) ? jid : null;
+}
+
+async function groupChat(m: GroupModules, groupWid: WaWid): Promise<WaGroupChat | null> {
+  return m.chats.get?.(groupWid) ?? (await within(m.chats.find!(groupWid), GROUP_STEP_TIMEOUT_MS, "Opening the group's chat")) ?? null;
+}
+
+async function refreshGroup(m: GroupModules, groupJid: string): Promise<void> {
+  await within(m.groupQuery.queryAndUpdateGroupMetadataById({ id: groupJid }), GROUP_STEP_TIMEOUT_MS, "Reading the group's members");
+}
+
+/** The group's participant for this number (by its lid, its phone id, or a scan), as whatsapp-web.js's promoteParticipants finds it. */
+function findParticipant(m: GroupModules, chat: WaGroupChat, digits: string): WaGroupParticipant | null {
+  const participants = chat.groupMetadata?.participants;
+  if (!participants) return null;
+  try {
+    const lid = m.contact?.getCurrentLid?.(m.wid.createWid(phoneJid(digits)));
+    const lidJid = widString(lid ?? null);
+    const byLid = lidJid ? participants.get?.(lidJid) : undefined;
+    if (byLid) return byLid;
+  } catch {
+    // by phone, then by scan
+  }
+  try {
+    const byPhone = participants.get?.(phoneJid(digits));
+    if (byPhone) return byPhone;
+  } catch {
+    // by scan
+  }
+  let all: WaGroupParticipant[] = [];
+  try {
+    all = participants.getModelsArray?.() ?? participants.models ?? [];
+  } catch {
+    all = [];
+  }
+  return all.find((p) => participantDigits(p.id) === digits) ?? null;
+}
+
+async function createGroupJob(job: Extract<WorkerGroupJob, { kind: "create" }>, m: GroupModules): Promise<StationGroupJobResult> {
+  const digits = job.members.map((phone) => e164Digits(phone)!);
+  let missing: Set<string>;
+  let participants: { phoneNumber: WaWid }[];
+  try {
+    missing = await notOnWhatsapp(m, digits);
+    participants = digits.filter((d) => !missing.has(d)).map((d) => ({ phoneNumber: m.wid.createWid(phoneJid(d)) }));
+  } catch (error) {
+    return { ok: false, retryable: true, error: `Checking the members on WhatsApp failed (${describe(error)}); no group was created` };
+  }
+  if (!participants.length) return { ok: false, error: "None of the members is on WhatsApp; no group was created" };
+
+  messagingLog(`group: creating a group with ${participants.length} member(s) (${missing.size} not on WhatsApp)`);
+  let created: { wid?: unknown; participants?: unknown } | null;
+  try {
+    created = (await within(
+      m.create!.createGroup(
+        {
+          addressingModeOverride: "lid",
+          memberAddMode: false,
+          membershipApprovalMode: false,
+          announce: false,
+          restrict: false,
+          ephemeralDuration: 0,
+          parentGroupId: undefined,
+          title: job.title,
+        },
+        participants,
+      ),
+      GROUP_CREATE_TIMEOUT_MS,
+      "Creating the group",
+    )) as typeof created;
+  } catch (error) {
+    return { ok: false, uncertain: true, groupJid: null, error: `Creating the group failed (${describe(error)}); it may exist` };
+  }
+
+  let groupJid: string | null = null;
+  try {
+    groupJid = groupJidOf(created?.wid);
+    if (!groupJid) return { ok: false, uncertain: true, groupJid: null, error: "WhatsApp answered the create, but the group's id could not be read" };
+    const members = memberResults(job.members, missing, createParticipants(created?.participants, participantDigits));
+    const admins = job.admins.filter((phone) => members.find((member) => member.phone === phone)?.code === 200);
+    let promoted: string[] = [];
+    try {
+      promoted = await promoteAdmins(m, groupJid, admins);
+    } catch (error) {
+      messagingLog(`group: making admins failed — ${describe(error)}`);
+    }
+    let inviteCode: string | null = null;
+    try {
+      inviteCode = inviteCodeFrom(await within(m.invite!.fetchMexGroupInviteCode(groupJid), GROUP_STEP_TIMEOUT_MS, "Reading the invite link"));
+    } catch (error) {
+      messagingLog(`group: reading the invite link failed — ${describe(error)}`);
+    }
+    return { ok: true, groupJid, members, promoted, inviteCode };
+  } catch (error) {
+    return { ok: false, uncertain: true, groupJid, error: `The group was created, then reading the result failed (${describe(error)})` };
+  }
+}
+
+/** Makes these members (E.164) admins of the new group; the ones WhatsApp then shows as admin. */
+async function promoteAdmins(m: GroupModules, groupJid: string, admins: string[]): Promise<string[]> {
+  if (!admins.length) return [];
+  const groupWid = m.wid.createWid(groupJid);
+  let chat: WaGroupChat | null = null;
+  let found: { phone: string; digits: string; participant: WaGroupParticipant }[] = [];
+  // A new group's members may take a moment to show in its metadata.
+  for (let attempt = 0; attempt < 3 && found.length < admins.length; attempt++) {
+    if (attempt) await new Promise((resolve) => window.setTimeout(resolve, 1_500));
+    await refreshGroup(m, groupJid).catch(() => {});
+    chat = await groupChat(m, groupWid);
+    if (!chat) continue;
+    found = admins.flatMap((phone) => {
+      const digits = e164Digits(phone)!;
+      const participant = findParticipant(m, chat!, digits);
+      return participant ? [{ phone, digits, participant }] : [];
+    });
+  }
+  if (!chat || !found.length) throw new Error("the admins were not found among the new group's members");
+  await within(
+    m.promote!.promoteParticipants(
+      chat,
+      found.map((f) => f.participant),
+    ),
+    GROUP_STEP_TIMEOUT_MS,
+    "Making admins",
+  );
+  await refreshGroup(m, groupJid).catch(() => {});
+  // A participant whose isAdmin reads false was not promoted; one that does not say is taken at the action's word.
+  return found.filter((f) => findParticipant(m, chat!, f.digits)?.isAdmin !== false).map((f) => f.phone);
+}
+
+async function addGroupJob(job: Extract<WorkerGroupJob, { kind: "add" }>, m: GroupModules): Promise<StationGroupJobResult> {
+  const digits = job.members.map((phone) => e164Digits(phone)!);
+  let groupWid: WaGroupWid;
+  let chat: WaGroupChat | null;
+  const already = new Set<string>();
+  let missing: Set<string>;
+  // Nothing below reaches WhatsApp's group until the first add: a failure is retryable.
+  try {
+    groupWid = m.wid.createWid(job.groupJid);
+    await refreshGroup(m, job.groupJid);
+    chat = await groupChat(m, groupWid);
+    if (!chat?.groupMetadata?.participants) {
+      return { ok: false, retryable: true, groupJid: job.groupJid, error: "The group's members could not be read on this number; nothing was done" };
+    }
+    if (typeof chat.iAmAdmin === "function" && !chat.iAmAdmin()) {
+      return { ok: false, groupJid: job.groupJid, error: "This number is not an admin of the group, so it cannot add people; nothing was done" };
+    }
+    for (const d of digits) if (findParticipant(m, chat, d)) already.add(d);
+    missing = await notOnWhatsapp(
+      m,
+      digits.filter((d) => !already.has(d)),
+    );
+  } catch (error) {
+    return { ok: false, retryable: true, groupJid: job.groupJid, error: `Preparing to add people failed (${describe(error)}); nothing was done` };
+  }
+
+  const codes = new Map<string, number>();
+  for (const d of already) codes.set(d, 409);
+  for (const d of missing) codes.set(d, 404);
+  const toAdd = digits.filter((d) => !codes.has(d));
+  messagingLog(`group: adding ${toAdd.length} member(s) (${already.size} already in, ${missing.size} not on WhatsApp)`);
+  try {
+    for (const [index, d] of toAdd.entries()) {
+      if (index) await new Promise((resolve) => window.setTimeout(resolve, GROUP_ADD_GAP_MS[0] + Math.random() * (GROUP_ADD_GAP_MS[1] - GROUP_ADD_GAP_MS[0])));
+      let code: number;
+      try {
+        const rpc = await within(
+          m.addRpc!.sendAddParticipantsRPC({
+            participantArgs: [{ participantJid: m.widToJid!.widToUserJid(m.wid.createWid(phoneJid(d))) }],
+            iqTo: m.widToJid!.widToGroupJid(groupWid),
+          }),
+          GROUP_STEP_TIMEOUT_MS,
+          "Adding a member",
+        );
+        code = addRpcCode(rpc);
+      } catch (error) {
+        messagingLog(`group: adding a member failed — ${describe(error)}`);
+        code = GROUP_MEMBER_UNKNOWN;
+      }
+      codes.set(d, code);
+    }
+  } catch (error) {
+    return { ok: false, uncertain: true, groupJid: job.groupJid, error: `Adding people failed partway (${describe(error)})` };
+  }
+  // A refresh so the page shows them; the result does not depend on it.
+  await refreshGroup(m, job.groupJid).catch(() => {});
+  return {
+    ok: true,
+    groupJid: job.groupJid,
+    members: job.members.map((phone, i) => ({ phone, code: codes.get(digits[i]) ?? GROUP_MEMBER_UNKNOWN })),
+    promoted: [],
+    inviteCode: null,
+  };
 }

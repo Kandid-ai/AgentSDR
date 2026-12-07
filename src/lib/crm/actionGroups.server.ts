@@ -1,6 +1,7 @@
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { CrmActionGroup } from "./actionGroups";
 import { FOLLOW_UP_EVENT } from "./followUpNote";
+import { WHATSAPP_GROUP_RECENT_DEMO_DAYS } from "./whatsappGroupContract";
 
 /** The crm_records columns the grouping reads — Drizzle columns, or raw `r.<column>` under an alias. */
 export type CrmRecordColumns = { id: SQLWrapper; workflowState: SQLWrapper; nextActionAt: SQLWrapper; pipelineId: SQLWrapper };
@@ -14,7 +15,7 @@ export type CrmRecordColumns = { id: SQLWrapper; workflowState: SQLWrapper; next
 export function crmActionableSql(r: CrmRecordColumns): SQL {
   return sql`(${r.workflowState} in ('action_required', 'error')
     or (${r.workflowState} = 'waiting' and ${r.nextActionAt} <= now())
-    or (${r.workflowState} <> 'closed' and (${crmMeetingOutcomeDueSql(r)} or ${crmReferralPendingSql(r)} or ${crmTaskDueSql(r)} or ${crmStuckSql(r)}))
+    or (${r.workflowState} <> 'closed' and (${crmMeetingOutcomeDueSql(r)} or ${crmReferralPendingSql(r)} or ${crmTaskDueSql(r)} or ${crmStuckSql(r)} or ${crmWhatsappGroupDueSql(r)}))
     or ${crmHumanRunNeedsNextStepSql(r)})`;
 }
 
@@ -93,6 +94,30 @@ export function crmStuckSql(r: Pick<CrmRecordColumns, "id">): SQL {
 export function crmStuckDaysSql(r: Pick<CrmRecordColumns, "id"> & { stageEnteredAt: SQLWrapper }): SQL<number | null> {
   return sql<number | null>`case when ${crmStuckSql(r)}
     then floor(extract(epoch from (now() - ${r.stageEnteredAt})) / 86400)::int end`;
+}
+
+/**
+ * A customer WhatsApp group is due (docs/crm/whatsapp-groups-plan.md): the
+ * record is open, in the Demo done stage, with a demo that showed within
+ * WHATSAPP_GROUP_RECENT_DEMO_DAYS days, nobody (Do Not Contact) has said stop,
+ * no group exists (or "no group" was chosen: a failed one does not count, so
+ * it is asked for again), and the organization has a customer number that is
+ * not banned. Reached through the record (`id in (select …)`, uncorrelated,
+ * as above); the organization comes from the record's own row, so no
+ * `currentOrganizationId()` here.
+ */
+export function crmWhatsappGroupDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
+  return sql`${r.id} in (select wg_record.id from crm_records wg_record
+    join crm_subcategories wg_stage on wg_stage.id = wg_record.subcategory_id
+    where wg_record.workflow_state <> 'closed'
+      and wg_stage.key = 'demo_done'
+      and wg_record.person_id not in (select wg_policy.person_id from crm_person_contact_policies wg_policy where wg_policy.do_not_contact)
+      and wg_record.id in (select wg_meeting.crm_record_id from crm_meetings wg_meeting
+        where wg_meeting.outcome = 'showed'
+          and wg_meeting.start_at >= now() - make_interval(days => ${sql.raw(String(WHATSAPP_GROUP_RECENT_DEMO_DAYS))}))
+      and wg_record.id not in (select wg_group.crm_record_id from crm_whatsapp_groups wg_group where wg_group.status <> 'failed')
+      and wg_record.organization_id in (select wg_station.organization_id from calling_stations wg_station
+        where wg_station.purpose = 'customer' and wg_station.status <> 'banned'))`;
 }
 
 /**
@@ -195,7 +220,8 @@ export function crmActionGroupSql(r: CrmRecordColumns): SQL<CrmActionGroup | nul
            left join crm_sequence_steps st on st.id = sr.sequence_step_id
           where d.crm_record_id = ${r.id} and d.status in ('awaiting_review', 'failed', 'delivery_uncertain')
           order by d.updated_at desc limit 1),
-        case when ${crmTaskDueSql(r)} then 'task'
+        case when ${crmWhatsappGroupDueSql(r)} then 'whatsapp_group'
+          when ${crmTaskDueSql(r)} then 'task'
           when ${crmStuckSql(r)} then 'stuck'
           when ${r.nextActionAt} <= now() then 'follow_up'
           else 'next_step' end)

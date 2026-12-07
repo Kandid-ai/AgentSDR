@@ -46,8 +46,8 @@ type Slot = {
   retryAt: number;
   /** A call is using it (open or not): no check, reopen or close until it ends. */
   inCall: boolean;
-  /** A message send or inbound read is using it; `done` settles when it ends. */
-  message: { done: Promise<void>; finish(): void } | null;
+  /** A message send, inbound read or group job is using it; `done` settles when it ends. `waitMs`: how long a call waits for it. */
+  message: { done: Promise<void>; finish(): void; waitMs: number } | null;
   /** AgentSDR let it go while in use: close it once the call and message end. */
   releaseAfterUse: boolean;
 };
@@ -117,15 +117,18 @@ export class OpenStations {
   }
 
   /**
-   * For a message send or inbound read on `stationId`: its WhatsApp Web if it
-   * is ready and unused right now (then held until done()), else null. Never waits.
+   * For a message send, inbound read or group job on `stationId`: its WhatsApp
+   * Web if it is ready and unused right now (then held until done()), else
+   * null. Never waits. `callWaitMs`: how long a call (or a close) waits for
+   * this hold before going ahead anyway — longer than a message for work that
+   * takes longer (a group job, up to 90 s), never shorter.
    */
-  acquireIdle(stationId: string): MessageHold | null {
+  acquireIdle(stationId: string, callWaitMs?: number): MessageHold | null {
     const slot = this.slots.get(stationId);
     if (!slot || this.stopped || slot.state !== "ready" || !slot.ready || inUse(slot) || slot.releaseAfterUse) return null;
     let finish = () => {};
     const done = new Promise<void>((resolve) => (finish = resolve));
-    const hold = { done, finish };
+    const hold = { done, finish, waitMs: Math.max(callWaitMs ?? 0, this.messageWaitMs) };
     slot.message = hold;
     return {
       station: slot.station,
@@ -200,8 +203,9 @@ export class OpenStations {
     if (!slot) return null;
     if (slot.message) {
       this.deps.log(`open numbers: call on ${slot.station.name} waits for a message in progress`);
-      if (!(await waitAtMost(slot.message.done, this.messageWaitMs))) {
-        this.deps.log(`open numbers: the message on ${slot.station.name} did not finish in ${Math.round(this.messageWaitMs / 1000)} s; the call goes ahead`);
+      const waitMs = slot.message.waitMs;
+      if (!(await waitAtMost(slot.message.done, waitMs))) {
+        this.deps.log(`open numbers: the message on ${slot.station.name} did not finish in ${Math.round(waitMs / 1000)} s; the call goes ahead`);
       }
     }
     if (slot.state === "opening" && slot.opening) {
@@ -287,8 +291,9 @@ export class OpenStations {
     if (!slot) return;
     this.slots.delete(stationId);
     this.deps.log(`open numbers: closing ${slot.station.name} — ${why}`);
-    if (slot.message && !(await waitAtMost(slot.message.done, this.messageWaitMs))) {
-      this.deps.log(`open numbers: the message on ${slot.station.name} did not finish in ${Math.round(this.messageWaitMs / 1000)} s; closing anyway`);
+    const held = slot.message;
+    if (held && !(await waitAtMost(held.done, held.waitMs))) {
+      this.deps.log(`open numbers: the message on ${slot.station.name} did not finish in ${Math.round(held.waitMs / 1000)} s; closing anyway`);
     }
     if (slot.state === "opening" && slot.opening) await slot.opening.catch(() => {});
     if (slot.ready) await this.track(this.deps.close(slot.ready, slot.station), stationId);

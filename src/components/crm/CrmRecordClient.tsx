@@ -54,6 +54,7 @@ import { asList, asObject, crmFetch, displayName, errorMessage, formatDate, rela
 import { ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, FollowUpDialog, followUpSuccessMessage, DraftMeetingChip, RegenerateDraftDialog, humanize } from "./ActionRowTools";
 import { ReferralCard } from "./ReferralCard";
 import { DealFieldsCard } from "./DealFieldsCard";
+import { WhatsappGroupCard } from "./WhatsappGroupCard";
 import { daysInStage, isPastStaleLimit, stageAgeLabel, type CrmRecordDealFields, type DealFieldValues } from "@/lib/crm/dealFields";
 import { RecordMeetingsCard } from "@/components/meetings/RecordMeetingsCard";
 import { CRM_CLOSE_OUTCOME_LABELS, isCrmCloseOutcome } from "@/lib/crm/closeReasons";
@@ -79,6 +80,11 @@ type TimelineFilter = "all" | Channel;
 
 const eventLabels: Record<string, string> = {
   "task.completed": "Next step done",
+  "whatsapp_group.requested": "WhatsApp group requested",
+  "whatsapp_group.created": "WhatsApp group created",
+  "whatsapp_group.failed": "WhatsApp group failed",
+  "whatsapp_group.skipped": "No WhatsApp group",
+  "whatsapp_group.members_added": "People added to WhatsApp group",
   "alert.call_requested": "Asked for a call: alert",
   "alert.call_requested.sent": "Call request alert emailed",
   "alert.call_requested.failed": "Call request alert failed",
@@ -365,6 +371,7 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
             onChange={(custom: DealFieldValues) => { setData((current) => ({ ...current, custom })); }}
             onSaved={() => announceRecordChanged(recordId)}
           />
+          <WhatsappGroupCard recordId={recordId} onChanged={() => { announceRecordChanged(recordId); void load(); }} />
           <RecordMeetingsCard
             meetings={asList<Data>(data.meetings)}
             linkSentCount={Number(data.bookingLinkSentCount ?? 0)}
@@ -1075,6 +1082,22 @@ function ActivityDrawer({ events, drafts, sendAttempts }: { events: Data[]; draf
   );
 }
 
+/** A WhatsApp group event's one-line detail: its name, and who was added or needs the invite link. */
+function whatsappGroupDetail(type: string, to: Data): string {
+  const names = (value: unknown) => (Array.isArray(value) ? value.map((item) => String(item)).filter(Boolean) : []);
+  const added = names(to.added);
+  const invite = names(to.inviteNeeded);
+  const missing = names(to.notOnWhatsapp);
+  return [
+    type === "whatsapp_group.members_added" ? "" : text(to.name),
+    type === "whatsapp_group.failed" ? text(to.error) : "",
+    type === "whatsapp_group.skipped" ? text(to.reason) : "",
+    added.length ? `Added: ${added.join(", ")}` : "",
+    invite.length ? `Invite needed: ${invite.join(", ")}` : "",
+    missing.length ? `Not on WhatsApp: ${missing.join(", ")}` : "",
+  ].filter(Boolean).join(" · ");
+}
+
 function EventRow({ event }: { event: Data }) {
   const type = String(event.eventType ?? "event");
   const from = asObject(event.fromData);
@@ -1086,6 +1109,8 @@ function EventRow({ event }: { event: Data }) {
     ? text(to.note)
     : type === "task.completed"
     ? [text(to.title), text(to.note)].filter(Boolean).join(" — ")
+    : type.startsWith("whatsapp_group.")
+    ? whatsappGroupDetail(type, to)
     : transition && destination && transition !== destination
     ? `${humanize(transition)} → ${humanize(destination)}`
     : text(meta.reason ?? meta.error ?? to.reason ?? event.error);

@@ -35,7 +35,15 @@ import {
   type WaScanResult,
   type WaSendOutcome,
 } from "./messages";
-import type { StationIncomingCall, StationInboundSource, StationInboundTake, StationSendResult } from "../../../src/lib/calls/stationContract";
+import type {
+  StationGroupJobResult,
+  StationIncomingCall,
+  StationInboundSource,
+  StationInboundTake,
+  StationSendResult,
+  WorkerGroupJob,
+} from "../../../src/lib/calls/stationContract";
+import { checkedGroupResult, normalizeGroupJob } from "./groups";
 import { addIncoming, asIncomingCall, endIncoming, takeIncoming, type IncomingEntry } from "./incoming";
 import { mergeInbound, type InboundBuffer } from "./inbound";
 import { allowedOrigins, customOrigins, isCustomOriginsChange, originPattern } from "./origins";
@@ -837,6 +845,8 @@ const station = {
   takeIncomingCalls: (): Promise<StationIncomingCall[]> => takeIncomingCalls(),
   /** Answers the ringing call `waCallId` as AgentSDR's call `callId`: the agent talks, the call is recorded (0.22.0+). */
   answerCall: (request: StationCallRequest & { waCallId: string }): Promise<BridgeResult> => answerIncomingCall(request),
+  /** Creates a WhatsApp group from this number, or adds people to one (0.29.0+); see "group jobs" below. */
+  runGroupJob: (job: unknown): Promise<StationGroupJobResult> => runStationGroupJob(job),
 };
 
 (globalThis as unknown as { agentsdrStation?: typeof station }).agentsdrStation = station;
@@ -997,6 +1007,68 @@ async function sendStationMessageNow(digits: string, text: string, deadline: num
     return answer.result;
   }
   return { ok: false, retryable: true, error: "WhatsApp Web did not come back after reloading it at the chat" };
+}
+
+// --- group jobs (calling stations only) ---------------------------------------
+//
+// A customer number creates its customers' WhatsApp groups and adds people to
+// them: the call worker calls agentsdrStation.runGroupJob with a claimed job,
+// wa-agent hands it to wa-hook, which does it with WhatsApp Web's own modules
+// (groups.ts). Never during a call, never on a rep's own WhatsApp Web (it
+// turns on station mode, like sendMessage, and wa-hook refuses without it).
+// A job reaches WhatsApp at most once: an answer that does not come back in
+// time is `uncertain`, and the server never re-runs it.
+
+/** One group job, from the worker's call to its answer (the worker waits 90 s). */
+const GROUP_JOB_TIMEOUT_MS = 80_000;
+
+async function runStationGroupJob(raw: unknown): Promise<StationGroupJobResult> {
+  const checked = normalizeGroupJob(raw);
+  if (!checked.ok) {
+    msgLog(`group: refused — ${checked.error}`);
+    return { ok: false, error: checked.error };
+  }
+  const job = checked.job;
+  await enableMessaging();
+  msgLog(`group: ${job.kind} job ${job.id.slice(0, 8)} (${job.members.length} member(s))`);
+  const result = checkedGroupResult(
+    await runStationGroupJobNow(job).catch(
+      (error: unknown): StationGroupJobResult => ({ ok: false, uncertain: true, error: error instanceof Error ? error.message : String(error) }),
+    ),
+  );
+  msgLog(
+    result.ok
+      ? `group: done (${result.members.filter((m) => m.code === 200).length}/${result.members.length} added)`
+      : `group: not done (${result.uncertain ? "uncertain" : result.retryable ? "retryable" : "final"}) — ${result.error}`,
+  );
+  return result;
+}
+
+async function runStationGroupJobNow(job: WorkerGroupJob): Promise<StationGroupJobResult> {
+  const busy = await stationCallBusy();
+  if (busy) return { ok: false, retryable: true, error: `Not now: ${busy}; nothing was done` };
+  const [tab] = await chrome.tabs.query({ url: WHATSAPP_TABS });
+  if (tab?.id === undefined) return { ok: false, retryable: true, error: "No WhatsApp Web tab is open; nothing was done" };
+  if (tab.status !== "complete") return { ok: false, retryable: true, error: "WhatsApp Web is still loading; nothing was done" };
+  const command: AgentCommand = { target: "wa-agent", type: "group-job", job, timeoutMs: GROUP_JOB_TIMEOUT_MS - 3_000 };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answer = await Promise.race([
+      chrome.tabs.sendMessage<AgentCommand, unknown>(tab.id, command),
+      new Promise<"timeout">((resolve) => (timer = setTimeout(() => resolve("timeout"), GROUP_JOB_TIMEOUT_MS))),
+    ]);
+    if (answer === "timeout") return { ok: false, uncertain: true, error: "WhatsApp Web did not finish the group job in time — it may have been done" };
+    return checkedGroupResult(answer);
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error);
+    // No wa-agent in the tab (loaded before this build, or still loading): nothing was asked.
+    if (/receiving end does not exist/i.test(text)) {
+      return { ok: false, retryable: true, error: "WhatsApp Web's tab did not answer (still loading, or opened before this extension build); nothing was done" };
+    }
+    return { ok: false, uncertain: true, error: `WhatsApp Web's tab went away during the group job (${text}) — it may have been done` };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Waits for the navigation to start (the old page must not answer), then for the new page to finish loading. */

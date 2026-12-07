@@ -614,6 +614,8 @@ export async function candidateStations(campaignIds: string[], dayStart: Date, n
     .where(and(
       inOrg(callingStations),
       eq(callingStations.status, "active"),
+      // A customer number never calls or messages leads, even if left on a campaign.
+      eq(callingStations.purpose, "outreach"),
       or(isNull(callingStations.linkedPhone), eq(callingStations.linkedPhone, callingStations.phone)),
       sql`${callingStations.leaseUntil} > ${now.toISOString()}::timestamptz`,
       inArray(

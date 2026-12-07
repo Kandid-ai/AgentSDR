@@ -30,7 +30,7 @@ import type {
   TranscriptStatus,
 } from "./contract";
 import { organizations } from "@/lib/auth/schema";
-import type { CallTimelineEntry, CloudCallPhase, ProxyProtocol, StationLauncher, StationStatus } from "./stationContract";
+import type { CallTimelineEntry, CloudCallPhase, ProxyProtocol, StationGroupAdmin, StationLauncher, StationPurpose, StationStatus } from "./stationContract";
 
 /** Who talks on a call: the rep, the AI agent in the rep's browser, or the AI agent on a cloud station. */
 export type CallMode = "rep" | "agent" | "agent_cloud";
@@ -137,11 +137,20 @@ export const callingStations = pgTable(
     nextCallAt: timestamp("next_call_at", { withTimezone: true }),
     /** Its first AI campaign call: starts the warm-up ramp. */
     automationStartedAt: timestamp("automation_started_at", { withTimezone: true }),
+    /**
+     * outreach | customer (StationPurpose). A customer number never calls or
+     * does outreach; it creates customers' WhatsApp groups.
+     * scripts/create-crm-whatsapp-groups.ts.
+     */
+    purpose: text("purpose").notNull().default("outreach").$type<StationPurpose>(),
+    /** Customer numbers: our people added to every group it creates, made admin. */
+    groupAdmins: jsonb("group_admins").notNull().default(sql`'[]'::jsonb`).$type<StationGroupAdmin[]>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index("calling_stations_organization_idx").on(table.organizationId),
+    check("calling_stations_purpose_chk", sql`${table.purpose} IN ('outreach', 'customer')`),
     foreignKey({
       columns: [table.proxyId],
       foreignColumns: [callingProxies.id],
@@ -359,6 +368,133 @@ export const stationMessageJobs = pgTable(
     check("station_message_jobs_status_chk", sql`${table.status} IN ('queued', 'claimed', 'sent', 'failed')`),
   ],
 );
+
+/**
+ * A customer's WhatsApp group, created by a customer number (calling_stations
+ * purpose 'customer') for one CRM record — after the demo, with Bhavya (the
+ * number's group admins) and the people on their side.
+ * docs/crm/whatsapp-groups-plan.md; scripts/create-crm-whatsapp-groups.ts.
+ *
+ * status: queued (job waiting) → creating (a worker claimed it) → active, or
+ * failed (nothing was created), uncertain (it may exist: never re-run),
+ * skipped (a person said this lead gets no group; no station).
+ */
+export const CRM_WHATSAPP_GROUP_STATUSES = ["queued", "creating", "active", "failed", "uncertain", "skipped"] as const;
+export type CrmWhatsappGroupStatus = (typeof CRM_WHATSAPP_GROUP_STATUSES)[number];
+
+export const crmWhatsappGroups = pgTable(
+  "crm_whatsapp_groups",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    id: uuid("id").primaryKey().defaultRandom(),
+    crmRecordId: uuid("crm_record_id")
+      .notNull()
+      .references(() => crmRecords.id, { onDelete: "cascade" }),
+    stationId: uuid("station_id").references(() => callingStations.id, { onDelete: "set null" }),
+    name: text("name").notNull(),
+    /** WhatsApp's id for the group, "<id>@g.us"; unique globally (a provider identity). */
+    providerChatId: text("provider_chat_id"),
+    inviteCode: text("invite_code"),
+    status: text("status").notNull().default("queued").$type<CrmWhatsappGroupStatus>(),
+    error: text("error"),
+    createdByUserId: text("created_by_user_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("crm_whatsapp_groups_organization_idx").on(table.organizationId),
+    index("crm_whatsapp_groups_record_idx").on(table.crmRecordId),
+    uniqueIndex("crm_whatsapp_groups_provider_chat_uq").on(table.providerChatId).where(sql`${table.providerChatId} IS NOT NULL`),
+    /** One live group (or a "no group") per record; failed ones may be retried. */
+    uniqueIndex("crm_whatsapp_groups_record_live_uq").on(table.crmRecordId).where(sql`${table.status} <> 'failed'`),
+    check("crm_whatsapp_groups_status_chk", sql`${table.status} IN ('queued', 'creating', 'active', 'failed', 'uncertain', 'skipped')`),
+  ],
+);
+
+/**
+ * Who is (meant to be) in a group. side 'ours' = the station's group admins;
+ * 'theirs' = the customer's people. status follows WhatsApp's answer
+ * (GroupMemberResult): pending → added | invite_needed (403) |
+ * not_on_whatsapp (404) | failed; later left / removed.
+ */
+export const CRM_WHATSAPP_GROUP_MEMBER_STATUSES = ["pending", "added", "invite_needed", "not_on_whatsapp", "failed", "left", "removed"] as const;
+export type CrmWhatsappGroupMemberStatus = (typeof CRM_WHATSAPP_GROUP_MEMBER_STATUSES)[number];
+
+export const crmWhatsappGroupMembers = pgTable(
+  "crm_whatsapp_group_members",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    id: uuid("id").primaryKey().defaultRandom(),
+    groupId: uuid("group_id")
+      .notNull()
+      .references(() => crmWhatsappGroups.id, { onDelete: "cascade" }),
+    /** E.164. */
+    phone: text("phone").notNull(),
+    name: text("name"),
+    personId: uuid("person_id").references(() => people.id, { onDelete: "set null" }),
+    side: text("side").notNull().$type<"ours" | "theirs">(),
+    admin: boolean("admin").notNull().default(false),
+    status: text("status").notNull().default("pending").$type<CrmWhatsappGroupMemberStatus>(),
+    /** WhatsApp's code for the last add (GroupMemberResult.code). */
+    code: integer("code"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("crm_whatsapp_group_members_organization_idx").on(table.organizationId),
+    unique("crm_whatsapp_group_members_group_phone_uq").on(table.groupId, table.phone),
+    check("crm_whatsapp_group_members_side_chk", sql`${table.side} IN ('ours', 'theirs')`),
+    check(
+      "crm_whatsapp_group_members_status_chk",
+      sql`${table.status} IN ('pending', 'added', 'invite_needed', 'not_on_whatsapp', 'failed', 'left', 'removed')`,
+    ),
+  ],
+);
+
+/**
+ * The worker's queue entry for a group action on a station (WorkerGroupJob):
+ * create the group, or add people to it. Claimed like a message job (lease
+ * held, no open call, nothing else claimed on the station) and never re-run
+ * once claimed. payload: create { title, members, admins } | add { members }.
+ */
+export const stationGroupJobs = pgTable(
+  "station_group_jobs",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    id: uuid("id").primaryKey().defaultRandom(),
+    stationId: uuid("station_id").notNull(),
+    groupId: uuid("group_id")
+      .notNull()
+      .references(() => crmWhatsappGroups.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull().$type<"create" | "add">(),
+    payload: jsonb("payload").notNull().$type<{ title?: string; members: string[]; admins?: string[] }>(),
+    status: text("status").notNull().default("queued").$type<"queued" | "claimed" | "done" | "failed">(),
+    /** A retryable failure requeues a job once. */
+    attempts: integer("attempts").notNull().default(0),
+    claimedBy: text("claimed_by"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("station_group_jobs_organization_idx").on(table.organizationId),
+    index("station_group_jobs_queue_idx").on(table.stationId, table.createdAt).where(sql`${table.status} IN ('queued', 'claimed')`),
+    foreignKey({ columns: [table.stationId], foreignColumns: [callingStations.id], name: "station_group_jobs_station_fk" }).onDelete("cascade"),
+    check("station_group_jobs_kind_chk", sql`${table.kind} IN ('create', 'add')`),
+    check("station_group_jobs_status_chk", sql`${table.status} IN ('queued', 'claimed', 'done', 'failed')`),
+  ],
+);
+
+export type CrmWhatsappGroup = typeof crmWhatsappGroups.$inferSelect;
+export type CrmWhatsappGroupMember = typeof crmWhatsappGroupMembers.$inferSelect;
+export type StationGroupJob = typeof stationGroupJobs.$inferSelect;
 
 /**
  * Each action an AI campaign took for a lead: a call placed or a WhatsApp

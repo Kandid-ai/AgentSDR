@@ -46,6 +46,19 @@ open (`src/messaging.ts`); with `KEEP_OPEN=0` the worker does no messaging.
 - Extensions before 0.21.0 have no `sendMessage`/`takeInbound`: the worker says so once per
   number and leaves its messages alone (calls still work from 0.17.0).
 
+## Group jobs (KEEP_OPEN > 0, extension 0.29.0+)
+
+A customer number creates its customers' WhatsApp groups and adds people to them
+(`docs/crm/whatsapp-groups-plan.md`). When no message is waiting, the messaging loop offers the
+idle numbers whose extension has `runGroupJob` to `POST /api/call-worker/groups/claim`
+`{ workerId, stations }` → `{ job }`, holds the number (a call waits up to 95 s for it), runs
+`agentsdrStation.runGroupJob(job)` (90 s at most) and posts the result to
+`POST /api/call-worker/groups/:id/result`. The extension does it in WhatsApp Web with its own
+modules (`extensions/whatsapp-recorder/src/groups.ts`, `wa-hook.ts`). `retryable` means nothing
+reached WhatsApp; a timeout, a thrown error or a garbled answer is `uncertain`. A claimed group job
+is never retried here — a second create would make a second group. Extensions before 0.29.0 are
+said once per number ("group jobs need extension 0.29.0+") and never offered.
+
 ## Incoming calls (KEEP_OPEN > 0, extension 0.22.0+)
 
 A lead who calls a station's number back is answered by the AI agent (`src/incoming.ts`); with

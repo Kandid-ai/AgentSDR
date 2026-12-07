@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type {
+  StationGroupJobResult,
   StationInboundMessage,
   StationInboundTake,
   StationSendResult,
+  WorkerGroupJob,
+  WorkerGroupResultRequest,
   WorkerInboundRequest,
   WorkerLeaseResponse,
   WorkerMessageJob,
@@ -10,7 +13,7 @@ import type {
   WorkerStation,
 } from "../../../src/lib/calls/stationContract";
 import type { ReadyWhatsApp } from "./jobs";
-import { InboundQueue, inboundBatches, Messaging, type MessagingDeps, type MessagingExtension } from "./messaging";
+import { groupResultBody, InboundQueue, inboundBatches, Messaging, type MessagingDeps, type MessagingExtension } from "./messaging";
 import { OpenStations, type OpenStationsDeps } from "./openStations";
 
 const station = (id: string): WorkerStation =>
@@ -65,14 +68,32 @@ describe("inbound batches", () => {
   });
 });
 
-type FakeExt = MessagingExtension & { sent: { phone: string; text: string }[]; inbox: StationInboundMessage[] };
+type FakeExt = MessagingExtension & { sent: { phone: string; text: string }[]; inbox: StationInboundMessage[]; groupJobs: WorkerGroupJob[] };
 
-function fakeExtension(options: { supports?: boolean; send?: () => Promise<StationSendResult>; source?: StationInboundTake["source"] } = {}): FakeExt {
+function fakeExtension(
+  options: {
+    supports?: boolean;
+    send?: () => Promise<StationSendResult>;
+    source?: StationInboundTake["source"];
+    /** Set: the extension runs group jobs (0.29.0+) with this answer. */
+    group?: (job: WorkerGroupJob) => Promise<StationGroupJobResult>;
+  } = {},
+): FakeExt {
   const ext: FakeExt = {
-    version: options.supports === false ? "0.20.0" : "0.21.0",
+    version: options.supports === false ? "0.20.0" : options.group ? "0.29.0" : "0.21.0",
     supportsMessaging: options.supports !== false,
     sent: [],
     inbox: [],
+    groupJobs: [],
+    ...(options.group
+      ? {
+          supportsGroups: true,
+          runGroupJob: (job: WorkerGroupJob) => {
+            ext.groupJobs.push(job);
+            return options.group!(job);
+          },
+        }
+      : {}),
     sendMessage: async (req) => {
       ext.sent.push(req);
       return options.send ? options.send() : { ok: true, providerMessageId: "wamid1" };
@@ -100,13 +121,23 @@ async function harness(exts: Record<string, FakeExt>) {
   const jobs: WorkerMessageJob[] = [];
   const claims: string[][] = [];
   const reports: { id: string; body: WorkerMessageResultRequest }[] = [];
+  const groupJobs: WorkerGroupJob[] = [];
+  const groupClaims: string[][] = [];
+  const groupReports: { id: string; body: WorkerGroupResultRequest }[] = [];
   const inbound: { id: string; body: WorkerInboundRequest }[] = [];
   const logs: string[] = [];
   let reportFailures = 0;
   let inboundFailures = 0;
   const deps: MessagingDeps = {
     idleReady: () => stations.idleReady(),
-    acquireIdle: (id) => stations.acquireIdle(id),
+    acquireIdle: (id, callWaitMs) => stations.acquireIdle(id, callWaitMs),
+    claimGroup: async (ids) => {
+      groupClaims.push(ids);
+      return groupJobs.shift() ?? null;
+    },
+    reportGroup: async (id, body) => {
+      groupReports.push({ id, body });
+    },
     claim: async (ids) => {
       claims.push(ids);
       return jobs.shift() ?? null;
@@ -125,7 +156,7 @@ async function harness(exts: Record<string, FakeExt>) {
     now: () => Date.now(),
     sleep: async () => {},
   };
-  const messaging = new Messaging(deps, { messagePollMs: 10, inboundPollMs: 10_000, sendTimeoutMs: 30 });
+  const messaging = new Messaging(deps, { messagePollMs: 10, inboundPollMs: 10_000, sendTimeoutMs: 30, groupTimeoutMs: 30 });
   // First look starts reaching each extension; the next sees it.
   await messaging.messageOnce();
   await settle();
@@ -135,6 +166,9 @@ async function harness(exts: Record<string, FakeExt>) {
     jobs,
     claims,
     reports,
+    groupJobs,
+    groupClaims,
+    groupReports,
     inbound,
     logs,
     failReports: (n: number) => (reportFailures = n),
@@ -269,5 +303,129 @@ describe("Messaging", () => {
     a.inbox.push(msg(7));
     await h.messaging.stop();
     expect(h.inbound.at(-1)?.body.messages[0].providerMessageId).toBe("id7");
+  });
+});
+
+const createJob = (id: string, stationId: string): WorkerGroupJob => ({
+  id,
+  stationId,
+  kind: "create",
+  title: "Acme × Kandid",
+  members: ["+919800000001", "+919800000002"],
+  admins: ["+919800000001"],
+});
+
+describe("group jobs", () => {
+  const done: StationGroupJobResult = {
+    ok: true,
+    groupJid: "120363000000000001@g.us",
+    members: [
+      { phone: "+919800000001", code: 200 },
+      { phone: "+919800000002", code: 403 },
+    ],
+    promoted: ["+919800000001"],
+    inviteCode: "AbCdEf123456",
+  };
+
+  test("offers only numbers whose extension runs group jobs, and says once that an old one cannot", async () => {
+    const h = await harness({ a: fakeExtension({ group: async () => done }), b: fakeExtension() });
+    expect(await h.messaging.groupOnce()).toBe(false);
+    expect(await h.messaging.groupOnce()).toBe(false);
+    expect(h.groupClaims).toEqual([["a"], ["a"]]);
+    expect(h.logs.filter((l) => l.includes("group jobs need extension 0.29.0+")).length).toBe(1);
+  });
+
+  test("runs a claimed job under the number's hold and reports the extension's result", async () => {
+    let stations: OpenStations | null = null;
+    let heldDuring = false;
+    const a = fakeExtension({
+      group: async () => {
+        heldDuring = stations?.acquireIdle("a") === null;
+        return done;
+      },
+    });
+    const h = await harness({ a });
+    stations = h.stations;
+    h.groupJobs.push(createJob("g1", "a"));
+    expect(await h.messaging.groupOnce()).toBe(true);
+    expect(a.groupJobs.map((j) => j.id)).toEqual(["g1"]);
+    expect(heldDuring).toBe(true);
+    expect(h.groupReports).toEqual([{ id: "g1", body: done }]);
+    expect(h.stations.acquireIdle("a")).not.toBeNull();
+  });
+
+  test("a job that hangs is reported uncertain, never retryable, and the number is freed", async () => {
+    const a = fakeExtension({ group: () => new Promise(() => {}) });
+    const h = await harness({ a });
+    h.groupJobs.push(createJob("g1", "a"));
+    await h.messaging.groupOnce();
+    expect(h.groupReports[0].body).toEqual({ ok: false, uncertain: true, error: "timed out — the group job may have been done" });
+    expect(h.stations.acquireIdle("a")).not.toBeNull();
+  });
+
+  test("a thrown error is uncertain; the extension's retryable refusal is kept", async () => {
+    let n = 0;
+    const a = fakeExtension({
+      group: async () => {
+        if (n++ === 0) return { ok: false, retryable: true, error: "WhatsApp Web has not finished syncing; nothing was done" };
+        throw new Error("Execution context was destroyed");
+      },
+    });
+    const h = await harness({ a });
+    h.groupJobs.push(createJob("g1", "a"), createJob("g2", "a"));
+    await h.messaging.groupOnce();
+    await h.messaging.groupOnce();
+    expect(h.groupReports.map((r) => r.body)).toEqual([
+      { ok: false, retryable: true, error: "WhatsApp Web has not finished syncing; nothing was done" },
+      { ok: false, uncertain: true, error: "extension: Execution context was destroyed" },
+    ]);
+  });
+
+  test("a job for a number that became busy goes back retryable without running", async () => {
+    const a = fakeExtension({ group: async () => done });
+    const h = await harness({ a });
+    h.groupJobs.push(createJob("g1", "a"));
+    const deps = (h.messaging as unknown as { deps: MessagingDeps }).deps;
+    const claimGroup = deps.claimGroup!;
+    deps.claimGroup = async (ids) => {
+      const j = await claimGroup(ids);
+      await h.stations.acquire("a");
+      return j;
+    };
+    await h.messaging.groupOnce();
+    expect(a.groupJobs).toEqual([]);
+    expect(h.groupReports[0].body).toEqual({ ok: false, retryable: true, error: "station busy; nothing was done" });
+  });
+
+  test("a failing group claim is logged, not thrown, so messages keep their pace", async () => {
+    const h = await harness({ a: fakeExtension({ group: async () => done }) });
+    const deps = (h.messaging as unknown as { deps: MessagingDeps }).deps;
+    deps.claimGroup = async () => {
+      throw new Error("POST /api/call-worker/groups/claim failed (404)");
+    };
+    expect(await h.messaging.groupOnce()).toBe(false);
+    expect(await h.messaging.groupOnce()).toBe(false);
+    expect(h.logs.filter((l) => l.includes("claiming a group job failed")).length).toBe(1);
+  });
+});
+
+describe("groupResultBody", () => {
+  test("keeps a good result, makes a garbled one uncertain, and lets uncertain win", () => {
+    expect(groupResultBody({ ok: true, groupJid: "1@g.us", members: [{ phone: "+91", code: 200 }, "x"], promoted: null, inviteCode: "" })).toEqual({
+      ok: true,
+      groupJid: "1@g.us",
+      members: [{ phone: "+91", code: 200 }],
+      promoted: [],
+      inviteCode: null,
+    });
+    expect(groupResultBody({ ok: true, members: [] })).toEqual({ ok: false, uncertain: true, groupJid: null, error: "the extension gave a malformed answer" });
+    expect(groupResultBody(undefined)).toEqual({ ok: false, uncertain: true, error: "the extension gave no answer" });
+    expect(groupResultBody({ ok: false, retryable: true, uncertain: true, error: "e", groupJid: "1@g.us" })).toEqual({
+      ok: false,
+      uncertain: true,
+      groupJid: "1@g.us",
+      error: "e",
+    });
+    expect(groupResultBody({ ok: false, retryable: true, error: "e" })).toEqual({ ok: false, retryable: true, error: "e" });
   });
 });

@@ -213,6 +213,23 @@ describe("OpenStations", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(15);
   });
 
+  test("a call waits longer for a hold that asked for it (a group job), but never less than for a message", async () => {
+    const h = harness({ messageWaitMs: 20 });
+    h.grant("a");
+    await h.tick();
+    const hold = h.manager.acquireIdle("a", 150)!;
+    const started = Date.now();
+    expect(await h.manager.acquire("a")).toEqual(ready("a"));
+    expect(Date.now() - started).toBeGreaterThanOrEqual(140);
+    await hold.done();
+    await h.manager.done("a");
+
+    h.manager.acquireIdle("a", 1);
+    const again = Date.now();
+    await h.manager.acquire("a");
+    expect(Date.now() - again).toBeGreaterThanOrEqual(15);
+  });
+
   test("a number let go during a message closes after it; during a call and a message, after both", async () => {
     const h = harness({ messageWaitMs: 5_000 });
     h.grant("a");

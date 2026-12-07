@@ -242,7 +242,7 @@ export async function countCrmActionGroups(
       select ${crmActionGroupSql(r)} as grp from crm_records r
        where r.organization_id = ${currentOrganizationId()} and ${crmActionableSql(r)}${pipelineCondition}${ownerCondition}
     ) grouped group by grp`)) as unknown as { grp: CrmActionGroup | null; total: number }[];
-  const counts = { reply: 0, follow_up: 0, classification: 0, task: 0, stuck: 0, next_step: 0, meeting_outcome: 0, referral: 0, problem: 0 } satisfies Record<CrmActionGroup, number>;
+  const counts = { reply: 0, follow_up: 0, classification: 0, task: 0, stuck: 0, next_step: 0, meeting_outcome: 0, whatsapp_group: 0, referral: 0, problem: 0 } satisfies Record<CrmActionGroup, number>;
   for (const row of rows) if (row.grp) counts[row.grp] = Number(row.total);
   return counts;
 }
@@ -642,6 +642,8 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
           : draft?.status === "awaiting_review"
             // A draft written from a scheduled follow-up's note has no step.
             ? draftStep?.stepType === "follow_up" || (followUp && !draft.sequenceStepRunId) ? "Follow-up review" : "Reply review"
+            : row.group === "whatsapp_group"
+              ? "Create WhatsApp group"
             : nextTask && new Date(nextTask.dueAt) <= new Date()
               ? `Task due: ${nextTask.title}`
             : stuckDays !== null

@@ -96,7 +96,7 @@ export function AiSettingsTab({
   useEffect(() => {
     let cancelled = false;
     listCallingStations()
-      .then((response) => { if (!cancelled) setStations(response.stations); })
+      .then((response) => { if (!cancelled) setStations(response.stations.filter((station) => station.purpose !== "customer")); })
       .catch((cause) => { if (!cancelled) setStationsError(errorText(cause, "Could not load numbers")); });
     return () => { cancelled = true; };
   }, []);

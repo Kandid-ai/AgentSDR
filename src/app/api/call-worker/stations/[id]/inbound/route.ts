@@ -1,4 +1,4 @@
-import { authorizeWorker } from "@/lib/calls/stations";
+import { authorizeWorker, isCustomerStation } from "@/lib/calls/stations";
 import { ingestStationMessages } from "@/lib/whatsapp/messages";
 import { stationWorkerErrorResponse } from "@/lib/whatsapp/stationMessaging";
 import { parseInboundRequest } from "@/lib/whatsapp/stationParse";
@@ -12,7 +12,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   try {
     authorizeWorker(request);
     const body = parseInboundRequest(await request.json().catch(() => null));
-    return Response.json(await ingestStationMessages((await params).id, body.messages));
+    const id = (await params).id;
+    // A customer number's chats are not leads' messages: nothing is stored for
+    // it yet (its group messages come in phase 2, docs/crm/whatsapp-groups-plan.md).
+    if (await isCustomerStation(id)) return Response.json({ stored: 0, skipped: body.messages.length });
+    return Response.json(await ingestStationMessages(id, body.messages));
   } catch (error) {
     return stationWorkerErrorResponse(error);
   }

@@ -524,10 +524,12 @@ export async function setAiCampaignStations(campaignId: string, stationIds: stri
   const row = await loadCampaignRow(campaignId);
   if (stationIds.length) {
     const found = await db
-      .select({ id: callingStations.id, status: callingStations.status, name: callingStations.name })
+      .select({ id: callingStations.id, status: callingStations.status, name: callingStations.name, purpose: callingStations.purpose })
       .from(callingStations)
       .where(and(inOrg(callingStations), inArray(callingStations.id, stationIds)));
     if (found.length !== stationIds.length) throw new CallApiError(404, "Calling number not found");
+    const customer = found.find((station) => station.purpose === "customer");
+    if (customer) throw new CallApiError(409, `${customer.name} is a customer number: it creates customers' WhatsApp groups and never calls`);
     const current = new Set(
       (await db.select({ id: callCampaignStations.stationId }).from(callCampaignStations).where(eq(callCampaignStations.campaignId, campaignId))).map((r) => r.id),
     );
@@ -1163,7 +1165,7 @@ export async function callAiLeadNow(campaignId: string, contactId: string, reque
     .select({ id: callingStations.id, name: callingStations.name })
     .from(callCampaignStations)
     .innerJoin(callingStations, eq(callingStations.id, callCampaignStations.stationId))
-    .where(and(eq(callCampaignStations.campaignId, campaignId), inOrg(callingStations), eq(callingStations.status, "active")))
+    .where(and(eq(callCampaignStations.campaignId, campaignId), inOrg(callingStations), eq(callingStations.status, "active"), eq(callingStations.purpose, "outreach")))
     .orderBy(asc(callingStations.name));
   const station = stations.find((candidate) => candidate.id === contact.aiStationId) ?? stations[0];
   if (!station) throw new CallApiError(409, "Choose an active calling number for this campaign first");

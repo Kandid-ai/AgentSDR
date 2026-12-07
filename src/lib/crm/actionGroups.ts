@@ -7,7 +7,7 @@
  * Client-safe: the SQL that assigns a record its group is the `.server`
  * sibling, so a client component can import the labels.
  */
-export const CRM_ACTION_GROUPS = ["reply", "follow_up", "classification", "task", "stuck", "next_step", "meeting_outcome", "referral", "problem"] as const;
+export const CRM_ACTION_GROUPS = ["reply", "follow_up", "classification", "task", "stuck", "next_step", "meeting_outcome", "whatsapp_group", "referral", "problem"] as const;
 
 export type CrmActionGroup = typeof CRM_ACTION_GROUPS[number];
 
@@ -19,6 +19,7 @@ export const CRM_ACTION_GROUP_LABELS: Readonly<Record<CrmActionGroup, string>> =
   stuck: "Stuck in stage",
   next_step: "Needs a next step",
   meeting_outcome: "Did they show up?",
+  whatsapp_group: "Create WhatsApp group",
   referral: "Referral to review",
   problem: "Error or failed",
 };

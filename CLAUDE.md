@@ -997,6 +997,20 @@ as the far end; if the loopback does not connect in 2 s it plays directly,
 and the bar asks for headphones either way. Extension 0.24.0+ (0.24.1+
 streams its uplink).
 
+### Customer WhatsApp groups
+
+After a demo a person creates the customer's WhatsApp group from the record
+(`docs/crm/whatsapp-groups-plan.md`; "Decided (7 Dec 2026)" wins). Only a
+**customer number** creates groups: a station with `purpose = 'customer'` (+
+`group_admins`, made admin). It never calls or does outreach — enforced on the
+server (cloud-call pick and claim, campaign numbers, dialer, incoming,
+`queueStationSend`); it has no `whatsapp_accounts` row and its inbound stores
+nothing yet. Tables `crm_whatsapp_groups` / `_members` / `station_group_jobs`
+(`scripts/create-crm-whatsapp-groups.ts`). Record routes
+(`/api/crm/records/:id/whatsapp-group`) queue a `create` / `add` job the worker
+claims like a message (`/api/call-worker/groups/*`); never re-run once claimed
+(a silent worker makes it `uncertain`). Rules: `src/lib/calls/groups.ts`.
+
 ### Incoming calls: the AI answers a lead who calls back
 
 A station's extension (0.22.0+, station mode only — a rep's WhatsApp Web

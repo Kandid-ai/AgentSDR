@@ -11,6 +11,7 @@ import * as Select from "@/components/alignui/select";
 import { Frame, FramePanel } from "@/components/analytics/kit/Frame";
 import { FormError, TextField } from "@/components/calls/fields";
 import { errorMessage, timeAgo } from "@/components/crm/crm-utils";
+import { fieldClass } from "@/components/crm/CrmLayout";
 import { EmptyState } from "@/components/page/EmptyState";
 import { Callout } from "@/components/settings/SettingsKit";
 import { SettingsPage } from "@/components/settings/SettingsPage";
@@ -34,7 +35,9 @@ import {
   type CallingProxy,
   type CallingStation,
   type ProxyProtocol,
+  type StationGroupAdmin,
   type StationLauncher,
+  type StationPurpose,
   type StationStatus,
 } from "@/lib/calls/stationContract";
 import { hoursInvalid, hoursSummary, StationHoursEditor } from "@/components/calling/ai/StationHoursEditor";
@@ -83,8 +86,13 @@ type Draft = {
   callsPerDay: string;
   /** Its own calling hours; null = the organization's rule. */
   callingHours: WeeklyHours | null;
+  /** Outreach (calls, campaigns) or customer (WhatsApp groups only). */
+  purpose: StationPurpose;
+  /** Customer numbers: our people added to every group as admins (at most MAX_GROUP_ADMINS). */
+  groupAdmins: StationGroupAdmin[];
 };
-const EMPTY_DRAFT: Draft = { name: "", phone: "", launcher: "cloak", gologinProfileId: "", proxyId: NO_PROXY, callsPerDay: "", callingHours: null };
+const MAX_GROUP_ADMINS = 5;
+const EMPTY_DRAFT: Draft = { name: "", phone: "", launcher: "cloak", gologinProfileId: "", proxyId: NO_PROXY, callsPerDay: "", callingHours: null, purpose: "outreach", groupAdmins: [] };
 const FALLBACK_HOURS: WeeklyHours = { timezone: "Asia/Kolkata", days: [1, 2, 3, 4, 5, 6], start: "12:00", end: "19:00" };
 
 type ProxyDraft = {
@@ -191,6 +199,8 @@ export function CallingStationsSettings() {
       proxyId: station.proxyId ?? NO_PROXY,
       callsPerDay: own?.callsPerDay != null ? String(own.callsPerDay) : "",
       callingHours: own?.callingHours ?? null,
+      purpose: station.purpose,
+      groupAdmins: station.groupAdmins,
     });
     setFormError("");
     setFormFor(station.id);
@@ -210,6 +220,11 @@ export function CallingStationsSettings() {
       setSaving(false);
       return setFormError("Calling hours need at least one day and an end after the start.");
     }
+    const groupAdmins = draft.purpose === "customer" ? draft.groupAdmins.map((admin) => ({ name: admin.name.trim(), phone: admin.phone.trim() })).filter((admin) => admin.phone) : [];
+    if (draft.purpose === "customer" && groupAdmins.some((admin) => !admin.name)) {
+      setSaving(false);
+      return setFormError("Give each admin a name and a phone number.");
+    }
     try {
       let savedId = formFor;
       if (formFor === "new") {
@@ -222,13 +237,17 @@ export function CallingStationsSettings() {
         });
         savedId = station.id;
         setStations((current) => [...(current ?? []), station]);
+        if (draft.purpose === "customer") {
+          const updated = await updateCallingStation(station.id, { purpose: "customer", groupAdmins });
+          setStations((current) => (current ?? []).map((item) => (item.id === station.id ? updated.station : item)));
+        }
       } else if (formFor) {
-        const { station } = await updateCallingStation(formFor, { name: draft.name.trim(), launcher: draft.launcher, gologinProfileId, proxyId });
+        const { station } = await updateCallingStation(formFor, { name: draft.name.trim(), launcher: draft.launcher, gologinProfileId, proxyId, purpose: draft.purpose, groupAdmins });
         setStations((current) => (current ?? []).map((item) => (item.id === station.id ? station : item)));
       }
       // Only touched when it differs, so saving the other fields never rewrites a number's AI limits.
       const before = savedId && savedId !== "new" ? aiOf(savedId) : null;
-      if (savedId && savedId !== "new" && (callsPerDay !== (before?.callsPerDay ?? null) || JSON.stringify(draft.callingHours) !== JSON.stringify(before?.callingHours ?? null))) {
+      if (draft.purpose === "outreach" && savedId && savedId !== "new" && (callsPerDay !== (before?.callsPerDay ?? null) || JSON.stringify(draft.callingHours) !== JSON.stringify(before?.callingHours ?? null))) {
         await updateStationAiSettings(savedId, { callsPerDay, callingHours: draft.callingHours });
       }
       setFormFor(null);
@@ -465,6 +484,36 @@ export function CallingStationsSettings() {
               />
             )}
             <div className="border-t border-stroke-soft-200 pt-3">
+              <label className="mb-1.5 block text-label-sm text-text-strong-950">Used for</label>
+              <Select.Root size="small" value={draft.purpose} onValueChange={(purpose) => setDraft((d) => ({ ...d, purpose: purpose as StationPurpose }))} disabled={saving}>
+                <Select.Trigger><Select.Value /></Select.Trigger>
+                <Select.Content>
+                  <Select.Item value="outreach">Outreach (calls, campaigns)</Select.Item>
+                  <Select.Item value="customer">Customers (WhatsApp groups only)</Select.Item>
+                </Select.Content>
+              </Select.Root>
+            </div>
+            {draft.purpose === "customer" && (
+              <div>
+                <p className="mb-1.5 text-label-sm text-text-strong-950">Added to every group as admin</p>
+                <div className="space-y-1.5">
+                  {draft.groupAdmins.map((admin, index) => (
+                    <div key={index} className="flex items-center gap-1.5">
+                      <input className={fieldClass} aria-label="Admin name" value={admin.name} onChange={(event) => { const name = event.target.value;  setDraft((d) => ({ ...d, groupAdmins: d.groupAdmins.map((item, i) => (i === index ? { ...item, name } : item)) })); }} placeholder="Name" disabled={saving} />
+                      <input className={fieldClass} aria-label="Admin phone" value={admin.phone} onChange={(event) => { const phone = event.target.value;  setDraft((d) => ({ ...d, groupAdmins: d.groupAdmins.map((item, i) => (i === index ? { ...item, phone } : item)) })); }} placeholder="+91 98765 43210" disabled={saving} />
+                      <Button.Root variant="neutral" mode="ghost" size="xsmall" disabled={saving} aria-label="Remove admin" onClick={() => setDraft((d) => ({ ...d, groupAdmins: d.groupAdmins.filter((_, i) => i !== index) }))}>×</Button.Root>
+                    </div>
+                  ))}
+                  {draft.groupAdmins.length < MAX_GROUP_ADMINS && (
+                    <Button.Root variant="neutral" mode="ghost" size="xsmall" disabled={saving} onClick={() => setDraft((d) => ({ ...d, groupAdmins: [...d.groupAdmins, { name: "", phone: "" }] }))}>
+                      <Button.Icon as={RiAddLine} />Add an admin
+                    </Button.Root>
+                  )}
+                </div>
+                <p className="mt-1.5 text-paragraph-xs text-text-sub-600">A customer number is used only to create customer WhatsApp groups from a CRM record; it takes no calls or campaigns.</p>
+              </div>
+            )}
+            {draft.purpose === "outreach" && <div className="border-t border-stroke-soft-200 pt-3">
               <p className="mb-2 text-label-sm text-text-strong-950">AI campaigns</p>
               <TextField
                 label="AI calls a day"
@@ -493,7 +542,7 @@ export function CallingStationsSettings() {
                   <p className="text-paragraph-xs text-text-sub-600">{aiSettings ? `The organization's hours: ${hoursSummary(aiSettings.rules.callingHours)}` : "The organization's calling hours (Settings → WhatsApp → Sending rules)."}</p>
                 )}
               </div>
-            </div>
+            </div>}
           </Modal.Body>
           <Modal.Footer>
             <Modal.Close asChild>
@@ -682,6 +731,7 @@ function StationCard({ station, ai, rules, busy, onLink, onCancelLink, onToggle,
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="truncate text-label-md text-text-strong-950">{station.name}</h3>
               <Badge.Root variant="light" size="medium" color={STATUS_COLOR[station.status]}>{STATUS_LABEL[station.status]}</Badge.Root>
+              {station.purpose === "customer" && <Badge.Root variant="light" size="medium" color="purple" title="Used only for customer WhatsApp groups">Customer</Badge.Root>}
               {station.busyCallId && (
                 <Badge.Root variant="light" size="medium" color="blue">
                   <RiLoader4Line className="size-3 animate-spin" aria-hidden="true" />
