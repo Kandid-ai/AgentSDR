@@ -394,6 +394,7 @@ export function WhatsappNumbersSettings({ rules, gologinConnected }: { rules: Wh
                   busy={busyId === station.id}
                   // Relinking a number logged in as the wrong account starts it logged out.
                   onLink={() => void act(station, () => startStationLink(station.id, { fresh: station.linkedPhone !== null && station.linkedPhone !== station.phone }))}
+                  onLinkQr={() => void act(station, () => startStationLink(station.id, { qr: true }))}
                   onCancelLink={() => void act(station, () => cancelStationLink(station.id))}
                   onToggle={() => void act(station, () => updateCallingStation(station.id, { status: station.status === "paused" ? "active" : "paused" }))}
                   onEdit={() => openEdit(station)}

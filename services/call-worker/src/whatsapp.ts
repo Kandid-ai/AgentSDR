@@ -83,7 +83,7 @@ export async function waitForReady(page: Page, timeoutMs: number): Promise<boole
 
 const CODE_RE = /\b[A-Z0-9]{4}-?[A-Z0-9]{4}\b/;
 
-async function readLinkCode(page: Page): Promise<string | null> {
+export async function readLinkCode(page: Page): Promise<string | null> {
   try {
     const attr = await page.locator("[data-link-code]").first().getAttribute("data-link-code", { timeout: 1500 });
     if (attr) {

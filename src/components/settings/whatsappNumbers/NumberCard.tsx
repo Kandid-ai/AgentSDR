@@ -35,6 +35,7 @@ export function NumberCard({
   newChatsRule,
   busy,
   onLink,
+  onLinkQr,
   onCancelLink,
   onToggle,
   onEdit,
@@ -53,6 +54,8 @@ export function NumberCard({
   newChatsRule: number;
   busy: boolean;
   onLink: () => void;
+  /** Link again showing WhatsApp Web's QR instead of a code. */
+  onLinkQr?: () => void;
   onCancelLink: () => void;
   onToggle: () => void;
   onEdit: () => void;
@@ -181,14 +184,14 @@ export function NumberCard({
             </Dropdown.Root>
           </div>
         </div>
-        {station.link && <LinkPanel link={station.link} />}
+        {station.link && <LinkPanel link={station.link} onQr={onLinkQr} />}
       </FramePanel>
     </Frame>
   );
 }
 
 /** The linking code (or the login screen) and the steps to type it on the phone. */
-export function LinkPanel({ link }: { link: NonNullable<CallingStation["link"]> }) {
+export function LinkPanel({ link, onQr }: { link: NonNullable<CallingStation["link"]>; /** Ask for the QR instead of the code. */ onQr?: () => void }) {
   const [zoomed, setZoomed] = useState(false);
   return (
     <div className="space-y-4 rounded-xl bg-bg-weak-50 p-4 ring-1 ring-inset ring-stroke-soft-200">
@@ -206,9 +209,20 @@ export function LinkPanel({ link }: { link: NonNullable<CallingStation["link"]> 
             {link.screenshot ? "Waiting for the code. If WhatsApp Web shows a QR code instead, scan it." : "Waiting for the call worker to open WhatsApp Web…"}
           </p>
         )}
-        <p className="text-paragraph-sm text-text-sub-600">
-          On the phone, in the WhatsApp that has this number: Settings → Linked devices → Link a device → Link with phone number instead → type this code.
-        </p>
+        {link.qr ? (
+          <p className="text-paragraph-sm text-text-sub-600">
+            On the phone, in the WhatsApp that has this number: Settings → Linked devices → Link a device → scan the QR code below. It changes every few seconds; the picture keeps up.
+          </p>
+        ) : (
+          <p className="text-paragraph-sm text-text-sub-600">
+            On the phone, in the WhatsApp that has this number: Settings → Linked devices → Link a device → Link with phone number instead → type this code.
+          </p>
+        )}
+        {!link.qr && onQr && (
+          <button type="button" onClick={onQr} className="text-label-sm text-primary-base hover:underline">
+            Code not accepted? Scan a QR code instead
+          </button>
+        )}
       </div>
       {link.screenshot && (
         <>

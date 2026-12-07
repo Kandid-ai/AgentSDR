@@ -104,6 +104,8 @@ export const callingStations = pgTable(
     linkUpdatedAt: timestamp("link_updated_at", { withTimezone: true }),
     /** The requested link starts from a logged-out browser (the session was the wrong account). */
     linkFresh: boolean("link_fresh").notNull().default(false),
+    /** The requested link shows WhatsApp Web's QR (to scan) instead of a phone-number code. scripts/add-station-link-qr.ts. */
+    linkQr: boolean("link_qr").notNull().default(false),
     workerId: text("worker_id"),
     /**
      * The call worker keeping this number's WhatsApp Web open, until when

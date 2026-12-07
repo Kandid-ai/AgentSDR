@@ -154,7 +154,7 @@ export function AddNumberDialog({
                 {station.phone} is linked{station.purpose === "outreach" ? " and ready to call and message" : " and ready to create customer groups"}.
               </Callout>
             ) : station?.link ? (
-              <LinkPanel link={station.link} />
+              <LinkPanel link={station.link} onQr={() => void startStationLink(station.id, { qr: true }).then(({ station: next }) => onStation(next))} />
             ) : stopped ? (
               <Callout tone="error" title="Not linked">
                 {station.lastError ?? "Linking stopped before WhatsApp confirmed it."} Try again, or close this and use Link WhatsApp on the number later.

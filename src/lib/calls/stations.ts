@@ -89,6 +89,7 @@ export function toCallingStation(row: StationRow, busyCallId: string | null, pro
     link: row.linkRequestedAt
       ? {
           requestedAt: row.linkRequestedAt.toISOString(),
+          qr: row.linkQr,
           code: row.linkCode,
           screenshot: row.linkScreenshot,
           updatedAt: row.linkUpdatedAt ? row.linkUpdatedAt.toISOString() : null,
@@ -412,7 +413,7 @@ export async function deleteStation(id: string): Promise<{ warning?: string }> {
 }
 
 /** The operator wants WhatsApp Web linked: the next free worker opens its login screen. */
-export async function requestLink(id: string, fresh = false): Promise<CallingStation> {
+export async function requestLink(id: string, fresh = false, qr = false): Promise<CallingStation> {
   const current = await requireStation(id);
   if (current.status === "banned") throw new CallApiError(409, "A banned number can't be linked");
   const [row] = await db
@@ -420,6 +421,7 @@ export async function requestLink(id: string, fresh = false): Promise<CallingSta
     .set({
       linkRequestedAt: new Date(),
       linkFresh: fresh,
+      linkQr: qr,
       // A fresh link forgets the wrong account; the worker reads the new one.
       ...(fresh ? { linkedPhone: null } : {}),
       linkCode: null,
@@ -437,7 +439,7 @@ export async function cancelLink(id: string): Promise<CallingStation> {
   const current = await requireStation(id);
   const [row] = await db
     .update(callingStations)
-    .set({ linkRequestedAt: null, linkFresh: false, linkCode: null, linkScreenshot: null, linkUpdatedAt: null, updatedAt: new Date() })
+    .set({ linkRequestedAt: null, linkFresh: false, linkQr: false, linkCode: null, linkScreenshot: null, linkUpdatedAt: null, updatedAt: new Date() })
     .where(and(inOrg(callingStations), eq(callingStations.id, id)))
     .returning();
   return stationView(row ?? current);
@@ -755,7 +757,7 @@ async function claimLink({ workerId, launchers, stations }: WorkerClaimRequest):
       .where(eq(callingStations.id, locked.id));
     return locked;
   });
-  return station ? { kind: "link", station: await workerStation(station), fresh: station.linkFresh } : null;
+  return station ? { kind: "link", station: await workerStation(station), fresh: station.linkFresh, qr: station.linkQr } : null;
 }
 
 // --- keeping numbers' WhatsApp Web open (leases) ------------------------------------
@@ -890,6 +892,7 @@ export async function reportStationState(id: string, state: WorkerStationStateRe
   if (state.linkDone) {
     set.linkRequestedAt = null;
     set.linkFresh = false;
+    set.linkQr = false;
     set.linkCode = null;
     set.linkScreenshot = null;
     set.linkUpdatedAt = null;

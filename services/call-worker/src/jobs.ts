@@ -14,6 +14,7 @@ import {
   isLoginScreen,
   openWhatsApp,
   screenshotDataUrl,
+  readLinkCode,
   startPhoneNumberLogin,
   waitForReady,
   waitForWhatsAppState,
@@ -368,10 +369,11 @@ export async function runLink(job: LinkJob): Promise<void> {
       log(`${tag}: WhatsApp Web is in ${language}`);
       await safeState(station.id, { error: NOT_ENGLISH(language) });
     }
-    const code = resumingSync || !isEnglish(language) ? null : await startPhoneNumberLogin(page, station.phone, (step) => log(`${tag}: phone login: ${step}`));
+    // job.qr: the operator asked for the QR (a code was refused) — stay on it.
+    let code = job.qr || resumingSync || !isEnglish(language) ? null : await startPhoneNumberLogin(page, station.phone, (step) => log(`${tag}: phone login: ${step}`));
     // No code: back to the QR, which the screenshot then shows.
     if (!code && !resumingSync) await backToQr(page);
-    log(`${tag}: code ${code ?? "not found (QR only)"}`);
+    log(`${tag}: ${job.qr ? "showing the QR (asked for)" : `code ${code ?? "not found (QR only)"}`}`);
     // Four minutes to link; once the login screen has gone (the phone linked
     // and WhatsApp is loading the chats), up to twelve for the first sync,
     // which is slow in a cloud browser with a long history (12 Oct 2026).
@@ -382,9 +384,12 @@ export async function runLink(job: LinkJob): Promise<void> {
         syncing = true;
         log(`${tag}: phone linked — waiting for WhatsApp to load the chats`);
       }
+      // WhatsApp replaces the code now and then: send the one on screen, not the first one read.
+      if (code && !syncing) code = (await readLinkCode(page)) ?? code;
       await safeState(station.id, { link: { code, screenshot: await shot(page) } });
-      // Waits the whole 8 s unless the chats appear: the login screen stays up until the code is typed.
-      if (await waitForReady(page, 8_000)) {
+      // Waits unless the chats appear: the login screen stays up until the code is typed. A QR
+      // changes every ~20 s, so its screenshot is refreshed more often.
+      if (await waitForReady(page, code ? 8_000 : 3_000)) {
         log(`${tag}: linked`);
         // Let WhatsApp finish storing the new session before the browser closes.
         await sleep(15_000);

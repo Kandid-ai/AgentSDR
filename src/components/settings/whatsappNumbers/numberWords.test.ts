@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { launcherForChoice, numberStatus } from "./numberWords";
 
 const base = { status: "active" as const, link: null, openOn: "worker-1", phone: "+919800000000", linkedPhone: "+919800000000" };
-const link = { requestedAt: "2026-12-07T10:00:00Z", code: "ABCD1234", screenshot: null, updatedAt: null };
+const link = { requestedAt: "2026-12-07T10:00:00Z", code: "ABCD1234", screenshot: null, updatedAt: null, qr: false };
 
 describe("numberStatus", () => {
   test("online when a worker holds it open", () => {

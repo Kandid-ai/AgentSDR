@@ -93,6 +93,8 @@ export type StationLinkState = {
   /** PNG data URL of WhatsApp Web's login screen, so the QR or code is visible either way. */
   screenshot: string | null;
   updatedAt: string | null;
+  /** Showing the QR to scan rather than a phone-number code. */
+  qr: boolean;
 };
 
 /** GET /api/calling/stations */
@@ -139,7 +141,11 @@ export type UpdateStationRequest = {
  * login; body `{ fresh: true }` first discards the session it is logged in
  * with (the wrong account). DELETE cancels it.
  */
-export type StartLinkRequest = { fresh?: boolean };
+export type StartLinkRequest = {
+  fresh?: boolean;
+  /** Show WhatsApp Web's QR to scan instead of a phone-number code (when the code is refused). */
+  qr?: boolean;
+};
 
 /** POST /api/calling/stations/:id/link — ask a worker to open WhatsApp Web's login. DELETE cancels it. */
 export type StationResponse = { station: CallingStation };
@@ -301,6 +307,8 @@ export type WorkerJob =
        * fingerprint stays) before showing the login screen.
        */
       fresh: boolean;
+      /** Stay on the QR (no phone-number code): the operator scans it off the screenshot. */
+      qr?: boolean;
     };
 
 export type WorkerClaimResponse = { job: WorkerJob | null };
