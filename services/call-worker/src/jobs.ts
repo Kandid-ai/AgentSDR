@@ -386,6 +386,8 @@ export async function runLink(job: LinkJob): Promise<void> {
       }
       // WhatsApp replaces the code now and then: send the one on screen, not the first one read.
       if (code && !syncing) code = (await readLinkCode(page)) ?? code;
+      // Asked for the QR: keep it on screen (a dialog or the remembered phone-number form hides it).
+      if (job.qr && !syncing) await backToQr(page);
       await safeState(station.id, { link: { code, screenshot: await shot(page) } });
       // Waits unless the chats appear: the login screen stays up until the code is typed. A QR
       // changes every ~20 s, so its screenshot is refreshed more often.

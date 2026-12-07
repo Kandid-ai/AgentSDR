@@ -234,8 +234,18 @@ export async function dismissDialogs(page: Page): Promise<number> {
   return closed;
 }
 
-/** From the phone-number form back to the QR ("Log in with QR code"), if the form is up. */
+/**
+ * From the phone-number form back to the QR ("Log in with QR code"), if the form is up.
+ * WhatsApp Web remembers the phone-number form across loads, and puts a dialog over it
+ * ("Too many attempts to link a device…", 7 Dec 2026) that blocks the link: closed first.
+ */
 export async function backToQr(page: Page): Promise<void> {
+  await page
+    .locator('[role="dialog"] button, [data-animate-modal-popup] button')
+    .filter({ hasText: /^(ok|close|got it)$/i, visible: true })
+    .first()
+    .click({ timeout: 1_500 })
+    .catch(() => {});
   await page
     .getByText(/log in with qr code|link with qr code/i)
     .filter({ visible: true })
