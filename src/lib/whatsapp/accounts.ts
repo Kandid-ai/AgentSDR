@@ -47,6 +47,8 @@ export function toWhatsappAccountSummary(row: WhatsappAccountRow, warmUpHours: n
     isDefault: row.isDefault,
     newChatsPerDay: row.newChatsPerDay,
     lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
+    provider: row.provider,
+    stationId: row.stationId,
   };
 }
 

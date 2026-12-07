@@ -111,8 +111,8 @@ export function NumberPicker({
   if (stations.length === 0) {
     return (
       <p className="rounded-xl bg-warning-lighter p-3 text-paragraph-sm text-warning-dark">
-        No calling numbers yet.{" "}
-        <Link href="/settings/whatsapp-stations" className="underline">Add one in Settings → WhatsApp → Calling numbers</Link>
+        No WhatsApp numbers yet.{" "}
+        <Link href="/settings/whatsapp-accounts" className="underline">Add one in Settings → WhatsApp → Numbers</Link>
         , link it to WhatsApp Web, then come back. You can still save this campaign as a draft.
       </p>
     );

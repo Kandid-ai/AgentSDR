@@ -1,9 +1,6 @@
-import { CallingStationsSettings } from "@/components/settings/CallingStationsSettings";
+import { redirect } from "next/navigation";
 
-export const dynamic = "force-dynamic";
-
-export const metadata = { title: "Calling numbers" };
-
-export default function WhatsappStationsPage() {
-  return <CallingStationsSettings />;
+/** Calling numbers became Settings → WhatsApp → Numbers (one list of every WhatsApp number); this keeps old links working. */
+export default function Page() {
+  redirect("/settings/whatsapp-accounts");
 }

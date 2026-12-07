@@ -93,6 +93,8 @@ export const callingStations = pgTable(
     phone: text("phone").notNull(),
     launcher: text("launcher").notNull().default("cloak").$type<StationLauncher>(),
     gologinProfileId: text("gologin_profile_id"),
+    /** The profile was created by AgentSDR, so deleting the number deletes it too. */
+    gologinProfileManaged: boolean("gologin_profile_managed").notNull().default(false),
     status: text("status").notNull().default("onboarding").$type<StationStatus>(),
     /** Set while the operator wants WhatsApp Web linked; the worker shows its login screen. */
     linkRequestedAt: timestamp("link_requested_at", { withTimezone: true }),

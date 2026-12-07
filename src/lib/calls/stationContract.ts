@@ -52,6 +52,8 @@ export type CallingStation = {
   phone: string;
   launcher: StationLauncher;
   gologinProfileId: string | null;
+  /** AgentSDR created the GoLogin profile and deletes it with the number. */
+  gologinProfileManaged: boolean;
   status: StationStatus;
   /** A call is running on it now. */
   busyCallId: string | null;
@@ -98,11 +100,23 @@ export type ListStationsResponse = { stations: CallingStation[] };
 
 /** POST /api/calling/stations */
 export type CreateStationRequest = {
-  name: string;
+  /** Blank = the phone number. */
+  name?: string;
   phone: string;
-  launcher: StationLauncher;
+  /** Omitted: GoLogin with a profile created automatically when the GoLogin integration is connected, else CloakBrowser. */
+  launcher?: StationLauncher;
+  /** gologin_sdk / gologin_cloud without one: AgentSDR creates the profile. */
   gologinProfileId?: string | null;
   proxyId?: string | null;
+  purpose?: StationPurpose;
+  groupAdmins?: StationGroupAdmin[];
+};
+
+/** DELETE /api/calling/stations/:id */
+export type DeleteStationResponse = {
+  ok: true;
+  /** Set when the number's GoLogin profile could not be deleted; the number is gone anyway. */
+  warning?: string;
 };
 
 /** PATCH /api/calling/stations/:id — every field optional. */

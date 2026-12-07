@@ -96,7 +96,7 @@ export function WhatsappGroupCard({ recordId, onChanged }: { recordId: string; o
   const body = (() => {
     if (!group) return <div className="space-y-2">
       {noStations
-        ? <p className="text-paragraph-sm text-text-sub-600">Add a customer number in <Link href="/settings/whatsapp-stations" className="text-primary-base underline-offset-2 hover:underline">Settings → WhatsApp → Calling numbers</Link> to create groups.</p>
+        ? <p className="text-paragraph-sm text-text-sub-600">Add a customer number in <Link href="/settings/whatsapp-accounts" className="text-primary-base underline-offset-2 hover:underline">Settings → WhatsApp → Numbers</Link> to create groups.</p>
         : <div className="flex flex-wrap items-center gap-2">
           <button type="button" className={primaryButtonClass} onClick={openCreate}><RiWhatsappLine className="size-4" aria-hidden="true" />Create WhatsApp group</button>
           <button type="button" className="text-paragraph-xs text-text-sub-600 underline-offset-2 hover:text-text-strong-950 hover:underline disabled:opacity-60" disabled={working} onClick={() => void skip()}>No group for this lead</button>

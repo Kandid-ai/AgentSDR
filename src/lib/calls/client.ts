@@ -35,6 +35,7 @@ import type {
 import type { StartLinkRequest,
   CreateProxyRequest,
   CreateStationRequest,
+  DeleteStationResponse,
   ListProxiesResponse,
   ListStationsResponse,
   ProxyResponse,
@@ -410,8 +411,8 @@ export function updateCallingStation(stationId: string, request: UpdateStationRe
 }
 
 /** DELETE /api/calling/stations/:id */
-export function deleteCallingStation(stationId: string): Promise<{ ok: true }> {
-  return callingFetch<{ ok: true }>(`/stations/${encodeURIComponent(stationId)}`, { method: "DELETE" });
+export function deleteCallingStation(stationId: string): Promise<DeleteStationResponse> {
+  return callingFetch<DeleteStationResponse>(`/stations/${encodeURIComponent(stationId)}`, { method: "DELETE" });
 }
 
 /** POST /api/calling/stations/:id/link — asks a worker to open WhatsApp Web's login. */

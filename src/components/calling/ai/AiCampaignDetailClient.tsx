@@ -199,7 +199,7 @@ export function AiCampaignDetailClient({ campaignId, initialTab }: { campaignId:
           { label: "Leads", value: campaign.leads.toLocaleString("en-US"), icon: RiTeamLine, hint: "People enrolled in this campaign" },
           { label: "Calls today", value: `${campaign.callsToday.toLocaleString("en-US")}${campaign.callsPerDayLimit ? ` / ${campaign.callsPerDayLimit.toLocaleString("en-US")}` : ""}`, icon: RiPhoneLine, hint: "Calls placed today, against what the campaign's numbers may place a day" },
           { label: "Booked", value: campaign.booked.toLocaleString("en-US"), icon: RiCalendarCheckLine, hint: "Meetings booked by leads of this campaign" },
-          { label: "Numbers", value: campaign.numbers.length.toLocaleString("en-US"), icon: RiSmartphoneLine, hint: numberNames || "No calling numbers assigned" },
+          { label: "Numbers", value: campaign.numbers.length.toLocaleString("en-US"), icon: RiSmartphoneLine, hint: numberNames || "No WhatsApp numbers assigned" },
         ]}
       />
 

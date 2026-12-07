@@ -187,8 +187,8 @@ export function AiCampaignWizard({ initialCaller = "agent" }: { initialCaller?: 
         back={{ href: "/calling/campaigns", label: "Call campaigns" }}
         title={rep ? "New rep dialer campaign" : "New AI calling campaign"}
         description={rep
-          ? "You press Start and the system calls your leads one after another from your calling numbers; when someone picks up, you talk to them. WhatsApp follow-ups go out by themselves. It stays a draft until you launch it."
-          : "The AI agent calls your leads by itself from your calling numbers, follows up on WhatsApp, and hands over interested people. It stays a draft until you launch it."}
+          ? "You press Start and the system calls your leads one after another from your WhatsApp numbers; when someone picks up, you talk to them. WhatsApp follow-ups go out by themselves. It stays a draft until you launch it."
+          : "The AI agent calls your leads by itself from your WhatsApp numbers, follows up on WhatsApp, and hands over interested people. It stays a draft until you launch it."}
       />
 
       <div className="mt-6 grid grid-cols-1 items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-5">
@@ -303,10 +303,10 @@ export function AiCampaignWizard({ initialCaller = "agent" }: { initialCaller?: 
 
             {step === 1 && campaign && (
               <div className="mx-auto max-w-3xl">
-                <Heading title="Calling numbers" description="Pick the numbers this campaign calls from. Each lead is called and messaged from one of them and keeps hearing from the same one." />
+                <Heading title="WhatsApp numbers" description="Pick the numbers this campaign calls from. Each lead is called and messaged from one of them and keeps hearing from the same one." />
                 <div className="mt-6">
                   <NumberPicker stations={stations} selectedIds={numberIds} onChange={setNumberIds} error={stationsError} />
-                  <p className="mt-3 text-paragraph-xs text-text-sub-600">A new number warms up gradually, and every number has its own daily limit and calling hours (Settings → WhatsApp → Calling numbers and Sending rules). You can launch with a number still being linked, but nothing is called until it is.</p>
+                  <p className="mt-3 text-paragraph-xs text-text-sub-600">A new number warms up gradually, and every number has its own daily limit and calling hours (Settings → WhatsApp → Numbers and Sending rules). You can launch with a number still being linked, but nothing is called until it is.</p>
                 </div>
                 <Footer error={error} onBack={() => setStep(0)} onNext={() => void saveNumbers()} busy={busy} nextLabel="Continue to leads" />
               </div>

@@ -47,7 +47,7 @@ const CALL_MODE = { rep: "Call by a rep", agent: "AI agent call (from a laptop)"
 
 function callTitle(call: NonNullable<AiLeadActivity["call"]>): string {
   if (call.direction === "inbound") return "They called · AI agent answered";
-  if (call.remoteRep) return call.numberName ? `Call by a rep (from ${call.numberName})` : "Call by a rep (from the calling number)";
+  if (call.remoteRep) return call.numberName ? `Call by a rep (from ${call.numberName})` : "Call by a rep (from our WhatsApp number)";
   return CALL_MODE[call.mode];
 }
 

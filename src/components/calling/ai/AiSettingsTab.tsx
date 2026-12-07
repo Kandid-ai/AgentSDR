@@ -359,7 +359,7 @@ export function AiSettingsTab({
       </Frame>
 
       <Frame>
-        <FrameHeader title="Calling numbers" description="Every lead is called, and messaged, from one of these and keeps hearing from the same one." />
+        <FrameHeader title="WhatsApp numbers" description="Every lead is called, and messaged, from one of these and keeps hearing from the same one." />
         <FramePanel>
           <NumberPicker stations={stations} selectedIds={numberIds} onChange={(ids) => { setNumbersError(null); setNumberIds(ids); }} error={stationsError} />
           {numbersError && <p role="alert" className="mt-3 text-paragraph-sm text-error-base">{numbersError}</p>}
@@ -371,7 +371,7 @@ export function AiSettingsTab({
             </Button.Root>
           </div>
         </FramePanel>
-        <FrameFooter>Daily limits, gaps and calling hours are the organization&apos;s Sending rules, which each number can override in Settings → WhatsApp → Calling numbers.</FrameFooter>
+        <FrameFooter>Daily limits, gaps and calling hours are the organization&apos;s Sending rules, which each number can override in Settings → WhatsApp → Numbers.</FrameFooter>
       </Frame>
 
       <Frame>

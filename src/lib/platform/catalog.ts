@@ -125,8 +125,8 @@ export const PLATFORM_INTEGRATIONS: readonly PlatformIntegration[] = [
   {
     key: "unipile",
     name: "Unipile",
-    description: "Connects LinkedIn and WhatsApp accounts for sending, inbox sync and calling.",
-    enables: ["LinkedIn accounts and campaigns", "WhatsApp messaging and calling"],
+    description: "Connects LinkedIn accounts for sending and inbox sync, and any WhatsApp numbers still linked through Unipile.",
+    enables: ["LinkedIn accounts and campaigns", "WhatsApp numbers still linked through Unipile"],
     websiteUrl: "https://www.unipile.com",
     iconUrl: "/Integrations - Icon/unipile.png",
     guideUrl: docsPageUrl("integrations/unipile"),
@@ -283,8 +283,8 @@ export const PLATFORM_INTEGRATIONS: readonly PlatformIntegration[] = [
   {
     key: "gologin",
     name: "GoLogin",
-    description: "Browser profiles that run cloud calling numbers' WhatsApp Web, so AI agent calls can be placed without anyone's laptop.",
-    enables: ["Cloud calling numbers (GoLogin launchers)"],
+    description: "Browser profiles that run each WhatsApp number's WhatsApp Web on the call worker. AgentSDR creates one for every number you add.",
+    enables: ["WhatsApp numbers: calls, messages and customer groups"],
     websiteUrl: "https://gologin.com",
     // No bundled mark in public/: the favicon, as the grid's integration icons fall back to.
     iconUrl: "https://www.google.com/s2/favicons?domain=gologin.com&sz=64",
@@ -293,7 +293,7 @@ export const PLATFORM_INTEGRATIONS: readonly PlatformIntegration[] = [
     setupSteps: [
       "Sign in to GoLogin and open Settings → API.",
       "Create a new API token and copy it. It is shown only once.",
-      "Paste it below and save. Then add a calling number under Settings → WhatsApp → Calling numbers.",
+      "Paste it below and save. Then add a number under Settings → WhatsApp → Numbers: AgentSDR creates its browser profile for you.",
     ],
     fields: [
       {
@@ -420,7 +420,7 @@ export const OPENROUTER_ICON_URL = "/Integrations - Icon/openrouter.svg";
 
 /**
  * Where each integration is connected in Settings: the Connection page of
- * the channel it powers. Unipile powers LinkedIn and WhatsApp; WhatsApp
+ * the channel it powers. Unipile powers LinkedIn (and WhatsApp numbers still connected through it); WhatsApp
  * screens pass their own page to RequiresPlatform.
  */
 export const PLATFORM_SETTINGS_HREF: Record<PlatformKey, string> = {

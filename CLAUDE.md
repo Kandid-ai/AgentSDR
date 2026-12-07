@@ -783,11 +783,26 @@ which has no realtime audio API. Move the key into an organization integration
 before this leaves the trial.
 
 **Cloud calling stations.** The same agent call can run with no rep's laptop.
-A *calling station* (`calling_stations`, Settings → WhatsApp → Calling numbers)
-is one WhatsApp number whose WhatsApp Web lives in a browser profile:
-CloakBrowser (`cloak`, the default: stealth Chromium whose profile folder on the
-worker keeps the number's login and a fixed fingerprint), GoLogin (the `gologin`
-platform integration) or Playwright's own Chromium (`local`, for testing). "AI agent → Call from: <station>" queues a `call_sessions` row with
+A *calling station* (`calling_stations`) is one WhatsApp number whose WhatsApp
+Web lives in a browser profile: GoLogin (the `gologin` platform integration;
+the default when it is connected), CloakBrowser (`cloak`, the default otherwise:
+stealth Chromium whose profile folder on the worker keeps the number's login
+and a fixed fingerprint) or Playwright's own Chromium (`local`, for testing).
+WhatsApp is dropping Unipile: every number is a station, so the UI says
+"WhatsApp number" / "number", never "station" or "calling number" (code names
+stay). Settings → WhatsApp → **Numbers** (`/settings/whatsapp-accounts`,
+`src/components/settings/whatsappNumbers/`) is the one list: every station with
+its "Used for" (outreach / customer), status in plain words (`numberWords.ts`),
+an outreach number's mirrored account's Default and New chats a day, and below
+them any Unipile-linked numbers still left; `/settings/whatsapp-stations`
+redirects there. Adding a number is phone + used for + Save, then the same
+dialog links it (the code typed on the phone). A GoLogin number created without
+a profile id gets one AgentSDR creates (`src/lib/calls/gologinProfiles.ts`,
+`POST /browser/custom` with the settings of a profile known to work for calls)
+and marks `gologin_profile_managed` (`scripts/add-station-gologin-managed.ts`):
+deleting the number deletes that profile (best effort; a failure is returned as
+a warning, never blocks the delete), and pointing the number at another profile
+or browser clears the flag. "AI agent → Call from: <station>" queues a `call_sessions` row with
 `mode = 'agent_cloud'`. The call worker (`services/call-worker`, its own
 package; Playwright) claims it over `/api/call-worker/*` (Bearer
 `CALL_WORKER_SECRET`, public in `proxy.ts`), opens the station's browser, and
@@ -1038,9 +1053,11 @@ recording work as on a placed call.
 
 ## WhatsApp messaging (Unipile)
 
-Reps link their WhatsApp number in the Unipile dashboard; AgentSDR reads it
-into `whatsapp_accounts` (`src/lib/whatsapp/accounts.ts`, "Sync from
-Unipile" on /calling/accounts). Unipile account reads are split by provider:
+Legacy: new numbers are stations (above); Unipile-linked numbers remain only
+until moved, listed under "Connected through Unipile" on Settings → WhatsApp →
+Numbers. Reps linked their WhatsApp number in the Unipile dashboard; AgentSDR
+reads it into `whatsapp_accounts` (`src/lib/whatsapp/accounts.ts`, "Sync from
+Unipile" in that section). Unipile account reads are split by provider:
 `src/functions/syncAllAccounts.ts` takes only type LINKEDIN,
 `src/services/unipile.whatsapp.ts` only WHATSAPP — keep them apart, and the
 account-status webhook runs each sync in its own try/catch.

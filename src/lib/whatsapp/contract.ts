@@ -43,6 +43,9 @@ export type WhatsappAccountSummary = {
   /** This number's own new-chats-per-day limit; null = the organization's rule. */
   newChatsPerDay: number | null;
   lastSyncedAt: string | null;
+  /** station: a number AgentSDR runs itself (a calling station, `stationId`); unipile: linked through Unipile. */
+  provider: "unipile" | "station";
+  stationId: string | null;
 };
 
 // GET  /api/whatsapp/accounts        → { accounts }

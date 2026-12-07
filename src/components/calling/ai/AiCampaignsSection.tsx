@@ -47,7 +47,7 @@ export function AiCampaignsSection() {
     <Frame className="mt-5">
       <FrameHeader
         title="Calling campaigns"
-        description="Either the AI agent or you call the leads from your calling numbers; WhatsApp follow-ups go out by themselves."
+        description="Either the AI agent or you call the leads from your WhatsApp numbers; WhatsApp follow-ups go out by themselves."
         actions={
           <div className="flex flex-wrap gap-2">
             <Button.Root variant="neutral" mode="stroke" size="small" onClick={() => router.push(NEW_REP_CAMPAIGN_HREF)}>
@@ -74,7 +74,7 @@ export function AiCampaignsSection() {
             compact
             icon={RiRobot2Line}
             title="No calling campaigns yet"
-            description="Set a goal, pick calling numbers and add leads. The AI agent or you follow your sequence of calls and WhatsApp messages."
+            description="Set a goal, pick WhatsApp numbers and add leads. The AI agent or you follow your sequence of calls and WhatsApp messages."
             action={
               <Button.Root variant="primary" mode="filled" size="small" onClick={() => router.push(NEW_AI_CAMPAIGN_HREF)}>
                 <Button.Icon as={RiAddLine} />
