@@ -29,6 +29,7 @@ type StatusInput = Pick<CallingStation, "status" | "link" | "openOn" | "phone" |
 export function numberStatus(station: StatusInput): NumberStatus {
   if (station.status === "banned") return { label: "Banned", tone: "red", hint: "WhatsApp banned this number. It can't call or message." };
   if (station.link) {
+    if (station.link.qr) return { label: station.link.screenshot ? "Linking — scan the QR code" : "Linking — opening WhatsApp", tone: "blue", hint: null };
     return station.link.code
       ? { label: "Linking — type the code", tone: "blue", hint: null }
       : { label: "Linking — waiting for the code", tone: "blue", hint: null };

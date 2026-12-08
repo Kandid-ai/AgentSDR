@@ -203,7 +203,7 @@ export function LinkPanel({ link, onQr }: { link: NonNullable<CallingStation["li
           >
             {link.code}
           </p>
-        ) : (
+        ) : link.qr && link.screenshot ? null : (
           <p className="flex items-center gap-2 text-paragraph-sm text-text-sub-600">
             <RiLoader4Line className="size-4 animate-spin" aria-hidden="true" />
             {link.screenshot ? "Waiting for the code. If WhatsApp Web shows a QR code instead, scan it." : "Waiting for the call worker to open WhatsApp Web…"}

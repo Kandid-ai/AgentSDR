@@ -14,6 +14,8 @@ describe("numberStatus", () => {
   test("linking, with and without the code yet", () => {
     expect(numberStatus({ ...base, status: "onboarding", link }).label).toBe("Linking — type the code");
     expect(numberStatus({ ...base, status: "onboarding", link: { ...link, code: null } }).label).toBe("Linking — waiting for the code");
+    expect(numberStatus({ ...base, status: "onboarding", link: { ...link, qr: true, code: null, screenshot: null } }).label).toBe("Linking — opening WhatsApp");
+    expect(numberStatus({ ...base, status: "onboarding", link: { ...link, qr: true, code: null, screenshot: "data:image/jpeg;base64,x" } }).label).toBe("Linking — scan the QR code");
   });
   test("needs linking, logged out, paused, banned", () => {
     expect(numberStatus({ ...base, status: "onboarding", linkedPhone: null }).label).toBe("Needs linking");

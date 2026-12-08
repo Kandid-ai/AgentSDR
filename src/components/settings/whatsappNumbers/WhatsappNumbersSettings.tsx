@@ -392,8 +392,9 @@ export function WhatsappNumbersSettings({ rules, gologinConnected }: { rules: Wh
                   aiRules={aiSettings?.rules ?? null}
                   newChatsRule={rules.newChatsPerDay}
                   busy={busyId === station.id}
+                  // By QR: WhatsApp rate-limits phone-number codes ("Too many attempts", 8 Dec 2026).
                   // Relinking a number logged in as the wrong account starts it logged out.
-                  onLink={() => void act(station, () => startStationLink(station.id, { fresh: station.linkedPhone !== null && station.linkedPhone !== station.phone }))}
+                  onLink={() => void act(station, () => startStationLink(station.id, { qr: true, fresh: station.linkedPhone !== null && station.linkedPhone !== station.phone }))}
                   onLinkQr={() => void act(station, () => startStationLink(station.id, { qr: true }))}
                   onCancelLink={() => void act(station, () => cancelStationLink(station.id))}
                   onToggle={() => void act(station, () => updateCallingStation(station.id, { status: station.status === "paused" ? "active" : "paused" }))}
