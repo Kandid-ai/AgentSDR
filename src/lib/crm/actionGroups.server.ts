@@ -98,9 +98,10 @@ export function crmStuckDaysSql(r: Pick<CrmRecordColumns, "id"> & { stageEntered
 
 /**
  * A customer WhatsApp group is due (docs/crm/whatsapp-groups-plan.md): the
- * record is open and reached App installed (the answer to its meeting, or a
- * person moving it, docs/crm/meeting-answers-plan.md) within
- * WHATSAPP_GROUP_RECENT_DEMO_DAYS days, nobody (Do Not Contact) has said stop,
+ * record is open, anywhere in the onboarding pipeline (the one with the Demo
+ * done stage: Demo done, App installed and every step after), with a meeting
+ * that took place within WHATSAPP_GROUP_RECENT_DEMO_DAYS days (a person's
+ * answer, docs/crm/meeting-answers-plan.md), nobody (Do Not Contact) has said stop,
  * no group exists (or "no group" was chosen: a failed one does not count, so
  * it is asked for again), and the organization has a customer number that is
  * not banned. Reached through the record (`id in (select …)`, uncorrelated,
@@ -111,8 +112,10 @@ export function crmWhatsappGroupDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
   return sql`${r.id} in (select wg_record.id from crm_records wg_record
     join crm_subcategories wg_stage on wg_stage.id = wg_record.subcategory_id
     where wg_record.workflow_state <> 'closed'
-      and wg_stage.key = 'app_installed'
-      and wg_record.stage_entered_at >= now() - make_interval(days => ${sql.raw(String(WHATSAPP_GROUP_RECENT_DEMO_DAYS))})
+      and wg_stage.pipeline_id in (select wg_onboarding.pipeline_id from crm_subcategories wg_onboarding where wg_onboarding.key = 'demo_done')
+      and wg_record.id in (select wg_meeting.crm_record_id from crm_meetings wg_meeting
+        where wg_meeting.outcome = 'showed'
+          and wg_meeting.start_at >= now() - make_interval(days => ${sql.raw(String(WHATSAPP_GROUP_RECENT_DEMO_DAYS))}))
       and wg_record.person_id not in (select wg_policy.person_id from crm_person_contact_policies wg_policy where wg_policy.do_not_contact)
       and wg_record.id not in (select wg_group.crm_record_id from crm_whatsapp_groups wg_group where wg_group.status <> 'failed')
       and wg_record.organization_id in (select wg_station.organization_id from calling_stations wg_station

@@ -13,8 +13,9 @@ import "server-only";
  *    answer's stage (personStageMove.ts; never out of customer, and back to
  *    an earlier pipeline only for answers that say so).
  * 3. Then the tasks: the answer's own (Reschedule, Get the app installed,
- *    Follow up) and the person's next steps. "App installed" needs none: the
- *    stage itself puts "Create WhatsApp group" in Action required.
+ *    Follow up) and the person's next steps. Any answer that puts the lead in
+ *    Onboarding also brings "Create WhatsApp group" to Action required
+ *    (crmWhatsappGroupDueSql), with the button that creates it.
  *
  * Steps 2 and 3 run after the answer is saved; one that is refused is
  * reported in the result (`stageNote`, `taskErrors`), never undoing the answer.

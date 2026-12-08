@@ -34,7 +34,12 @@ rep what the next step was.
 | Not interested right now | Pre-demo → Not Required Right Now | Follow up, on the date picked (default +30 days) |
 | Interested, not decided yet | Onboarding → Demo done | (their next step) |
 | Will install / wants a trial | Onboarding → Demo done | Get the app installed |
-| App installed | Onboarding → App installed | "Create WhatsApp group" appears in Action required (`crmWhatsappGroupDueSql`) |
+| App installed | Onboarding → App installed | — |
+
+Every answer that puts the lead in Onboarding (Interested not decided, Will
+install, App installed) also brings "Create WhatsApp group" to Action required
+(`crmWhatsappGroupDueSql`), with the button that creates it. The group is
+offered at every Onboarding stage until one exists.
 
 The person's notes are kept on the meeting (`answer_notes`) and on the lead's
 history (`meeting.answered`). Their next steps become tasks.

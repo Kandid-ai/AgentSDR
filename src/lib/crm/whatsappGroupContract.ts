@@ -99,5 +99,5 @@ export const WHATSAPP_GROUP_EVENTS = {
 
 /** The Action required group that asks for a group after a demo. */
 export const WHATSAPP_GROUP_ACTION_GROUP = "whatsapp_group" as const;
-/** A record that reached App installed within this many days asks for a group. */
+/** An onboarding record whose meeting took place within this many days asks for a group. */
 export const WHATSAPP_GROUP_RECENT_DEMO_DAYS = 30;

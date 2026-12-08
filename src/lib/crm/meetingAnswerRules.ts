@@ -109,11 +109,10 @@ export const MEETING_ANSWER_DEFINITIONS: Record<MeetingAnswer, MeetingAnswerDefi
   },
   app_installed: {
     label: "App installed",
-    hint: "Onboarding → App installed; Action required then asks to create their WhatsApp group",
+    hint: "Onboarding → App installed",
     meeting: "showed",
     stageKey: "app_installed",
     movesBack: true,
-    // The WhatsApp group is its own Action required row (crmWhatsappGroupDueSql), with the button that creates it.
     task: null,
     closes: false,
     needsFollowUpDate: false,

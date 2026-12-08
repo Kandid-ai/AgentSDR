@@ -347,7 +347,7 @@ Needs an answer. **Nothing about a finished meeting is assumed**
 stage table are in `meetingAnswerRules.ts`). The answers are No-show,
 Rescheduled, Not interested (close as lost), Not interested right now (Pre-demo,
 follow-up date), Interested not decided, Will install, and App installed
-(Onboarding; App installed then raises "Create WhatsApp group"). Each answer
+(Onboarding, where every stage offers "Create WhatsApp group" until one exists). Each answer
 moves or closes the lead and adds its tasks and the person's next steps.
 "Rescheduled" closes the meeting until its calendar event moves (`reopen`).
 Stage keys are looked up by key, in the lead's own pipeline first; a no-show of

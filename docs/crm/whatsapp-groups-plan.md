@@ -12,8 +12,8 @@ Status: agreed 7 Dec 2026 (decisions below). Nothing built yet.
   driven by the extension's station mode, not Unipile. It never calls and never does
   outreach.
 - **Trigger:** a lead in Demo done gets "Create WhatsApp group" in Action required.
-  *Changed 8 Dec 2026 (docs/crm/meeting-answers-plan.md):* the trigger is now
-  **App installed** (reached within 30 days), usually from the meeting's answer.
+  *Changed 8 Dec 2026 (docs/crm/meeting-answers-plan.md):* any **Onboarding**
+  stage (Demo done onward) with a meeting that took place in the last 30 days.
 - **Backfill:** the recent Demo done leads get the same item now.
 - **Later:** add the customer number to groups that already exist and mark which company
   each belongs to ("link an existing group").

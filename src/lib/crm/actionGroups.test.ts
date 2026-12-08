@@ -47,10 +47,10 @@ describe("crmActionGroupSql", () => {
     expect(actionable).toContain('"crm_records"."id" in (select stuck_record.id');
   });
 
-  test("an App installed record with no group is its own group, after the drafts and before a task", () => {
+  test("an onboarding record whose meeting took place and has no group is its own group, after the drafts and before a task", () => {
     const { sql } = new PgDialect().sqlToQuery(crmActionGroupSql(crmRecords));
-    expect(sql).toContain("wg_stage.key = 'app_installed'");
-    expect(sql).toContain("wg_record.stage_entered_at >= now() - make_interval(days => 30)");
+    expect(sql).toContain("wg_onboarding.key = 'demo_done'");
+    expect(sql).toContain("wg_meeting.outcome = 'showed'");
     expect(sql).toContain("wg_group.status <> 'failed'");
     expect(sql).toContain("wg_station.purpose = 'customer' and wg_station.status <> 'banned'");
     expect(sql.indexOf("from crm_drafts d")).toBeLessThan(sql.indexOf("then 'whatsapp_group'"));
