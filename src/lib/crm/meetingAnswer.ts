@@ -10,7 +10,8 @@ import "server-only";
  *    moves, see calendarEventDecision) — with the notes, and the lead's
  *    history gets `meeting.answered`.
  * 2. Then the lead: closed as lost for "Not interested", else moved to the
- *    answer's stage (personStageMove.ts; never out of customer, and back to
+ *    answer's stage ("Moved to the next step": the next one up in its own
+ *    pipeline, findNextStage; its stage tasks come with it) (personStageMove.ts; never out of customer, and back to
  *    an earlier pipeline only for answers that say so).
  * 3. Then the tasks: the answer's own (Reschedule, Get the app installed,
  *    Follow up) and the person's next steps. Any answer that puts the lead in
@@ -40,10 +41,10 @@ import {
   type MeetingAnswerRequest,
 } from "@/lib/crm/meetingAnswerRules";
 import { closeCrmRecord } from "@/lib/crm/operations";
-import { findStageByKey, moveRecordToStageAsPerson, pipelinePositionOf } from "@/lib/crm/personStageMove";
+import { findNextStage, findStageByKey, moveRecordToStageAsPerson, pipelinePositionOf, type StageByKey } from "@/lib/crm/personStageMove";
 import { lockCrmRecord } from "@/lib/crm/records";
 import { CrmConflictError, CrmNotFoundError, withCrmTransaction } from "@/lib/crm/repository";
-import { crmMeetings, crmRecordTasks } from "@/lib/crm/schema";
+import { crmMeetings, crmRecordTasks, crmRecords } from "@/lib/crm/schema";
 import { createRecordTask } from "@/lib/crm/tasks";
 import { inOrg } from "@/lib/tenancy/scope";
 
@@ -137,10 +138,14 @@ export async function answerMeeting(input: {
     }
     return result;
   }
-  if (definition.stageKey) {
-    const target = await findStageByKey(definition.stageKey, record.pipelineId);
+  if (definition.stageKey || request.answer === "next_step") {
+    const target: StageByKey | null = request.answer === "next_step"
+      ? await findNextStage(record)
+      : await findStageByKey(definition.stageKey!, record.pipelineId);
     if (!target) {
-      result.stageNote = "Your pipelines have no stage for this, so the stage was left as it is";
+      result.stageNote = request.answer === "next_step"
+        ? "There is no next stage after this one, so the stage was left as it is"
+        : "Your pipelines have no stage for this, so the stage was left as it is";
     } else if (target.id === record.subcategoryId) {
       result.stageNote = `Already at ${target.name}`;
     } else {
@@ -215,6 +220,12 @@ export async function getMeetingAnswerContext(recordId: string, meetingId: strin
       ),
     ))
     .limit(1);
+  const [record] = await db
+    .select({ pipelineId: crmRecords.pipelineId, subcategoryId: crmRecords.subcategoryId })
+    .from(crmRecords)
+    .where(and(inOrg(crmRecords), eq(crmRecords.id, recordId)))
+    .limit(1);
+  const next = record ? await findNextStage(record) : null;
   const [event] = meeting.calendarEventId
     ? await db.select({ title: calendarEvents.title }).from(calendarEvents)
       .where(and(inOrg(calendarEvents), eq(calendarEvents.id, meeting.calendarEventId))).limit(1)
@@ -240,6 +251,12 @@ export async function getMeetingAnswerContext(recordId: string, meetingId: strin
     prefill.tasks = prefill.tasks.filter((task) => task.title).slice(0, MEETING_ANSWER_TASKS_MAX);
   }
 
+  // "Moved to the next step" is offered only where there is one.
+  if (prefill.answer === "next_step" && !next) {
+    prefill.answer = null;
+    prefill.answerWhy = null;
+  }
+
   return {
     meeting: {
       id: meeting.id,
@@ -251,6 +268,7 @@ export async function getMeetingAnswerContext(recordId: string, meetingId: strin
       answer: meeting.answer,
       answerNotes: meeting.answerNotes,
     },
+    nextStep: next ? { stageName: next.name, pipelineName: next.pipelineName } : null,
     recording: recording
       ? { id: recording.id, title: recording.title, shareUrl: recording.shareUrl ?? recording.url, notesStatus: recording.aiNotesStatus }
       : null,

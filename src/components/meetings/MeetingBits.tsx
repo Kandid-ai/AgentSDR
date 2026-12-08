@@ -27,6 +27,7 @@ export function MeetingSourceIcon({ provider, className }: { provider: MeetingSo
 type OutcomeValue = "showed" | "no_show" | null;
 
 const ANSWER_COLOR: Record<MeetingAnswer, "red" | "gray" | "orange" | "green"> = {
+  next_step: "green",
   no_show: "red",
   rescheduled: "gray",
   not_interested: "red",

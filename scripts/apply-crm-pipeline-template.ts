@@ -69,12 +69,14 @@ const ONBOARDING: PipelineSpec = {
   name: "Onboarding",
   position: 1,
   stages: [
+    // The ladder as it is worked (8 Dec 2026; scripts/reshape-onboarding-ladder.ts brings an existing organization to it).
     { key: "demo_done", name: "Demo done", categoryKey: "interested", rank: 1 },
-    { key: "app_installed", name: "App installed", categoryKey: "interested", rank: 2 },
-    { key: "plan_approved", name: "Plan approved (trial)", categoryKey: "interested", rank: 3 },
-    { key: "trial_page_live", name: "Trial page live", categoryKey: "interested", rank: 4 },
-    { key: "first_result", name: "First result", categoryKey: "interested", rank: 5 },
-    { key: "first_charge", name: "First charge collected", categoryKey: "customer", rank: 6 },
+    { key: "app_installed", name: "App installed (Meta connected)", categoryKey: "interested", rank: 2 },
+    { key: "trial_page_created", name: "Trial page created", categoryKey: "interested", rank: 3 },
+    { key: "trial_page_live", name: "Trial page shared", categoryKey: "interested", rank: 4 },
+    { key: "plan_approved", name: "Plan approved (trial)", categoryKey: "interested", rank: 5 },
+    { key: "first_result", name: "One-week results shared", categoryKey: "interested", rank: 6 },
+    { key: "first_charge", name: "Converted (paid plan)", categoryKey: "customer", rank: 7 },
   ],
 };
 const CUSTOMERS: PipelineSpec = {
@@ -91,14 +93,12 @@ const CUSTOMERS: PipelineSpec = {
 /** Stage key -> tasks (title, due after N minutes), in order. Keys are unique across Call requested, Onboarding and Customers. */
 const TASKS: Record<string, Array<{ title: string; dueAfterMinutes: number }>> = {
   [CALL_REQUESTED_STAGE_KEY]: [{ title: CALL_TASK_TITLE, dueAfterMinutes: CALL_TASK_DUE_MINUTES }],
-  demo_done: [{ title: "Get the app installed", dueAfterMinutes: 1 * DAY }],
-  app_installed: [{ title: "Get the plan approved (trial starts)", dueAfterMinutes: 1 * DAY }],
-  plan_approved: [
-    { title: "Create their trial page", dueAfterMinutes: 1 * DAY },
-    { title: "Share the trial page with them", dueAfterMinutes: 2 * DAY },
-  ],
-  trial_page_live: [{ title: "Check they got a first result", dueAfterMinutes: 3 * DAY }],
-  first_result: [{ title: "Confirm the first charge when the trial ends", dueAfterMinutes: 7 * DAY }],
+  // Demo done has none: the meeting's answer adds "Get the app installed" when they will install (meetingAnswerRules.ts).
+  app_installed: [{ title: "Create their trial page", dueAfterMinutes: 1 * DAY }],
+  trial_page_created: [{ title: "Share the trial page with them", dueAfterMinutes: 1 * DAY }],
+  trial_page_live: [{ title: "Get the plan approved (trial starts)", dueAfterMinutes: 2 * DAY }],
+  plan_approved: [{ title: "Share the one-week results", dueAfterMinutes: 7 * DAY }],
+  first_result: [{ title: "Convert them to a paid plan", dueAfterMinutes: 3 * DAY }],
   needs_attention: [{ title: "Call them", dueAfterMinutes: 1 * DAY }],
 };
 

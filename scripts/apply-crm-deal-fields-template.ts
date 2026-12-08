@@ -62,11 +62,13 @@ const FIELDS: FieldSpec[] = [
 
 /** Stage key → "Flag as stuck after N days". */
 const STUCK_LIMITS: Record<string, number> = {
+  // As scripts/reshape-onboarding-ladder.ts sets them (8 Dec 2026).
   demo_done: 3,
   app_installed: 2,
-  plan_approved: 3,
-  trial_page_live: 4,
-  first_result: 7,
+  trial_page_created: 2,
+  trial_page_live: 3,
+  plan_approved: 9,
+  first_result: 4,
   needs_attention: 2,
 };
 

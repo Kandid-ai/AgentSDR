@@ -95,6 +95,12 @@ describe("plannedAnswerTasks", () => {
   });
 });
 
+test("the next step adds no task of its own: the stage it reaches brings its tasks", () => {
+  expect(plannedAnswerTasks({ answer: "next_step", followUpAt: null, tasks: [] }, NOW)).toEqual([]);
+  const parsed = parseMeetingAnswerRequest({ meetingId: MEETING, answer: "next_step" });
+  expect(parsed.ok && parsed.value.answer).toBe("next_step");
+});
+
 describe("answerMovesStage", () => {
   const preDemo = { pipelinePosition: 0, categoryKey: "interested" };
   const onboarding = { pipelinePosition: 1, categoryKey: "interested" };

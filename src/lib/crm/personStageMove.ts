@@ -86,6 +86,38 @@ export async function findStageByKey(key: string, preferPipelineId: string | nul
   return rows.find((row) => row.pipelineId === preferPipelineId) ?? [...rows].sort((a, b) => a.pipelinePosition - b.pipelinePosition)[0];
 }
 
+/**
+ * The stage after the record's current one in its own pipeline: the active
+ * stage with the lowest rank above it. Only for a pipeline that is not the
+ * default one (Pre-demo has its own answers); null when there is none.
+ */
+export async function findNextStage(record: { pipelineId: string; subcategoryId: string | null }): Promise<StageByKey | null> {
+  if (!record.subcategoryId) return null;
+  const rows = await db
+    .select({
+      id: crmSubcategories.id,
+      name: crmSubcategories.name,
+      pipelineId: crmSubcategories.pipelineId,
+      categoryKey: crmSubcategories.categoryKey,
+      stageRank: crmSubcategories.stageRank,
+      active: crmSubcategories.active,
+      pipelineName: crmPipelines.name,
+      pipelinePosition: crmPipelines.position,
+      pipelineIsDefault: crmPipelines.isDefault,
+    })
+    .from(crmSubcategories)
+    .innerJoin(crmPipelines, eq(crmPipelines.id, crmSubcategories.pipelineId))
+    .where(and(inOrg(crmPipelines), eq(crmSubcategories.pipelineId, record.pipelineId)));
+  const current = rows.find((row) => row.id === record.subcategoryId);
+  if (!current || current.pipelineIsDefault || current.stageRank === null) return null;
+  const next = rows
+    .filter((row) => row.active && row.stageRank !== null && row.stageRank > current.stageRank!)
+    .sort((a, b) => a.stageRank! - b.stageRank!)[0];
+  return next
+    ? { id: next.id, name: next.name, pipelineId: next.pipelineId, categoryKey: next.categoryKey, pipelineName: next.pipelineName, pipelinePosition: next.pipelinePosition }
+    : null;
+}
+
 /** The position of a pipeline (0 when unknown), for "is this a step back?". */
 export async function pipelinePositionOf(pipelineId: string): Promise<number> {
   const [row] = await db.select({ position: crmPipelines.position }).from(crmPipelines)

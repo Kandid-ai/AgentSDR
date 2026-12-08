@@ -10,6 +10,7 @@
  */
 
 export const MEETING_ANSWERS = [
+  "next_step",
   "no_show",
   "rescheduled",
   "not_interested",
@@ -30,7 +31,7 @@ export type MeetingAnswerDefinition = {
    * is closed as cancelled and the new time arrives as a new booking).
    */
   meeting: "showed" | "no_show" | "rescheduled";
-  /** The stage (crm_subcategories.key) the lead moves to; null = the record is closed. */
+  /** The stage (crm_subcategories.key) the lead moves to; null = closed (`closes`) or the next stage (next_step). */
   stageKey: string | null;
   /**
    * Whether the answer may take a lead back to an earlier pipeline (an
@@ -47,6 +48,20 @@ export type MeetingAnswerDefinition = {
 };
 
 export const MEETING_ANSWER_DEFINITIONS: Record<MeetingAnswer, MeetingAnswerDefinition> = {
+  // A later call with a lead already past Pre-demo (an onboarding call): the
+  // step they were on is done. The stage is the next one up in the lead's own
+  // pipeline (findNextStage); its own tasks come with it. Offered only when
+  // there is one (MeetingAnswerContext.nextStep).
+  next_step: {
+    label: "Moved to the next step",
+    hint: "The next stage in their pipeline, with its task",
+    meeting: "showed",
+    stageKey: null,
+    movesBack: false,
+    task: null,
+    closes: false,
+    needsFollowUpDate: false,
+  },
   no_show: {
     label: "No-show",
     hint: "Pre-demo → Meeting No Show, with a task to reschedule",
@@ -276,6 +291,12 @@ export type MeetingAnswerContext = {
     answer: MeetingAnswer | null;
     answerNotes: string | null;
   };
+  /**
+   * The stage "Moved to the next step" would take the lead to: the next one up
+   * in its own pipeline, when that pipeline is not the default (Pre-demo) one.
+   * Null = that answer is not offered.
+   */
+  nextStep: { stageName: string; pipelineName: string } | null;
   /** The recorded call of this meeting (Fathom), when there is one. */
   recording: {
     id: string;

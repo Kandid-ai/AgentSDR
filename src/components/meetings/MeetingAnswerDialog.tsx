@@ -231,8 +231,9 @@ function AnswerForm({ recordId, meetingId, leadName, onClose, onAnswered }: {
             <fieldset className="space-y-1.5">
               <legend className="text-label-xs text-text-sub-600">What happened?</legend>
               <div role="radiogroup" aria-label="What happened?" className="space-y-1.5">
-                {MEETING_ANSWERS.map((key) => {
+                {MEETING_ANSWERS.filter((key) => key !== "next_step" || context.nextStep).map((key) => {
                   const item = MEETING_ANSWER_DEFINITIONS[key];
+                  const hint = key === "next_step" && context.nextStep ? `${context.nextStep.pipelineName} → ${context.nextStep.stageName}, with its task` : item.hint;
                   const selected = answer === key;
                   return (
                     <button
@@ -250,7 +251,7 @@ function AnswerForm({ recordId, meetingId, leadName, onClose, onAnswered }: {
                           <span className="text-label-sm text-text-strong-950">{item.label}</span>
                           {selected && why && <span title={why} className="inline-flex items-center gap-1 rounded-md bg-primary-alpha-10 px-1.5 py-0.5 text-label-xs text-primary-base"><RiSparklingLine className="size-3" aria-hidden="true" />Suggested from the recording</span>}
                         </span>
-                        <span className="block text-paragraph-xs text-text-sub-600">{item.hint}</span>
+                        <span className="block text-paragraph-xs text-text-sub-600">{hint}</span>
                       </span>
                     </button>
                   );

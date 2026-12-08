@@ -5,8 +5,8 @@
  *
  * On crm_meetings (src/lib/crm/schema.ts, kept in sync by hand):
  * - answer text — what a person said happened (src/lib/crm/meetingAnswerRules.ts:
- *   no_show, rescheduled, not_interested, not_now, undecided, will_install,
- *   app_installed); NULL = not answered, or answered before answers existed
+ *   next_step, no_show, rescheduled, not_interested, not_now, undecided,
+ *   will_install, app_installed); NULL = not answered, or answered before answers existed
  *   (outcome alone).
  * - answer_notes text — what they wrote about the call.
  * - provider may now be 'fathom': a meeting made from a recorded call that
@@ -26,7 +26,7 @@ ALTER TABLE crm_meetings ADD COLUMN IF NOT EXISTS answer text;
 ALTER TABLE crm_meetings ADD COLUMN IF NOT EXISTS answer_notes text;
 ALTER TABLE crm_meetings DROP CONSTRAINT IF EXISTS crm_meetings_answer_chk;
 ALTER TABLE crm_meetings ADD CONSTRAINT crm_meetings_answer_chk CHECK (answer IS NULL OR answer IN
-  ('no_show', 'rescheduled', 'not_interested', 'not_now', 'undecided', 'will_install', 'app_installed'));
+  ('next_step', 'no_show', 'rescheduled', 'not_interested', 'not_now', 'undecided', 'will_install', 'app_installed'));
 ALTER TABLE crm_meetings DROP CONSTRAINT IF EXISTS crm_meetings_provider_chk;
 ALTER TABLE crm_meetings ADD CONSTRAINT crm_meetings_provider_chk CHECK (provider IN ('calcom', 'google_calendar', 'fathom'));
 

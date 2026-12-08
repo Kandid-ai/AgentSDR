@@ -28,6 +28,7 @@ rep what the next step was.
 
 | Answer | The lead | Task |
 |---|---|---|
+| Moved to the next step (offered only past Pre-demo, e.g. an onboarding call) | The next stage up in its own pipeline (`findNextStage`) | That stage's own task |
 | No-show | Pre-demo → Meeting No Show | Reschedule the meeting |
 | Rescheduled | Meeting Booked; the meeting is closed (cancelled) and opens again when its calendar event moves | — |
 | Not interested | Closed as lost, with a reason | — |
@@ -43,6 +44,30 @@ offered at every Onboarding stage until one exists.
 
 The person's notes are kept on the meeting (`answer_notes`) and on the lead's
 history (`meeting.answered`). Their next steps become tasks.
+
+## Onboarding
+
+The ladder (`scripts/reshape-onboarding-ladder.ts`, 8 Dec 2026). Each stage's
+task is the step to the next one:
+
+| Stage | Task on entering |
+|---|---|
+| Demo done | — (the answer adds "Get the app installed" for Will install) |
+| App installed (Meta connected) | Create their trial page |
+| Trial page created | Share the trial page with them |
+| Trial page shared | Get the plan approved (trial starts) |
+| Plan approved (trial) | Share the one-week results (+7 days) |
+| One-week results shared | Convert them to a paid plan |
+| Converted (paid plan) | — (customer; hands off to Customers → Active) |
+
+Keys stay as they were (`trial_page_live` = Trial page shared, `first_result`
+= One-week results shared, `first_charge` = Converted); only
+`trial_page_created` is new. The template script gives new organizations the
+same ladder.
+
+Still open: the user wants onboarding conversation to move into the
+customer's WhatsApp group. What the group does beyond being created is not
+designed yet.
 
 ## Rules
 
