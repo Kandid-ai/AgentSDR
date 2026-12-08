@@ -3,6 +3,7 @@
 import { RiCalendarLine, RiExternalLinkLine, RiPlayCircleLine, RiRecordCircleLine, RiVideoOnLine } from "@remixicon/react";
 import * as Badge from "@/components/alignui/badge";
 import * as Button from "@/components/alignui/button";
+import { isMeetingAnswer, meetingAnswerLabel, type MeetingAnswer } from "@/lib/crm/meetingAnswerRules";
 import { cn } from "@/utils/cn";
 import { SOURCE_LABELS, type MeetingSource } from "./meetingView";
 
@@ -25,9 +26,21 @@ export function MeetingSourceIcon({ provider, className }: { provider: MeetingSo
 
 type OutcomeValue = "showed" | "no_show" | null;
 
-/** Showed up / No-show / Cancelled, with "by Fathom" when a recording answered it. */
-export function MeetingOutcomeChip({ outcome, cancelled = false, byFathom = false, className }: { outcome: OutcomeValue; cancelled?: boolean; byFathom?: boolean; className?: string }) {
+const ANSWER_COLOR: Record<MeetingAnswer, "red" | "gray" | "orange" | "green"> = {
+  no_show: "red",
+  rescheduled: "gray",
+  not_interested: "red",
+  not_now: "orange",
+  undecided: "green",
+  will_install: "green",
+  app_installed: "green",
+};
+
+/** What happened ("App installed", "No-show", …) when a person answered, else Showed up / No-show; Cancelled wins; "by Fathom" when a recording answered the older question. */
+export function MeetingOutcomeChip({ outcome, answer = null, cancelled = false, byFathom = false, className }: { outcome: OutcomeValue; answer?: string | null; cancelled?: boolean; byFathom?: boolean; className?: string }) {
   if (cancelled) return <Badge.Root variant="lighter" size="medium" color="gray" className={className}><Badge.Dot />Cancelled</Badge.Root>;
+  const label = meetingAnswerLabel(answer);
+  if (label && isMeetingAnswer(answer)) return <Badge.Root variant="lighter" size="medium" color={ANSWER_COLOR[answer]} className={className}><Badge.Dot />{label}</Badge.Root>;
   if (!outcome) return null;
   const showed = outcome === "showed";
   return (

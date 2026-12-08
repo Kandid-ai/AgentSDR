@@ -171,6 +171,19 @@ describe("what an event does to the lead's meetings", () => {
     expect(calendarEventDecision(event(), [far])).toEqual({ action: "insert" });
   });
 
+  test("a meeting made from a recording is linked like a booking, not doubled", () => {
+    const fathom = meeting({ id: "rec", provider: "fathom", calendarEventId: null, startAt: new Date(start.getTime() + 5 * 60_000) });
+    expect(calendarEventDecision(event(), [fathom])).toEqual({ action: "link", meetingId: "rec" });
+  });
+
+  test("a meeting answered Rescheduled opens again when its event moves, and stays closed when it does not", () => {
+    const moved = meeting({ status: "cancelled", answer: "rescheduled" });
+    expect(calendarEventDecision(event({ startAt: new Date(start.getTime() + 24 * HOUR), endAt: new Date(end.getTime() + 24 * HOUR) }), [moved]))
+      .toEqual({ action: "reopen", meetingId: "m1" });
+    expect(calendarEventDecision(event(), [moved]).action).toBe("none");
+    expect(calendarEventDecision(event({ startAt: new Date(start.getTime() + HOUR) }), [meeting({ status: "cancelled" })]).action).toBe("none");
+  });
+
   test("a linked Cal.com meeting stays Cal.com's: no update, and a cancelled event only unlinks", () => {
     const calcom = meeting({ provider: "calcom", startAt: new Date(start.getTime() + HOUR) });
     expect(calendarEventDecision(event(), [calcom]).action).toBe("none");

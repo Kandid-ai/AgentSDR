@@ -15,7 +15,7 @@ export type AgendaMeeting = {
   startAt: string;
   endAt: string;
   /** Where it came from: a Cal.com booking or a connected Google Calendar. */
-  provider: "calcom" | "google_calendar";
+  provider: "calcom" | "google_calendar" | "fathom";
   /** The calendar event's title, when it came from (or is linked to) one; else null. */
   title: string | null;
   /** The join link (Meet, Zoom, …) from the calendar event, when known. */

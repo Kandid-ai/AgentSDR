@@ -179,6 +179,13 @@ export type MeetingNotesSuggestedField = { key: string; name: string; value: str
 /** What has been applied from the notes: next-step ids, the stage, deal field keys. */
 export type MeetingNotesApplied = { tasks: string[]; stage: boolean; fields: string[] };
 
+/**
+ * The model's guess at "What happened in the meeting?" (one of
+ * MEETING_ANSWERS, src/lib/crm/meetingAnswerRules.ts): it preselects the
+ * answer form; a person confirms it. Never applied on its own.
+ */
+export type MeetingNotesSuggestedAnswer = { answer: string; why: string };
+
 /** call_recordings.ai_notes */
 export type MeetingNotes = {
   /** 2–4 sentences, plain. */
@@ -193,6 +200,8 @@ export type MeetingNotes = {
   nextSteps: MeetingNoteNextStep[];
   suggestedStage: MeetingNotesSuggestedStage | null;
   suggestedFields: MeetingNotesSuggestedField[];
+  /** Absent in notes written before answers existed. */
+  suggestedAnswer?: MeetingNotesSuggestedAnswer | null;
   applied: MeetingNotesApplied;
 };
 
@@ -245,6 +254,11 @@ export type MeetingLogEntry = {
   meetingId: string | null;
   outcome: "showed" | "no_show" | null;
   outcomeSource: "person" | "fathom" | null;
+  /** What a person said happened (MEETING_ANSWERS, src/lib/crm/meetingAnswerRules.ts); null before answers existed. */
+  answer: string | null;
+  answerNotes: string | null;
+  /** calendar 'ev:' and 'rec:' rows: whether it was ignored (Not linked). */
+  reviewState: string;
   meetingUrl: string | null;
   calendarUrl: string | null;
   recording: MeetingLogRecording | null;

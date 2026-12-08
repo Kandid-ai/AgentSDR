@@ -68,6 +68,10 @@ export type MeetingLogEntry = {
   meetingId: string | null;
   outcome: "showed" | "no_show" | null;
   outcomeSource: "person" | "fathom" | null;
+  /** What a person said happened (MEETING_ANSWERS); null before answers existed. */
+  answer: string | null;
+  answerNotes: string | null;
+  reviewState: string;
   meetingUrl: string | null;
   calendarUrl: string | null;
   recording: MeetingLogRecording | null;
@@ -234,6 +238,9 @@ export function parseMeetingLogEntry(value: unknown): MeetingLogEntry | null {
     meetingId: str(raw.meetingId),
     outcome: raw.outcome === "showed" || raw.outcome === "no_show" ? raw.outcome : null,
     outcomeSource: raw.outcomeSource === "fathom" || raw.outcomeSource === "person" ? raw.outcomeSource : null,
+    answer: str(raw.answer),
+    answerNotes: str(raw.answerNotes),
+    reviewState: str(raw.reviewState) ?? "none",
     meetingUrl: safeUrl(raw.meetingUrl),
     calendarUrl: safeUrl(raw.calendarUrl),
     recording: parseRecording(raw.recording),
@@ -397,6 +404,11 @@ export function logPath(id: string, suffix = ""): string {
 /** The raw calendar-event id of an 'ev:<uuid>' entry (for the older Ignore route), else null. */
 export function eventIdOf(entryId: string): string | null {
   return entryId.startsWith("ev:") ? entryId.slice(3) || null : null;
+}
+
+/** The raw recording id of a 'rec:<uuid>' entry (for the recording Ignore route), else null. */
+export function recordingIdOf(entryId: string): string | null {
+  return entryId.startsWith("rec:") ? entryId.slice(4) || null : null;
 }
 
 /* ---------- Linking to a lead ---------- */

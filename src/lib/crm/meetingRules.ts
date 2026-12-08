@@ -12,17 +12,11 @@ export const MEETING_STAGE_KEYS = {
   done: "meeting_done",
 } as const;
 
-export type MeetingOutcomeAnswer = "showed" | "no_show";
-
-/** The stage an answered "Did they show up?" moves the record to. */
-export function outcomeStageKey(outcome: MeetingOutcomeAnswer): string {
-  return outcome === "showed" ? MEETING_STAGE_KEYS.done : MEETING_STAGE_KEYS.noShow;
-}
 
 export type MeetingRow = {
   id: string;
   /** Where the meeting came from; absent = Cal.com. */
-  provider?: "calcom" | "google_calendar";
+  provider?: "calcom" | "google_calendar" | "fathom";
   providerBookingUid: string | null;
   status: "booked" | "cancelled";
   startAt: Date;

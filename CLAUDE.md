@@ -339,10 +339,19 @@ moves the stage to `meeting_booked` (reply drafted); a cancellation goes back
 to `meeting_requested`. A step with `timing = 'before_meeting'` is due that
 long before the open meeting starts (`stepTiming.ts`; skipped with no meeting
 or when its time has passed; re-timed by `rescheduleMeetingStepsInTransaction`).
-Once a meeting's end passes with no outcome, the record is in Action required
-as "Did they show up?" (`meeting_outcome` group); the answer moves it to
-`meeting_done` or `meeting_no_show`. Stage keys are looked up by key; an
-organization that removed one just keeps the meeting row.
+Once a meeting's end passes with no answer, the record is in Action required
+as "What happened in the meeting?" (`meeting_outcome` group) and in Meetings →
+Needs an answer. **Nothing about a finished meeting is assumed**
+(`docs/crm/meeting-answers-plan.md`): only a person answers, through
+`answerMeeting` (`src/lib/crm/meetingAnswer.ts`; the contract and the answer →
+stage table are in `meetingAnswerRules.ts`). The answers are No-show,
+Rescheduled, Not interested (close as lost), Not interested right now (Pre-demo,
+follow-up date), Interested not decided, Will install, and App installed
+(Onboarding; App installed then raises "Create WhatsApp group"). Each answer
+moves or closes the lead and adds its tasks and the person's next steps.
+"Rescheduled" closes the meeting until its calendar event moves (`reopen`).
+Stage keys are looked up by key, in the lead's own pipeline first; a no-show of
+a lead already further along keeps its stage.
 
 **Booking a time named in the thread** (`src/lib/crm/calendar.ts`,
 `calendar.server.ts`). With the Cal.com integration's API key and a booking
@@ -520,7 +529,7 @@ governing it; the same event on two calendars is one meeting. Historical
 (ended before connecting) only remembers the person. Unknown attendees wait
 in `review_state = 'pending'` (`/api/meetings/unmatched`, add-lead, ignore).
 A lead met only through a meeting (no reply, no stage) is put at Meeting
-Booked, or Meeting Done once it ended (`stageMeetingOnlyRecordInTransaction`
+Booked, even once it ended — the answer moves it (`stageMeetingOnlyRecordInTransaction`
 via `src/lib/crm/stageSet.ts`, the same no-reply stage write call-only
 records use, so hand-offs follow); a staged record keeps its stage.
 
@@ -537,14 +546,15 @@ each Fathom connection hourly (since last sync − 1 day), as does Sync now.
 outside invitees only (Fathom's `is_external` + member domains); the CRM
 meeting by a shared outside email within 30 min or the same call link, else
 the person (matching.ts) and their record; always one `call.recorded`
-crm_event (updated, never doubled) and `crm_meetings.recording_id`; not
-historical → "Did they show up?" answered showed (`answerMeetingOutcome`
-`source: 'fathom'`, forward-only) and open action items for our side become
-tasks (next day 10:00 org time, once per record + title). While Fathom is
-connected the outcome question waits 2 h after the end and reads "Did they
-show up? (no recording)" without a recording (`fathomWaitSql`,
-`actionGroups.server.ts`). Meetings and Fathom invitees fill a person's
-missing name (`fillMissingPersonNames`).
+crm_event (updated, never doubled) and `crm_meetings.recording_id`. A call on
+a lead that no booking or event stands for becomes a meeting of its own
+(`provider = 'fathom'`, not for history). A recording **never answers** the
+meeting and its action items never become tasks on their own: they, and the AI
+notes' `suggestedAnswer`, only prefill the answer form (`getMeetingAnswerContext`).
+Recordings with only our side on the invite (the lead joined by link) are
+listed in Meetings → Not linked to be linked or ignored
+(`call_recordings.review_state`). Meetings and Fathom invitees fill a
+person's missing name (`fillMissingPersonNames`).
 
 Every CRM draft reads the record's latest recorded meetings (≤ 3: Fathom's
 summary without its timestamp links, else the AI notes; ≤ 4k characters
@@ -566,8 +576,8 @@ id) with per-tab counts (`/api/meetings/log`). `logLinks.ts` links / unlinks
 cancels a Google meeting made from it and is refused once its outcome is
 answered; Cal.com bookings never move). `notes.ts`: on click ("Write notes" /
 "Rewrite notes") and by `scripts/generate-meeting-notes.ts`; automatically
-after a new recording or on link only with `MEETING_NOTES_AUTO=on` (off by
-default, for tokens; `PAUSE_MEETING_NOTES` stops it). Input is Fathom's
+after a new recording or on link, since they prefill the meeting's answer
+(`MEETING_NOTES_AUTO=off` or `PAUSE_MEETING_NOTES` stops that). Input is Fathom's
 summary and action items; the transcript (read once, ≤ 12k characters, in
 `transcript_text`) only for a call without a summary. Prompt `meetings/call-notes`, one structured call traced
 `meeting-call-notes`; `notesRules.ts` keeps only offered stages (forward /

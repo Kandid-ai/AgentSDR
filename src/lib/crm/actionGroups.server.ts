@@ -98,7 +98,8 @@ export function crmStuckDaysSql(r: Pick<CrmRecordColumns, "id"> & { stageEntered
 
 /**
  * A customer WhatsApp group is due (docs/crm/whatsapp-groups-plan.md): the
- * record is open, in the Demo done stage, with a demo that showed within
+ * record is open and reached App installed (the answer to its meeting, or a
+ * person moving it, docs/crm/meeting-answers-plan.md) within
  * WHATSAPP_GROUP_RECENT_DEMO_DAYS days, nobody (Do Not Contact) has said stop,
  * no group exists (or "no group" was chosen: a failed one does not count, so
  * it is asked for again), and the organization has a customer number that is
@@ -110,11 +111,9 @@ export function crmWhatsappGroupDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
   return sql`${r.id} in (select wg_record.id from crm_records wg_record
     join crm_subcategories wg_stage on wg_stage.id = wg_record.subcategory_id
     where wg_record.workflow_state <> 'closed'
-      and wg_stage.key = 'demo_done'
+      and wg_stage.key = 'app_installed'
+      and wg_record.stage_entered_at >= now() - make_interval(days => ${sql.raw(String(WHATSAPP_GROUP_RECENT_DEMO_DAYS))})
       and wg_record.person_id not in (select wg_policy.person_id from crm_person_contact_policies wg_policy where wg_policy.do_not_contact)
-      and wg_record.id in (select wg_meeting.crm_record_id from crm_meetings wg_meeting
-        where wg_meeting.outcome = 'showed'
-          and wg_meeting.start_at >= now() - make_interval(days => ${sql.raw(String(WHATSAPP_GROUP_RECENT_DEMO_DAYS))}))
       and wg_record.id not in (select wg_group.crm_record_id from crm_whatsapp_groups wg_group where wg_group.status <> 'failed')
       and wg_record.organization_id in (select wg_station.organization_id from calling_stations wg_station
         where wg_station.purpose = 'customer' and wg_station.status <> 'banned'))`;
@@ -137,9 +136,9 @@ export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
 }
 
 /**
- * The record has a meeting that is over (2 h over while Fathom is connected,
- * fathomWaitSql) and nobody has said whether they showed up (crm_meetings,
- * src/lib/crm/meetings.ts) — on a person's desk whatever the record is
+ * The record has a meeting that is over and nobody has said what happened
+ * (crm_meetings; docs/crm/meeting-answers-plan.md) — a recording does not
+ * answer it, only prefills the answer — on a person's desk whatever the record is
  * otherwise waiting on, unless it ended before the record was parked with
  * "Follow up later" (followUpParkedAtSql). crm_meetings is reached
  * through the record, which the caller scopes to the organization.
@@ -151,22 +150,8 @@ export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
 export function crmMeetingOutcomeDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
   return sql`${r.id} in (select due_meeting.crm_record_id from crm_meetings due_meeting
     where due_meeting.status = 'booked' and due_meeting.outcome is null
-      and due_meeting.end_at <= now() - ${fathomWaitSql(sql`due_meeting.organization_id`)}
+      and due_meeting.end_at <= now()
       and ${afterParkedSql(sql.raw("due_meeting.end_at"), sql.raw("due_meeting.crm_record_id"))})`;
-}
-
-/**
- * How long after its end a meeting waits before "Did they show up?" is
- * asked: 2 hours while the organization has an active Fathom connection (a
- * recording usually answers it first, src/lib/meetings/recordings.ts),
- * else none. Uncorrelated (`… in (select …)`), so an unqualified column
- * Drizzle prints still binds to the meeting.
- */
-export const FATHOM_OUTCOME_WAIT_HOURS = 2;
-export function fathomWaitSql(organizationId: SQLWrapper): SQL {
-  return sql`(case when ${organizationId} in (select fathom_connection.organization_id from member_connections fathom_connection
-      where fathom_connection.provider = 'fathom' and fathom_connection.status = 'active')
-    then interval '${sql.raw(String(FATHOM_OUTCOME_WAIT_HOURS))} hours' else interval '0 seconds' end)`;
 }
 
 /**

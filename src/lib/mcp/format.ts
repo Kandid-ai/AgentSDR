@@ -65,7 +65,7 @@ export const ACTION_GROUP_LABELS = {
   task: "Task due",
   stuck: "Stuck in stage",
   next_step: "Needs a next step",
-  meeting_outcome: "Did they show up?",
+  meeting_outcome: "What happened in the meeting?",
   whatsapp_group: "Create WhatsApp group",
   referral: "Referral to review",
   problem: "Error or failed",

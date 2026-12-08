@@ -232,22 +232,26 @@ export const SAME_MEETING_WINDOW_MS = 30 * 60 * 1000;
 
 export type LeadMeetingRow = {
   id: string;
-  provider: "calcom" | "google_calendar";
+  provider: "calcom" | "google_calendar" | "fathom";
   calendarEventId: string | null;
   status: "booked" | "cancelled";
   startAt: Date;
   endAt: Date;
   outcome: "showed" | "no_show" | null;
+  /** What a person said happened (meetingAnswerRules.ts); "rescheduled" closes the meeting until its event moves. */
+  answer?: string | null;
 };
 
 export type CalendarEventDecision =
   | { action: "none"; reason: string }
-  /** A Cal.com meeting at (about) this time: link it. Cal.com's webhook keeps governing it. */
+  /** A Cal.com meeting (or one made from a recording) at about this time: link it. Cal.com's webhook keeps governing its own. */
   | { action: "link"; meetingId: string }
   /** The Cal.com meeting this event was linked to: the event is gone (a Cal.com reschedule cancels it), so just unlink. */
   | { action: "unlink"; meetingId: string }
   | { action: "insert" }
   | { action: "update"; meetingId: string; startChanged: boolean }
+  /** A meeting answered "Rescheduled" whose event has now moved: open it again at the new time. */
+  | { action: "reopen"; meetingId: string }
   | { action: "cancel"; meetingId: string };
 
 /**
@@ -267,6 +271,9 @@ export function calendarEventDecision(
   }
   if (linked) {
     if (linked.provider === "calcom") return { action: "none", reason: "A Cal.com booking; Cal.com keeps it current" };
+    if (linked.status === "cancelled" && linked.answer === "rescheduled" && linked.startAt.getTime() !== event.startAt.getTime()) {
+      return { action: "reopen", meetingId: linked.id };
+    }
     if (linked.status === "cancelled") return { action: "none", reason: "That meeting was cancelled" };
     if (linked.outcome !== null) return { action: "none", reason: "That meeting is already answered" };
     if (linked.startAt.getTime() === event.startAt.getTime() && linked.endAt.getTime() === event.endAt.getTime()) {
@@ -275,7 +282,7 @@ export function calendarEventDecision(
     return { action: "update", meetingId: linked.id, startChanged: linked.startAt.getTime() !== event.startAt.getTime() };
   }
   const calcom = meetings
-    .filter((meeting) => meeting.provider === "calcom" && meeting.calendarEventId === null)
+    .filter((meeting) => meeting.provider !== "google_calendar" && meeting.calendarEventId === null)
     .filter((meeting) => Math.abs(meeting.startAt.getTime() - event.startAt.getTime()) <= SAME_MEETING_WINDOW_MS)
     .sort((a, b) => Number(b.status === "booked") - Number(a.status === "booked"))[0];
   if (calcom) return { action: "link", meetingId: calcom.id };

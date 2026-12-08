@@ -17,42 +17,35 @@ import "server-only";
  *   crm_meetings.recording_id is set, and the record's history gets one
  *   `call.recorded` event (title, when, share link, summary ≤ 4,000 chars,
  *   action items) — written once, never doubled, when re-processed.
- * - The matched meeting's unanswered "Did they show up?" is answered
- *   "showed" by Fathom, history included (answerMeetingOutcome,
- *   outcome_source 'fathom': Meeting Done and its hand-off follow).
- * - Not historical (it ended after Fathom was connected): open action items
- *   for our side become tasks, due
- *   10:00 the next day in the organization's time zone, once per (record,
- *   title).
+ * - A call on a lead that no booking or calendar event stands for (the lead
+ *   joined by link) becomes a meeting of its own (provider 'fathom'), so it
+ *   is asked about like any other.
+ * - Nothing is assumed from it (docs/crm/meeting-answers-plan.md): the
+ *   meeting waits in Needs an answer until a person says what happened
+ *   (src/lib/crm/meetingAnswer.ts); the summary and action items only
+ *   prefill that answer.
  *
  * Re-processing changes nothing that is already done. Runs inside the
  * organization's scope.
  */
-import { and, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { listOrgMembers } from "@/lib/auth/members";
 import { users } from "@/lib/auth/schema";
-import { channelRules } from "@/lib/channels/rules.server";
 import { appendCrmEvent } from "@/lib/crm/events";
-import { answerMeetingOutcome, stageMeetingOnlyRecordInTransaction } from "@/lib/crm/meetings";
+import { stageMeetingOnlyRecordInTransaction } from "@/lib/crm/meetings";
 import { findPersonCrmRecord, getOrCreateCrmRecordForCall, lockCrmRecord } from "@/lib/crm/records";
 import { CrmConflictError, CrmNotFoundError, withCrmTransaction } from "@/lib/crm/repository";
-import { crmEvents, crmMeetings, crmRecordTasks, crmRecords } from "@/lib/crm/schema";
-import { createRecordTask } from "@/lib/crm/tasks";
+import { crmEvents, crmMeetings, crmRecords } from "@/lib/crm/schema";
 import { people } from "@/lib/leads/schema";
-import { StaleCrmContextError } from "@/lib/crm/stateMachine";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import type { MemberConnection } from "./connections";
 import {
   CALL_RECORDED_EVENT,
   callRecordedEventData,
   isHistoricalRecording,
-  nextDayAtTen,
   pickRecordingMeeting,
   recordingEndedAt,
   recordingStartedAt,
-  recordingTaskTitle,
-  taskActionItems,
   type ParsedRecording,
   type RecordingMeetingCandidate,
 } from "./fathomRules";
@@ -60,7 +53,6 @@ import { fillMissingPersonNames, matchPersonForEmails } from "./matching";
 import { requestRecordingNotes, wantsNotesAfterProcessing } from "./notes";
 import { linkRecordingToCalendarEvent } from "./recordingEvents";
 import { readStoredNotes } from "./notesRules";
-import { internalDomainsFrom } from "./rules";
 import { calendarEvents, callRecordings, memberConnections } from "./schema";
 import type { EarlierMeetingView, RecordCallsResponse, RecordedCallView } from "./types";
 
@@ -200,23 +192,6 @@ async function meetingCandidates(recording: CallRecordingRow): Promise<Recording
   return [...byMeeting.values()].map(({ emails, ...candidate }) => ({ ...candidate, externalEmails: [...emails] }));
 }
 
-/** The org member with this email, for a task's assignee. */
-async function memberIdsByEmail(): Promise<{ byEmail: Map<string, string>; internalDomains: Set<string> }> {
-  const members = await listOrgMembers();
-  return {
-    byEmail: new Map(members.map((member) => [member.email.trim().toLowerCase(), member.userId])),
-    internalDomains: internalDomainsFrom(members.map((member) => member.email)),
-  };
-}
-
-async function organizationTimeZone(): Promise<string> {
-  try {
-    return (await channelRules("general")).timeZone ?? "UTC";
-  } catch {
-    return "UTC";
-  }
-}
-
 /** Processings running in this process: the webhook and a sync never work one recording at once here. */
 const running = new Set<string>();
 
@@ -317,8 +292,10 @@ async function processRecordingOnce(recordingId: string, now: Date): Promise<Rec
     const record = recordId ? await lockCrmRecord(tx, recordId) : null;
     const eventPersonId = record?.personId ?? personId;
     if (!eventPersonId) return null;
-    await writeRecordingOnLeadInTransaction(tx, recording, { record, personId: eventPersonId, meeting }, now);
-    return { recordId: record?.id ?? null, closed: record?.workflowState === "closed" };
+    // A call no booking or calendar event stands for (they joined by link) becomes a meeting of its own.
+    const target = meeting ?? (record && !recording.historical ? await recordingMeetingInTransaction(tx, recording, record, now) : null);
+    await writeRecordingOnLeadInTransaction(tx, recording, { record, personId: eventPersonId, meeting: target }, now);
+    return { recordId: record?.id ?? null };
   });
 
   if (!linked) {
@@ -326,21 +303,50 @@ async function processRecordingOnce(recordingId: string, now: Date): Promise<Rec
     return "unmatched";
   }
 
-  // 4. A recording proves the meeting took place: an unanswered "Did they
-  // show up?" is answered whenever the call was recorded (history too — an
-  // open question is still open). Action items become tasks only for calls
-  // after Fathom was connected; older ones stay on the history.
-  if (linked.recordId && meeting && !meeting.cancelled) {
-    await answerShowedIfOpen(linked.recordId, meeting.meetingId, now);
-  }
-  if (!recording.historical && linked.recordId && !linked.closed) {
-    await createActionItemTasks(linked.recordId, recording, now);
-  }
   await markProcessed(recording.id);
   return "matched";
 }
 
 type LeadRecord = Awaited<ReturnType<typeof lockCrmRecord>>;
+
+/**
+ * The meeting a recorded call is, when nothing else stands for it: the one
+ * made from this recording before (re-processing), else a new one (provider
+ * 'fathom', the call's own times) — open, so a person is asked what happened.
+ * None for a closed lead. In the caller's transaction.
+ */
+async function recordingMeetingInTransaction(
+  tx: Parameters<Parameters<typeof withCrmTransaction>[0]>[0],
+  recording: CallRecordingRow,
+  record: NonNullable<LeadRecord>,
+  now: Date,
+): Promise<{ meetingId: string; calendarEventId: string | null } | null> {
+  const [existing] = await tx
+    .select({ id: crmMeetings.id, calendarEventId: crmMeetings.calendarEventId })
+    .from(crmMeetings)
+    .where(and(inOrg(crmMeetings), eq(crmMeetings.crmRecordId, record.id), eq(crmMeetings.recordingId, recording.id)))
+    .limit(1);
+  if (existing) return { meetingId: existing.id, calendarEventId: existing.calendarEventId };
+  if (record.workflowState === "closed") return null;
+  const startAt = recordingStartedAt(recording) ?? now;
+  const ended = recordingEndedAt(recording);
+  const endAt = ended && ended.getTime() >= startAt.getTime() ? ended : startAt;
+  const [created] = await tx
+    .insert(crmMeetings)
+    .values({
+      organizationId: currentOrganizationId(),
+      crmRecordId: record.id,
+      personId: record.personId,
+      provider: "fathom",
+      status: "booked",
+      startAt,
+      endAt,
+      bookedAt: now,
+      recordingId: recording.id,
+    })
+    .returning({ id: crmMeetings.id });
+  return { meetingId: created.id, calendarEventId: null };
+}
 
 /**
  * Links the recording to its lead (person, record, meeting, event), points
@@ -417,10 +423,10 @@ async function writeRecordingOnLeadInTransaction(
 
 /**
  * A person linked the meeting to a lead from the meetings log
- * (logLinks.ts): the recording joins that record (and the meeting, when the
- * meeting has one), the call goes on the record's history once, an open
- * "Did they show up?" is answered by Fathom, and — for a call after Fathom
- * was connected — our open action items become tasks. Idempotent.
+ * (logLinks.ts): the recording joins that record and its meeting — one made
+ * from the recording when the call had none — and the call goes on the
+ * record's history once. The meeting then waits for a person to say what
+ * happened. Idempotent.
  */
 export async function linkRecordingToRecord(
   recordingId: string,
@@ -430,19 +436,30 @@ export async function linkRecordingToRecord(
 ): Promise<void> {
   const recording = await loadRecording(recordingId);
   if (!recording) throw new CrmNotFoundError("Call recording", recordingId);
-  const linked = await withCrmTransaction(async (tx) => {
+  await withCrmTransaction(async (tx) => {
     await tx
       .select({ id: callRecordings.id })
       .from(callRecordings)
       .where(and(inOrg(callRecordings), eq(callRecordings.id, recording.id)))
       .for("update");
     const record = await lockCrmRecord(tx, recordId);
-    await writeRecordingOnLeadInTransaction(tx, recording, { record, personId: record.personId, meeting }, now);
-    return { closed: record.workflowState === "closed" };
+    // Linked by hand: a call with no meeting of its own gets one, history or not — the person is about to answer it.
+    const target = meeting ?? (await recordingMeetingInTransaction(tx, recording, record, now));
+    await writeRecordingOnLeadInTransaction(tx, recording, { record, personId: record.personId, meeting: target }, now);
   });
-  if (meeting && !meeting.cancelled) await answerShowedIfOpen(recordId, meeting.meetingId, now);
-  if (!recording.historical && !linked.closed) await createActionItemTasks(recordId, recording, now);
   await markProcessed(recording.id);
+}
+
+/**
+ * "Ignore" on a recording in Meetings → Not linked: a call nobody will link
+ * (a team call). Only one with no lead; 404 for another organization's.
+ */
+export async function ignoreRecording(recordingId: string): Promise<void> {
+  const recording = await loadRecording(recordingId);
+  if (!recording) throw new CrmNotFoundError("Call recording", recordingId);
+  if (recording.crmRecordId) throw new CrmConflictError("This call is linked to a lead; unlink it first");
+  await db.update(callRecordings).set({ reviewState: "ignored", updatedAt: new Date() })
+    .where(and(inOrg(callRecordings), eq(callRecordings.id, recording.id)));
 }
 
 /**
@@ -469,58 +486,6 @@ export async function unlinkRecording(recordingId: string, calendarEventId: stri
       })
       .where(and(inOrg(callRecordings), eq(callRecordings.id, recordingId)));
   });
-}
-
-/** "Did they show up?" → showed, by Fathom — only while nobody has answered and the meeting has started. */
-async function answerShowedIfOpen(recordId: string, meetingId: string, now: Date): Promise<void> {
-  const [meeting] = await db
-    .select({ outcome: crmMeetings.outcome, status: crmMeetings.status, startAt: crmMeetings.startAt })
-    .from(crmMeetings)
-    .where(and(inOrg(crmMeetings), eq(crmMeetings.id, meetingId)))
-    .limit(1);
-  if (!meeting || meeting.outcome || meeting.status !== "booked" || meeting.startAt.getTime() > now.getTime()) return;
-  try {
-    const result = await answerMeetingOutcome({ recordId, meetingId, outcome: "showed", actorName: ACTOR, source: "fathom" });
-    if (!result.stageMoved && result.stageNote) console.info(`[fathom] record ${recordId}: ${result.stageNote}`);
-  } catch (error) {
-    // Someone answered first, or it was cancelled meanwhile: theirs stands.
-    if (error instanceof CrmConflictError || error instanceof StaleCrmContextError) return;
-    throw error;
-  }
-}
-
-/** Open action items for our side → tasks on the record, once per (record, title). */
-async function createActionItemTasks(recordId: string, recording: CallRecordingRow, now: Date): Promise<number> {
-  if (!recording.actionItems.length) return 0;
-  const { byEmail, internalDomains } = await memberIdsByEmail();
-  const items = taskActionItems(recording.actionItems, internalDomains);
-  if (!items.length) return 0;
-  const titles = [...new Set(items.map((item) => recordingTaskTitle(item.description)))];
-  const existing = await db
-    .select({ title: crmRecordTasks.title })
-    .from(crmRecordTasks)
-    .where(and(inOrg(crmRecordTasks), eq(crmRecordTasks.crmRecordId, recordId), inArray(crmRecordTasks.title, titles)));
-  const taken = new Set(existing.map((row) => row.title));
-  const dueAt = nextDayAtTen(await organizationTimeZone(), now);
-  let created = 0;
-  for (const item of items) {
-    const title = recordingTaskTitle(item.description);
-    if (!title || taken.has(title)) continue;
-    taken.add(title);
-    const assigneeUserId = item.assigneeEmail ? byEmail.get(item.assigneeEmail) : undefined;
-    try {
-      await createRecordTask(
-        recordId,
-        { title, dueAt, notes: item.playbackUrl ?? recording.shareUrl ?? recording.url ?? null, assigneeUserId },
-        { actorType: "integration", actorRef: ACTOR },
-      );
-      created++;
-    } catch (error) {
-      if (error instanceof CrmConflictError) return created; // The record closed meanwhile.
-      console.warn(`[fathom] record ${recordId}: task "${title}" not created: ${errorMessage(error)}`);
-    }
-  }
-  return created;
 }
 
 // --- the record page ----------------------------------------------------------------

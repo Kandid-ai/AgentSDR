@@ -165,11 +165,6 @@ export function relativeToday(startAt: string, endAt: string, now: Date): string
   return null;
 }
 
-/** "(no recording)" applies when Fathom is connected and the meeting has no recording. */
-export function lacksRecording(meeting: { recordingId: string | null; recordingUrl: string | null }, fathomConnected: boolean): boolean {
-  return fathomConnected && !meeting.recordingId && !meeting.recordingUrl;
-}
-
 /* ---------- Not in the CRM yet ---------- */
 
 export type UnmatchedMeeting = {

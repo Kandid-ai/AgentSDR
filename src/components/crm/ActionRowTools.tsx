@@ -13,6 +13,7 @@ import {
   RiCloseCircleLine,
   RiDeleteBinLine,
   RiErrorWarningLine,
+  RiQuestionAnswerLine,
   RiRefreshLine,
   RiSaveLine,
   RiSendPlaneLine,
@@ -29,6 +30,7 @@ import { followUpNoteError, FOLLOW_UP_NOTE_MAX } from "@/lib/crm/followUpNote";
 import { daysBetween, followUpDateError, followUpDueIn, followUpDueOn, FOLLOW_UP_PRESETS, MAX_FOLLOW_UP_DAYS, toDateInputValue } from "@/lib/crm/followUpDate";
 import { describeMeetingAction, type CrmDraftMeetingAction } from "@/lib/crm/calendar";
 import { CRM_CLOSE_OUTCOMES, CRM_CLOSE_OUTCOME_LABELS, CRM_CLOSE_REASONS, CRM_CLOSE_REASON_MAX_LENGTH, type CrmCloseOutcome } from "@/lib/crm/closeReasons";
+import { MeetingAnswerDialog } from "@/components/meetings/MeetingAnswerDialog";
 import { asList, asObject, CATEGORY_COLOR, categoryColor, formatDate } from "./crm-utils";
 
 type Data = Record<string, unknown>;
@@ -436,35 +438,30 @@ export function DraftMeetingChip({ draft, busy, onMutate }: { draft: Record<stri
   );
 }
 
-export type MeetingOutcome = "showed" | "no_show";
-
-/** The two answers to "Did they show up?"; the caller posts them and refreshes. */
-export function MeetingOutcomeButtons({ busy, onAnswer, className }: { busy: boolean; onAnswer: (outcome: MeetingOutcome) => void; className?: string }) {
+/** "What happened?": opens the answer dialog for a meeting that has ended. */
+export function MeetingOutcomeButtons({ busy, onAnswer, className }: { busy: boolean; onAnswer: () => void; className?: string }) {
   return (
     <div data-row-tools className={cn("flex shrink-0 items-center gap-1.5", className)}>
-      <button type="button" className={cn(primaryButtonClass, "h-8")} disabled={busy} onClick={() => onAnswer("showed")}><RiCheckLine className="size-4" aria-hidden="true" />Showed up</button>
-      <button type="button" className={cn(secondaryButtonClass, "h-8")} disabled={busy} onClick={() => onAnswer("no_show")}>No-show</button>
+      <button type="button" className={cn(primaryButtonClass, "h-8")} disabled={busy} onClick={onAnswer}><RiQuestionAnswerLine className="size-4" aria-hidden="true" />What happened?</button>
     </div>
   );
 }
 
-/** A row whose action is "Did they show up?": the meeting time and the two answers. */
-export function MeetingOutcomeTools({ recordId, meeting, busy, onMutate }: {
+/** A row whose action is "What happened in the meeting?": the meeting time and the button that opens the answer. */
+export function MeetingOutcomeTools({ recordId, meeting, busy, leadName, onDone }: {
   recordId: string;
   meeting: { id: string; startAt: string; endAt: string };
   busy: boolean;
-  onMutate: RowMutation;
+  leadName?: string | null;
+  /** The answer was saved: refresh the row. */
+  onDone?: () => void;
 }) {
-  const answer = (outcome: MeetingOutcome) => void onMutate(
-    `/records/${recordId}/meeting-outcome`,
-    { meetingId: meeting.id, outcome },
-    "POST",
-    outcome === "showed" ? "Marked as showed up" : "Marked as no-show",
-  );
+  const [open, setOpen] = useState(false);
   return (
     <div className="min-w-0 space-y-1.5">
       <p className="truncate text-label-sm text-text-strong-950" title={formatMeetingRange(meeting.startAt, meeting.endAt)}>Meeting {formatMeetingRange(meeting.startAt, meeting.endAt)}</p>
-      <MeetingOutcomeButtons busy={busy} onAnswer={answer} />
+      <MeetingOutcomeButtons busy={busy} onAnswer={() => setOpen(true)} />
+      {open && <MeetingAnswerDialog recordId={recordId} meetingId={meeting.id} leadName={leadName} open={open} onClose={() => setOpen(false)} onAnswered={() => onDone?.()} />}
     </div>
   );
 }

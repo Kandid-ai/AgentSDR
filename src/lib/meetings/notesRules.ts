@@ -8,7 +8,15 @@
  */
 import { wallTime, wallTimeToInstant } from "@/lib/scheduler/slots";
 import { parseDealFieldValue, type DealField, type DealFieldValue } from "@/lib/crm/dealFields";
-import type { MeetingNoteNextStep, MeetingNotes, MeetingNotesApplyRequest, MeetingNotesSuggestedField, MeetingNotesSuggestedStage } from "./types";
+import { MEETING_ANSWERS, isMeetingAnswer } from "@/lib/crm/meetingAnswerRules";
+import type {
+  MeetingNoteNextStep,
+  MeetingNotes,
+  MeetingNotesApplyRequest,
+  MeetingNotesSuggestedAnswer,
+  MeetingNotesSuggestedField,
+  MeetingNotesSuggestedStage,
+} from "./types";
 
 /** The transcript the model reads, at most (start and end kept). */
 /** Only for a call without a Fathom summary (notes.ts); kept small for tokens. */
@@ -126,7 +134,7 @@ export function meetingNotesJsonSchema(): Record<string, unknown> {
   return {
     type: "object",
     additionalProperties: false,
-    required: ["summary", "needs", "objections", "pricing", "promises", "decisionMakers", "sentiment", "nextSteps", "suggestedStage", "suggestedFields"],
+    required: ["summary", "needs", "objections", "pricing", "promises", "decisionMakers", "sentiment", "nextSteps", "suggestedStage", "suggestedFields", "suggestedAnswer"],
     properties: {
       summary: { type: "string", description: "2–4 plain sentences: what the call was about and where it landed." },
       needs: { ...stringArray, description: "What they need or want, in their terms." },
@@ -157,6 +165,15 @@ export function meetingNotesJsonSchema(): Record<string, unknown> {
         properties: {
           subcategoryId: { type: "string", description: "One of the ids in stageOptions, exactly." },
           why: { type: "string" },
+        },
+      },
+      suggestedAnswer: {
+        type: ["object", "null"],
+        additionalProperties: false,
+        required: ["answer", "why"],
+        properties: {
+          answer: { type: "string", enum: [...MEETING_ANSWERS], description: "What happened in the meeting." },
+          why: { type: "string", description: "The moment of the call that shows it." },
         },
       },
       suggestedFields: {
@@ -234,6 +251,13 @@ function nextSteps(value: unknown): MeetingNoteNextStep[] {
   return out;
 }
 
+/** One of the meeting answers, or nothing. */
+function suggestedAnswer(value: unknown): MeetingNotesSuggestedAnswer | null {
+  const answer = asRecord(value);
+  if (!answer || !isMeetingAnswer(answer.answer)) return null;
+  return { answer: answer.answer, why: typeof answer.why === "string" ? answer.why.trim().slice(0, NOTES_ITEM_MAX) : "" };
+}
+
 function suggestedStage(value: unknown, options: readonly NotesStageOption[]): MeetingNotesSuggestedStage | null {
   const stage = asRecord(value);
   const id = typeof stage?.subcategoryId === "string" ? stage.subcategoryId.trim() : "";
@@ -286,6 +310,7 @@ export function validateMeetingNotes(raw: Record<string, unknown>, context: Note
     nextSteps: nextSteps(raw.nextSteps),
     suggestedStage: suggestedStage(raw.suggestedStage, context.stageOptions),
     suggestedFields: suggestedFields(raw.suggestedFields, context),
+    suggestedAnswer: suggestedAnswer(raw.suggestedAnswer),
     applied: { tasks: [], stage: false, fields: [] },
   };
 }
@@ -306,6 +331,7 @@ export function readStoredNotes(value: unknown): MeetingNotes | null {
     nextSteps: Array.isArray(notes.nextSteps) ? (notes.nextSteps as MeetingNoteNextStep[]) : [],
     suggestedStage: (asRecord(notes.suggestedStage) as MeetingNotesSuggestedStage | null) ?? null,
     suggestedFields: Array.isArray(notes.suggestedFields) ? (notes.suggestedFields as MeetingNotesSuggestedField[]) : [],
+    suggestedAnswer: suggestedAnswer(notes.suggestedAnswer),
     applied: {
       tasks: Array.isArray(applied?.tasks) ? applied.tasks.filter((item): item is string => typeof item === "string") : [],
       stage: applied?.stage === true,

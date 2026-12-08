@@ -12,7 +12,7 @@ export type MeetingConnectionsState = {
 
 /**
  * Which meeting integrations the team has connected (GET /api/meetings/connections),
- * for the "(no recording)" label and the empty states. A failure reads as
+ * for the empty states. A failure reads as
  * nothing connected; the screens still work. `enabled` false skips the
  * request (the answer is then "not loaded").
  */

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bookedDecision, bookingMovesStage, bookingNote, cancelledMeetingId, outcomeStageKey, type MeetingRow } from "./meetingRules";
+import { bookedDecision, bookingMovesStage, bookingNote, cancelledMeetingId, type MeetingRow } from "./meetingRules";
 
 const NOW = new Date("2026-11-14T10:00:00Z");
 const HOUR = 3_600_000;
@@ -95,11 +95,6 @@ describe("bookingMovesStage", () => {
     expect(bookingMovesStage({ categoryKey: "customer", subcategoryId: null, stageRank: null }, target)).toBe(false);
     expect(bookingMovesStage({ categoryKey: "interested", subcategoryId: "x", stageRank: 10 }, { id: "booked", stageRank: null })).toBe(false);
   });
-});
-
-test("an answer's stage", () => {
-  expect(outcomeStageKey("showed")).toBe("meeting_done");
-  expect(outcomeStageKey("no_show")).toBe("meeting_no_show");
 });
 
 test("a booking's note names where it came from", () => {

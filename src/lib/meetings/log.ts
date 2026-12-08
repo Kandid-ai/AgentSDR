@@ -24,7 +24,6 @@ import "server-only";
  */
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { fathomWaitSql } from "@/lib/crm/actionGroups.server";
 import { CrmNotFoundError } from "@/lib/crm/repository";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { encodeMeetingLogCursor, MEETING_LOG_PAGE_SIZE, type MeetingEntryRef, type MeetingLogQuery } from "./logRules";
@@ -61,6 +60,9 @@ type LogRow = {
   meeting_id: string | null;
   outcome: string | null;
   outcome_source: string | null;
+  answer: string | null;
+  answer_notes: string | null;
+  review_state: string | null;
   ev_meeting_url: string | null;
   html_link: string | null;
   rec_id: string | null;
@@ -129,7 +131,9 @@ entries as (
   left join crm_meetings m on m.id = ev.crm_meeting_id and m.organization_id = ${org}
   union all
   select 'mt:' || m.id::text, 'mt', null::uuid, null::uuid,
-    m.start_at, m.end_at, null::text, m.provider, m.status,
+    m.start_at, m.end_at,
+    (select mr.title from call_recordings mr where mr.organization_id = ${org} and mr.id = m.recording_id),
+    m.provider, m.status,
     false, m.person_id, m.crm_record_id, m.id,
     null::uuid, 'none', array[]::uuid[], array[]::uuid[], ''
   from crm_meetings m
@@ -143,13 +147,14 @@ entries as (
     coalesce(r.recording_end_at, r.scheduled_end_at, r.recording_start_at, r.scheduled_start_at, r.created_at),
     r.title, 'fathom', 'booked',
     r.historical, r.person_id, r.crm_record_id, null::uuid,
-    r.connection_id, 'none', array[]::uuid[],
+    r.connection_id, r.review_state, array[]::uuid[],
     case when rc.user_id is null then array[]::uuid[] else array[rc.user_id] end,
     concat_ws(' ', r.title, r.invitees::text)
   from call_recordings r
   left join member_connections rc on rc.id = r.connection_id and rc.organization_id = ${org}
+  -- Every recording no calendar event or meeting stands for, internal-looking ones too:
+  -- a lead who joined by link is not on the invite (Not linked asks which lead; Ignore hides a team call).
   where r.organization_id = ${org} and r.calendar_event_id is null and r.crm_meeting_id is null
-    and cardinality(r.external_emails) > 0
 ),
 x as (
   select en.*,
@@ -193,7 +198,7 @@ const ENTRY_COLUMNS = sql`
   cn.user_id as conn_user_id, u.name as conn_user_name, u.email as conn_user_email,
   lr.id as lead_record_id, lr.person_id as lead_person_id, lr.owner_user_id,
   co.name as company_name, co.domain as company_domain, st.name as stage_name, pl.name as pipeline_name,
-  m.id as meeting_id, m.outcome, m.outcome_source,
+  m.id as meeting_id, m.outcome, m.outcome_source, m.answer, m.answer_notes, x.review_state,
   ev.meeting_url as ev_meeting_url, ev.html_link,
   rec.id as rec_id, rec.share_url as rec_share_url, rec.url as rec_url, rec.meeting_url as rec_meeting_url,
   rec.summary_markdown as rec_summary, rec.action_items as rec_action_items, rec.invitees as rec_invitees,
@@ -209,8 +214,7 @@ function tabCondition(tab: MeetingLogTab, now: string): SQL {
     case "unlinked":
       return sql`(x.lead_record_id is null and x.review_state <> 'ignored')`;
     case "needs_answer":
-      return sql`(m.status = 'booked' and m.outcome is null and lr.workflow_state <> 'closed'
-        and m.end_at <= ${at} - ${fathomWaitSql(sql`m.organization_id`)})`;
+      return sql`(m.status = 'booked' and m.outcome is null and lr.workflow_state <> 'closed' and m.end_at <= ${at})`;
   }
 }
 
@@ -294,6 +298,9 @@ function toEntry(row: LogRow): MeetingLogEntry {
     meetingId: row.meeting_id,
     outcome: row.outcome === "showed" || row.outcome === "no_show" ? row.outcome : null,
     outcomeSource: row.outcome_source === "person" || row.outcome_source === "fathom" ? row.outcome_source : null,
+    answer: row.answer,
+    answerNotes: row.answer_notes,
+    reviewState: row.review_state ?? "none",
     meetingUrl: row.ev_meeting_url ?? row.rec_meeting_url,
     calendarUrl: row.html_link,
     recording: row.rec_id

@@ -157,6 +157,8 @@ export const callRecordings = pgTable(
     crmMeetingId: uuid("crm_meeting_id").references((): AnyPgColumn => crmMeetings.id, { onDelete: "set null" }),
     calendarEventId: uuid("calendar_event_id").references(() => calendarEvents.id, { onDelete: "set null" }),
     historical: boolean("historical").notNull().default(false),
+    /** 'ignored': nobody will link it (an internal call); off Meetings → Not linked. scripts/add-meeting-answers.ts. */
+    reviewState: text("review_state").notNull().default("none").$type<"none" | "ignored">(),
     processedAt: timestamp("processed_at", { withTimezone: true }),
     /**
      * AI notes of the call (notes.ts; docs/crm/meetings-log-plan.md).
@@ -178,6 +180,7 @@ export const callRecordings = pgTable(
   (table) => [
     uniqueIndex("call_recordings_org_provider_recording_uq").on(table.organizationId, table.provider, table.providerRecordingId),
     check("call_recordings_provider_chk", sql`${table.provider} IN ('fathom')`),
+    check("call_recordings_review_state_chk", sql`${table.reviewState} IN ('none', 'ignored')`),
     check("call_recordings_ai_notes_status_chk", sql`${table.aiNotesStatus} IS NULL OR ${table.aiNotesStatus} IN ('pending', 'ready', 'failed', 'skipped')`),
     check("call_recordings_ai_notes_object_chk", sql`${table.aiNotes} IS NULL OR jsonb_typeof(${table.aiNotes}) = 'object'`),
     index("call_recordings_org_event_idx").on(table.organizationId, table.calendarEventId).where(sql`${table.calendarEventId} IS NOT NULL`),

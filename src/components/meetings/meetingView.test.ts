@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   groupUpcoming,
-  lacksRecording,
   matchesMeetingFilters,
   meetingTitle,
   parseMeetingItem,
@@ -85,12 +84,6 @@ describe("tabs and grouping", () => {
   test("title falls back to the lead", () => {
     expect(meetingTitle({ title: null, personName: "Ada" })).toBe("Meeting with Ada");
     expect(meetingTitle({ title: "Demo", personName: "Ada" })).toBe("Demo");
-  });
-
-  test("(no recording) only while Fathom is connected", () => {
-    expect(lacksRecording({ recordingId: null, recordingUrl: null }, true)).toBe(true);
-    expect(lacksRecording({ recordingId: null, recordingUrl: null }, false)).toBe(false);
-    expect(lacksRecording({ recordingId: "r", recordingUrl: null }, true)).toBe(false);
   });
 });
 

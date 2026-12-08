@@ -17,8 +17,10 @@ import "server-only";
  * When: in the background after a new (not historical) recording is
  * processed (recordings.ts), when a meeting is linked to a lead and its notes
  * were written without that lead (log links), on "Regenerate", and by
- * scripts/generate-meeting-notes.ts. The two automatic triggers run only with
- * MEETING_NOTES_AUTO=on (off by default: notes on click, for tokens). Background
+ * scripts/generate-meeting-notes.ts. They prefill the answer to "What
+ * happened in the meeting?" (docs/crm/meeting-answers-plan.md), so the two
+ * automatic triggers run by default; MEETING_NOTES_AUTO=off or
+ * PAUSE_MEETING_NOTES=true stops them (notes on click only). Background
  * work runs one at a time per process and never fails its caller.
  *
  * Applying: our own next steps become tasks (createRecordTask, due today +
@@ -35,9 +37,8 @@ import { channelRules } from "@/lib/channels/rules.server";
 import { withoutQuotedHistory } from "@/lib/crm/context";
 import { CrmConfigurationValidationError } from "@/lib/crm/categories";
 import { listDealFields, setRecordFieldValues } from "@/lib/crm/dealFields.server";
-import { changeRecordStage, moveRecordToPipeline } from "@/lib/crm/operations";
-import { lockCrmRecord, findPersonCrmRecord } from "@/lib/crm/records";
-import { CrmConflictError, CrmNotFoundError, withCrmTransaction } from "@/lib/crm/repository";
+import { findPersonCrmRecord } from "@/lib/crm/records";
+import { CrmConflictError, CrmNotFoundError } from "@/lib/crm/repository";
 import {
   crmConversationMessages,
   crmConversations,
@@ -45,9 +46,8 @@ import {
   crmRecords,
   crmRecordTasks,
   crmSubcategories,
-  type CrmCategoryKey,
 } from "@/lib/crm/schema";
-import { setStageWithoutReplyInTransaction } from "@/lib/crm/stageSet";
+import { moveRecordToStageAsPerson } from "@/lib/crm/personStageMove";
 import { createRecordTask } from "@/lib/crm/tasks";
 import { companies, people } from "@/lib/leads/schema";
 import { getPrompt, getPromptTemplate } from "@/lib/observability/langfuse";
@@ -381,13 +381,13 @@ let backgroundChain: Promise<void> = Promise.resolve();
 const backgroundQueued = new Set<string>();
 
 /**
- * Notes are written on click by default (tokens): the automatic writing after
- * a new recording or a link runs only with MEETING_NOTES_AUTO=on, and
- * PAUSE_MEETING_NOTES=true stops it even then. "Write notes" / "Rewrite
- * notes" (the notes route) and the backfill script always run.
+ * Notes are written automatically after a new recording or a link — they
+ * prefill the meeting's answer — unless MEETING_NOTES_AUTO=off or
+ * PAUSE_MEETING_NOTES=true. "Write notes" / "Rewrite notes" (the notes
+ * route) and the backfill script always run.
  */
 export function meetingNotesPaused(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.MEETING_NOTES_AUTO !== "on" || env.PAUSE_MEETING_NOTES === "true";
+  return env.MEETING_NOTES_AUTO === "off" || env.PAUSE_MEETING_NOTES === "true";
 }
 
 /**
@@ -423,12 +423,12 @@ export function wantsNotesAfterProcessing(recording: Pick<RecordingRow, "histori
 }
 
 /**
- * After a link: notes written (or being written, or left pending by a
- * restart) for no lead, or for another one, are written again with this
- * lead's context. A recording never given notes waits for the backfill.
+ * After a person links a call to a lead: notes never written are written now
+ * (the person is about to say what happened), and notes written for no lead,
+ * or for another one, are written again with this lead's context.
  */
 export function wantsNotesAfterLink(recording: Pick<RecordingRow, "aiNotesStatus" | "aiNotesRecordId">, recordId: string): boolean {
-  if (recording.aiNotesStatus === null) return false;
+  if (recording.aiNotesStatus === null) return true;
   return recording.aiNotesRecordId !== recordId;
 }
 
@@ -447,39 +447,7 @@ async function applyStage(recordId: string, stage: MeetingNotesSuggestedStage, c
     throw new CrmConflictError(`The lead has moved since the call; ${stage.name} would move it backwards`);
   }
   const note = truncateText(`After the call${callTitle ? ` "${callTitle}"` : ""}: ${stage.why || `moved to ${stage.name}`}`, 2_000);
-  if (target.pipelineId !== record.pipelineId) {
-    await moveRecordToPipeline({ recordId, targetSubcategoryId: target.id, expectedContextVersion: record.contextVersion, note, actorRef: actor.actorRef });
-    return;
-  }
-  if (record.latestInboundMessageId) {
-    await changeRecordStage({
-      recordId,
-      categoryKey: target.categoryKey as CrmCategoryKey,
-      subcategoryId: target.id,
-      expectedContextVersion: record.contextVersion,
-      next: "follow_up",
-      note,
-      actorRef: actor.actorRef,
-    });
-    return;
-  }
-  // A lead met only through meetings or calls: no reply to continue from.
-  await withCrmTransaction(async (tx) => {
-    const locked = await lockCrmRecord(tx, recordId);
-    await setStageWithoutReplyInTransaction(tx, locked, {
-      categoryKey: target.categoryKey as CrmCategoryKey,
-      subcategoryId: target.id,
-      doNotContact: false,
-      source: "human",
-      actorType: "authenticated_operator",
-      actorRef: actor.actorRef,
-      reason: note,
-      doNotContactReason: "",
-      eventMeta: { via: "meeting_notes" },
-      interruptReason: "stage_set_from_meeting_notes",
-      workflowReason: note,
-    });
-  });
+  await moveRecordToStageAsPerson(recordId, target, { note, actorRef: actor.actorRef, via: "meeting_notes", interruptReason: "stage_set_from_meeting_notes" });
 }
 
 async function saveApplied(recordingId: string, done: { tasks: string[]; stage: boolean; fields: string[] }): Promise<void> {

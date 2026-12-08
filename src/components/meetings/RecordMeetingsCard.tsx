@@ -8,13 +8,13 @@ import { Frame, FrameHeader, FramePanel } from "@/components/analytics/kit/Frame
 import { formatMeetingRange, MeetingOutcomeButtons } from "@/components/crm/ActionRowTools";
 import { crmFetch, formatDate } from "@/components/crm/crm-utils";
 import { cn } from "@/utils/cn";
+import { MeetingAnswerDialog, meetingAnswerSummary } from "./MeetingAnswerDialog";
 import { MeetingLinks, MeetingOutcomeChip, MeetingSourceIcon } from "./MeetingBits";
 import { MeetingNotesView } from "./MeetingNotesView";
 import { NO_NOTES, notesStateOf, parseRecordingNotesMap, type NotesState } from "./meetingLog";
 import { fetchLogEntry } from "./meetingLogApi";
 import { parseRecordCalls, safeUrl, type EarlierMeetingItem, type RecordedCallItem } from "./meetingView";
 import { ActionItemsList, Collapsible, FathomSummary } from "./RecordingParts";
-import { useMeetingConnections } from "./useMeetingConnections";
 
 type Data = Record<string, unknown>;
 /** The record page's action runner: resolves false when it failed. */
@@ -22,13 +22,16 @@ type RecordAction = (path: string, body?: Data, method?: string, success?: strin
 
 type RecordMeeting = {
   id: string;
-  provider: "calcom" | "google_calendar";
+  provider: "calcom" | "google_calendar" | "fathom";
   status: "booked" | "cancelled";
   startAt: string;
   endAt: string;
   outcome: "showed" | "no_show" | null;
   outcomeBy: string | null;
   outcomeSource: "person" | "fathom" | null;
+  /** What a person said happened (meetingAnswerRules); read when the record's meetings carry it. */
+  answer: string | null;
+  answerNotes: string | null;
   title: string | null;
   meetingUrl: string | null;
   calendarUrl: string | null;
@@ -46,13 +49,15 @@ function parseRecordMeetings(list: Data[]): RecordMeeting[] {
     if (!id || !startAt || Number.isNaN(new Date(startAt).getTime())) return [];
     return [{
       id,
-      provider: raw.provider === "google_calendar" ? "google_calendar" : "calcom",
+      provider: raw.provider === "google_calendar" || raw.provider === "fathom" ? raw.provider : "calcom",
       status: raw.status === "cancelled" ? "cancelled" : "booked",
       startAt,
       endAt: text(raw.endAt) ?? startAt,
       outcome: raw.outcome === "showed" || raw.outcome === "no_show" ? raw.outcome : null,
       outcomeBy: text(raw.outcomeBy),
       outcomeSource: raw.outcomeSource === "fathom" || raw.outcomeSource === "person" ? raw.outcomeSource : null,
+      answer: text(raw.answer),
+      answerNotes: text(raw.answerNotes),
       title: text(raw.title),
       meetingUrl: safeUrl(raw.meetingUrl),
       calendarUrl: safeUrl(raw.calendarUrl),
@@ -64,21 +69,23 @@ function parseRecordMeetings(list: Data[]): RecordMeeting[] {
 
 /**
  * "Meetings & calls" on the record: the next meeting (Join), the meetings
- * before it with how they went ("Did they show up?" while unanswered), the
+ * before it with how they went ("What happened?" while unanswered), the
  * calls Fathom recorded (summary, action items, recording) and, folded, the
  * calendar meetings from before the calendar was connected. Hidden until
  * there is something to show.
  */
-export function RecordMeetingsCard({ recordId, meetings: rawMeetings, linkSentCount, linkFirstSentAt, onAction, onChanged }: {
+export function RecordMeetingsCard({ recordId, meetings: rawMeetings, linkSentCount, linkFirstSentAt, onChanged }: {
   recordId: string;
   meetings: Data[];
   linkSentCount: number;
   linkFirstSentAt: unknown;
-  onAction: RecordAction;
+  /** Unused now: an answer goes through the dialog; kept so callers need not change. */
+  onAction?: RecordAction;
   /** An AI-notes Apply changed the lead (stage, fields, tasks): reload it. */
   onChanged?: () => void;
 }) {
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [answerFor, setAnswerFor] = useState<string | null>(null);
+  const [answeredNote, setAnsweredNote] = useState<string | null>(null);
   const [now] = useState(() => Date.now());
   const [calls, setCalls] = useState<{ recordings: RecordedCallItem[]; earlierMeetings: EarlierMeetingItem[] } | null>(null);
   const [callsError, setCallsError] = useState(false);
@@ -116,16 +123,8 @@ export function RecordMeetingsCard({ recordId, meetings: rawMeetings, linkSentCo
     .sort((a, b) => a.startAt.localeCompare(b.startAt));
   const next = upcoming[0] ?? null;
   const others = meetings.filter((m) => m.id !== next?.id).sort((a, b) => b.startAt.localeCompare(a.startAt));
-  const needsAnswer = others.some((m) => m.status === "booked" && !m.outcome && new Date(m.endAt).getTime() <= now);
-  const { fathomConnected } = useMeetingConnections(needsAnswer);
 
   if (!meetings.length && !(linkSentCount > 0) && !recordings.length && !earlier.length) return null;
-
-  const answer = async (meetingId: string, outcome: "showed" | "no_show") => {
-    setBusyId(meetingId);
-    try { await onAction(`/records/${recordId}/meeting-outcome`, { meetingId, outcome }, "POST", outcome === "showed" ? "Marked as showed up" : "Marked as no-show"); }
-    finally { setBusyId(null); }
-  };
 
   const recordingUrlOf = (m: RecordMeeting) => m.recordingUrl ?? recordingByMeeting.get(m.id)?.shareUrl ?? null;
 
@@ -156,7 +155,6 @@ export function RecordMeetingsCard({ recordId, meetings: rawMeetings, linkSentCo
           const unanswered = !cancelled && !m.outcome && ended;
           const recordingUrl = recordingUrlOf(m);
           const byFathom = m.outcomeSource === "fathom";
-          const noRecording = fathomConnected && !m.recordingId && !recordingUrl && !recordingByMeeting.has(m.id);
           return (
             <div key={m.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               <div className="min-w-0">
@@ -167,18 +165,25 @@ export function RecordMeetingsCard({ recordId, meetings: rawMeetings, linkSentCo
                 <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-paragraph-xs text-text-sub-600">
                   {m.title && <span className="max-w-[16rem] truncate" title={m.title}>{m.title}</span>}
                   {!ended && !cancelled && <span>Booked</span>}
-                  {unanswered && <span>Did they show up?{noRecording && <span className="text-text-soft-400"> (no recording)</span>}</span>}
-                  {m.outcome && m.outcomeBy && !byFathom && <span className="text-text-soft-400">answered by {m.outcomeBy}</span>}
+                  {unanswered && <span>What happened in the meeting?</span>}
+                  {m.answerNotes && <span className="max-w-[24rem] truncate text-text-soft-400" title={m.answerNotes}>{m.answerNotes}</span>}
+                {m.outcome && m.outcomeBy && !byFathom && <span className="text-text-soft-400">answered by {m.outcomeBy}</span>}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {(cancelled || m.outcome) && <MeetingOutcomeChip outcome={m.outcome} cancelled={cancelled} byFathom={byFathom} />}
-                {unanswered && <MeetingOutcomeButtons busy={busyId === m.id} onAnswer={(value) => void answer(m.id, value)} />}
+                {(cancelled || m.outcome || m.answer) && <MeetingOutcomeChip outcome={m.outcome} answer={m.answer} cancelled={cancelled} byFathom={byFathom} />}
+                {unanswered && <MeetingOutcomeButtons busy={false} onAnswer={() => setAnswerFor(m.id)} />}
                 <MeetingLinks meetingUrl={m.meetingUrl} calendarUrl={m.calendarUrl} recordingUrl={recordingUrl} join={!ended && !cancelled} iconOnly />
               </div>
             </div>
           );
         })}
+
+        {answeredNote && (
+          <p role="status" className="flex items-center gap-1.5 px-4 py-2 text-paragraph-xs text-success-dark">
+            <RiCheckLine className="size-3.5" aria-hidden="true" />{answeredNote}
+          </p>
+        )}
 
         {recordings.length > 0 && (
           <div>
@@ -210,6 +215,15 @@ export function RecordMeetingsCard({ recordId, meetings: rawMeetings, linkSentCo
           <p className="px-4 py-2 text-paragraph-xs text-text-soft-400">Recorded calls couldn&apos;t be loaded.</p>
         )}
       </FramePanel>
+      {answerFor && (
+        <MeetingAnswerDialog
+          recordId={recordId}
+          meetingId={answerFor}
+          open
+          onClose={() => setAnswerFor(null)}
+          onAnswered={(result) => { setAnsweredNote(meetingAnswerSummary(result)); onChanged?.(); }}
+        />
+      )}
     </Frame>
   );
 }

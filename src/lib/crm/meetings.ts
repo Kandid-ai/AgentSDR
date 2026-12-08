@@ -39,16 +39,14 @@ import {
   cancelledMeetingId,
   isOpenMeeting,
   MEETING_STAGE_KEYS,
-  outcomeStageKey,
-  type MeetingOutcomeAnswer,
   type MeetingRow,
   type MeetingSourceName,
 } from "./meetingRules";
 import { calendarEventDecision, type CalendarEventDecision } from "@/lib/meetings/rules";
 import { moveRecordStageInTransaction } from "./operations";
 import { findPeopleCrmRecord, lockCrmRecord, type CrmRecord } from "./records";
-import { CrmConflictError, CrmNotFoundError, type CrmExecutor, type CrmTransaction, withCrmTransaction } from "./repository";
-import { crmMeetings, crmRecords, crmSubcategories, type CrmCategoryKey, type CrmMeetingOutcomeSource, type CrmMeetingProvider } from "./schema";
+import { type CrmExecutor, type CrmTransaction, withCrmTransaction } from "./repository";
+import { crmMeetings, crmRecords, crmSubcategories, type CrmCategoryKey, type CrmMeetingProvider } from "./schema";
 import { setStageWithoutReplyInTransaction } from "./stageSet";
 import { rescheduleMeetingStepsInTransaction } from "./sequences";
 import type { StageMoveNext } from "./stageMove";
@@ -200,7 +198,7 @@ type MeetingSource = { via: MeetingSourceName; actorRef: string };
 const CALCOM: MeetingSource = { via: "Cal.com", actorRef: "Cal.com" };
 const GOOGLE_CALENDAR: MeetingSource = { via: "Google Calendar", actorRef: "Google Calendar" };
 
-type LeadMeeting = MeetingRow & { provider: CrmMeetingProvider; calendarEventId: string | null };
+type LeadMeeting = MeetingRow & { provider: CrmMeetingProvider; calendarEventId: string | null; answer: string | null };
 
 async function meetingsOf(tx: CrmTransaction, recordId: string): Promise<LeadMeeting[]> {
   return tx
@@ -213,6 +211,7 @@ async function meetingsOf(tx: CrmTransaction, recordId: string): Promise<LeadMee
       startAt: crmMeetings.startAt,
       endAt: crmMeetings.endAt,
       outcome: crmMeetings.outcome,
+      answer: crmMeetings.answer,
     })
     .from(crmMeetings)
     .where(and(inOrg(crmMeetings), eq(crmMeetings.crmRecordId, recordId)))
@@ -411,6 +410,14 @@ export async function applyCalendarEventToRecordInTransaction(
     case "update":
       await moveMeetingInTransaction(tx, record, { meetingId: decision.meetingId, startAt: event.startAt, endAt, startChanged: decision.startChanged });
       return { action: "update", meetingId: decision.meetingId, stageMoved: false };
+    case "reopen":
+      // Answered "Rescheduled", and now the event moved: the meeting is open again at its new time.
+      await tx
+        .update(crmMeetings)
+        .set({ status: "booked", cancelledAt: null, answer: null, updatedAt: now })
+        .where(and(inOrg(crmMeetings), eq(crmMeetings.id, decision.meetingId)));
+      await moveMeetingInTransaction(tx, record, { meetingId: decision.meetingId, startAt: event.startAt, endAt, startChanged: true });
+      return { action: "update", meetingId: decision.meetingId, stageMoved: false };
     case "cancel": {
       const { stageMoved } = await cancelMeetingInTransaction(tx, record, decision.meetingId, meetings, WEBHOOK_EVENT, GOOGLE_CALENDAR);
       return { action: "cancel", meetingId: decision.meetingId, stageMoved };
@@ -478,105 +485,10 @@ export async function openMeetingAheadInTransaction(tx: CrmTransaction, recordId
   return meeting ?? null;
 }
 
-// --- "Did they show up?" ---------------------------------------------------------
-
-export type MeetingOutcomeResult = {
-  meetingId: string;
-  outcome: MeetingOutcomeAnswer;
-  stageMoved: boolean;
-  /** Why the stage was left as it is, when it was. */
-  stageNote: string | null;
-};
-
 /**
- * "Did they show up?" is answered — by a person, or by a Fathom recording of
- * the call (src/lib/meetings/recordings.ts, `source: 'fathom'`). The meeting
- * keeps the answer (who gave it, and how), and the record moves to Meeting
- * Done or Meeting No-show with that stage's first message drafted; the
- * stage's hand-off follows. A record with no reply to continue from (a
- * meeting-only lead) gets the stage set instead (stageSet.ts). Skipped, not
- * failed, when the organization has no such stage or the CRM refuses the
- * move. A Fathom answer never moves a record back: one already past Meeting
- * Done (a second meeting with a pilot) keeps its stage.
- */
-export async function answerMeetingOutcome(input: {
-  recordId: string;
-  meetingId: string;
-  outcome: MeetingOutcomeAnswer;
-  actorName: string;
-  /** Who answered: a person (default) or a Fathom recording. */
-  source?: CrmMeetingOutcomeSource;
-}): Promise<MeetingOutcomeResult> {
-  const source = input.source ?? "person";
-  return withCrmTransaction(async (tx) => {
-    const record = await lockCrmRecord(tx, input.recordId);
-    const [meeting] = await tx
-      .select()
-      .from(crmMeetings)
-      .where(and(inOrg(crmMeetings), eq(crmMeetings.id, input.meetingId), eq(crmMeetings.crmRecordId, record.id)))
-      .limit(1)
-      .for("update");
-    if (!meeting) throw new CrmNotFoundError("Meeting", input.meetingId);
-    if (meeting.status !== "booked") throw new CrmConflictError("This meeting was cancelled");
-    if (meeting.outcome) throw new CrmConflictError("Someone already answered whether they showed up");
-    const now = new Date();
-    if (meeting.startAt.getTime() > now.getTime()) throw new CrmConflictError("This meeting has not started yet");
-    await tx
-      .update(crmMeetings)
-      .set({ outcome: input.outcome, outcomeAt: now, outcomeBy: input.actorName, outcomeSource: source, updatedAt: now })
-      .where(and(inOrg(crmMeetings), eq(crmMeetings.id, meeting.id)));
-
-    const stage = await stageByKey(tx, record.pipelineId, outcomeStageKey(input.outcome));
-    if (!stage) return { meetingId: meeting.id, outcome: input.outcome, stageMoved: false, stageNote: "Your pipeline has no stage for this, so the stage was left as it is" };
-    if (source === "fathom") {
-      const current = { categoryKey: record.categoryKey, subcategoryId: record.subcategoryId, stageRank: await stageRankOf(tx, record.subcategoryId) };
-      if (!bookingMovesStage(current, stage)) {
-        return { meetingId: meeting.id, outcome: input.outcome, stageMoved: false, stageNote: "The lead is already at or past this stage" };
-      }
-    }
-    const note = input.outcome === "showed"
-      ? source === "fathom" ? "The meeting took place (recorded by Fathom)" : "The meeting took place"
-      : "They did not show up to the meeting";
-    const occurredAt = meeting.endAt.getTime() <= now.getTime() ? meeting.endAt : now;
-    if (!record.latestInboundMessageId && record.subcategoryId !== stage.id) {
-      // A meeting-only lead: no reply to draft from, so the stage is set and the record left idle.
-      try {
-        await tx.transaction((savepoint) =>
-          setStageWithoutReplyInTransaction(savepoint, record, {
-            categoryKey: stage.categoryKey as CrmCategoryKey,
-            subcategoryId: stage.id,
-            doNotContact: false,
-            source: source === "fathom" ? "integration" : "human",
-            actorType: source === "fathom" ? "integration" : "human",
-            actorRef: input.actorName,
-            reason: note,
-            doNotContactReason: "",
-            eventMeta: { via: source === "fathom" ? "fathom" : "meeting_outcome", meetingId: meeting.id },
-            interruptReason: "meeting_outcome",
-            workflowReason: note,
-          }),
-        );
-        return { meetingId: meeting.id, outcome: input.outcome, stageMoved: true, stageNote: null };
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        console.warn(`[crm-meetings] record ${record.id}: stage set to ${stage.id} skipped: ${reason}`);
-        return { meetingId: meeting.id, outcome: input.outcome, stageMoved: false, stageNote: reason };
-      }
-    }
-    const move = await tryMoveStage(tx, record, stage, {
-      note,
-      source: source === "fathom" ? "integration" : "human",
-      actorRef: input.actorName,
-      occurredAt,
-    });
-    return { meetingId: meeting.id, outcome: input.outcome, stageMoved: move.moved, stageNote: move.moved ? null : move.reason };
-  });
-}
-
-/**
- * A lead met only through a meeting (no reply, no stage yet) is put on the
- * meeting ladder: Meeting Booked, or Meeting Done when the meeting is over
- * (its "Did they show up?" is still asked). A record that already has a
+ * A lead met only through a meeting (no reply, no stage yet) is put at
+ * Meeting Booked — also when the meeting is already over: it then waits in
+ * Needs an answer, and the answer moves it (meetingAnswer.ts). A record that already has a
  * stage keeps it — the booking core moves it as it moves any lead. Skipped
  * when the pipeline has no such stage. Runs in the caller's transaction.
  */
@@ -589,10 +501,10 @@ export async function stageMeetingOnlyRecordInTransaction(
 ): Promise<boolean> {
   const record = await lockCrmRecord(tx, recordId);
   if (record.categoryKey || record.subcategoryId || record.latestInboundMessageId) return false;
-  const key = meeting.endAt.getTime() <= now.getTime() ? MEETING_STAGE_KEYS.done : MEETING_STAGE_KEYS.booked;
-  const stage = await stageByKey(tx, record.pipelineId, key);
+  // Meeting Booked even when the meeting is over: the stage moves on only when a person says what happened (meetingAnswer.ts).
+  const stage = await stageByKey(tx, record.pipelineId, MEETING_STAGE_KEYS.booked);
   if (!stage) return false;
-  const reason = key === MEETING_STAGE_KEYS.done ? `Had a meeting with us (${actor.actorRef})` : `A meeting is booked with us (${actor.actorRef})`;
+  const reason = meeting.endAt.getTime() <= now.getTime() ? `Had a meeting with us (${actor.actorRef})` : `A meeting is booked with us (${actor.actorRef})`;
   try {
     await tx.transaction((savepoint) =>
       setStageWithoutReplyInTransaction(savepoint, record, {

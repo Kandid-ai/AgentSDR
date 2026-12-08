@@ -28,6 +28,7 @@ import { EmptyState } from "@/components/page/EmptyState";
 import { PageHeader } from "@/components/page/PageHeader";
 import { PageTabs, type PageTab } from "@/components/page/PageTabs";
 import { LinkLeadDialog } from "@/components/meetings/LinkLeadDialog";
+import { MeetingAnswerDialog, meetingAnswerSummary } from "@/components/meetings/MeetingAnswerDialog";
 import { MeetingLinks, MeetingOutcomeChip, MeetingSourceIcon } from "@/components/meetings/MeetingBits";
 import { MeetingPanel } from "@/components/meetings/MeetingPanel";
 import {
@@ -38,6 +39,7 @@ import {
   EMPTY_LOG_FILTERS,
   entryTitle,
   eventIdOf,
+  recordingIdOf,
   externalAttendees,
   groupEntriesByDay,
   isFiltering,
@@ -57,10 +59,10 @@ import {
   type NotesState,
 } from "@/components/meetings/meetingLog";
 import {
-  answerOutcome,
   fetchLogEntry,
   fetchLogPage,
   ignoreCalendarEvent,
+  ignoreRecording,
   linkLogEntry,
   unlinkLogEntry,
   type LinkBody,
@@ -69,6 +71,7 @@ import { relativeToday } from "@/components/meetings/meetingView";
 import { useMeetingConnections } from "@/components/meetings/useMeetingConnections";
 import { cn } from "@/utils/cn";
 import { MeetingOutcomeButtons } from "./ActionRowTools";
+import type { MeetingAnswerResult } from "@/lib/crm/meetingAnswer";
 import { CompactSelect } from "./CrmActionsClient";
 import { ErrorState } from "./CrmLayout";
 import { RowsSkeleton } from "./CrmSkeletons";
@@ -127,6 +130,7 @@ export function CrmMeetingsClient() {
   const [panelNotice, setPanelNotice] = useState<string | null>(null);
   const [panelReload, setPanelReload] = useState(0);
   const [linkTarget, setLinkTarget] = useState<MeetingLogEntry | null>(null);
+  const [answerTarget, setAnswerTarget] = useState<MeetingLogEntry | null>(null);
 
   const generation = useRef(0);
   const entriesRef = useRef<MeetingLogEntry[] | null>(null);
@@ -293,28 +297,31 @@ export function CrmMeetingsClient() {
     }
   };
 
-  const answer = async (entry: MeetingLogEntry, outcome: "showed" | "no_show") => {
-    if (!entry.lead || !entry.meetingId) return;
-    setBusyId(entry.id);
-    setNotice(null);
-    try {
-      await answerOutcome(entry.lead.recordId, entry.meetingId, outcome);
-      patchEntry(entry.id, (item) => ({ ...item, outcome, outcomeSource: "person" }));
-      setCounts((current) => (current ? { ...current, needsAnswer: Math.max(0, current.needsAnswer - 1) } : current));
-      say(`${entry.lead.name}: ${outcome === "showed" ? "marked as showed up" : "marked as no-show"}.`, entry.lead.recordId);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusyId(null);
-    }
+  /** The answer dialog saved: show the outcome on the row and in the panel, then read the entry again for what the server settled. */
+  const answered = (entry: MeetingLogEntry, result: MeetingAnswerResult) => {
+    const noShow = result.answer === "no_show";
+    patchEntry(entry.id, (item) => ({
+      ...item,
+      answer: result.answer,
+      outcome: result.answer === "rescheduled" ? item.outcome : noShow ? "no_show" : "showed",
+      outcomeSource: "person",
+      status: result.answer === "rescheduled" ? "cancelled" : item.status,
+    }));
+    setCounts((current) => (current ? { ...current, needsAnswer: Math.max(0, current.needsAnswer - 1) } : current));
+    const summary = meetingAnswerSummary(result);
+    say(`${entry.lead?.name ?? "Meeting"}: ${summary}.`, entry.lead?.recordId);
+    if (openId === entry.id) setPanelNotice(`${summary}.`);
+    fetchLogEntry(entry.id).then(updateEntry).catch(() => undefined);
   };
 
   const ignore = async (entry: MeetingLogEntry) => {
     const eventId = eventIdOf(entry.id);
-    if (!eventId) return;
+    const recordingId = recordingIdOf(entry.id);
+    if (!eventId && !recordingId) return;
     setBusyId(entry.id);
     try {
-      await ignoreCalendarEvent(eventId);
+      if (eventId) await ignoreCalendarEvent(eventId);
+      else if (recordingId) await ignoreRecording(recordingId);
       setEntries((list) => list?.filter((item) => item.id !== entry.id) ?? list);
       setCounts((current) => adjustUnlinked(current, -1));
       setNotice({ text: "Ignored. It won't be asked about again." });
@@ -427,10 +434,9 @@ export function CrmMeetingsClient() {
                             tab={tab}
                             now={now}
                             busy={busyId === entry.id}
-                            fathomConnected={connections.fathomConnected}
                             onOpen={() => openEntry(entry)}
                             onLink={() => setLinkTarget(entry)}
-                            onAnswer={(outcome) => void answer(entry, outcome)}
+                            onAnswer={() => setAnswerTarget(entry)}
                             onIgnore={() => void ignore(entry)}
                           />
                         ))}
@@ -468,7 +474,7 @@ export function CrmMeetingsClient() {
         notice={panelNotice}
         onClose={closePanel}
         onRetry={() => setPanelReload((n) => n + 1)}
-        onAnswer={(outcome) => { if (panelEntry) void answer(panelEntry, outcome); }}
+        onAnswer={() => { if (panelEntry) setAnswerTarget(panelEntry); }}
         onLink={() => { if (panelEntry) setLinkTarget(panelEntry); }}
         onUnlink={() => { if (panelEntry) void unlink(panelEntry); }}
         onNotesState={(recordingId, state) => { if (panelEntry) patchEntry(panelEntry.id, (item) => withNotesState(item, recordingId, state)); }}
@@ -476,6 +482,17 @@ export function CrmMeetingsClient() {
         onApplied={(message) => setPanelNotice(message)}
         pollNotes={pollPanelNotes}
       />
+
+      {answerTarget?.lead && answerTarget.meetingId && (
+        <MeetingAnswerDialog
+          recordId={answerTarget.lead.recordId}
+          meetingId={answerTarget.meetingId}
+          leadName={answerTarget.lead.name}
+          open
+          onClose={() => setAnswerTarget(null)}
+          onAnswered={(result) => answered(answerTarget, result)}
+        />
+      )}
 
       <LinkLeadDialog
         entry={linkTarget}
@@ -507,7 +524,7 @@ function EmptyPanel({ tab, filtering, onClearFilters, googleConnected, fathomCon
     return <EmptyState compact icon={RiCalendarEventLine} title="Nothing booked ahead" description={noCalendar ? "Connect your Google Calendar in Settings → Meetings & calls, so meetings you book yourself show up here too." : "New bookings and calendar meetings with people outside the team show up here."} action={noCalendar ? <ConnectAction /> : undefined} />;
   }
   if (tab === "needs_answer") {
-    return <EmptyState compact icon={RiCheckboxCircleLine} title="All caught up" description="Every meeting with a lead that has ended has an answer to “Did they show up?”." />;
+    return <EmptyState compact icon={RiCheckboxCircleLine} title="All caught up" description="Every meeting that has ended has an answer." />;
   }
   if (tab === "past") {
     return noCalendar && connectionsLoaded && !fathomConnected
@@ -527,15 +544,14 @@ function EmptyPanel({ tab, filtering, onClearFilters, googleConnected, fathomCon
   );
 }
 
-function MeetingRow({ entry, tab, now, busy, fathomConnected, onOpen, onLink, onAnswer, onIgnore }: {
+function MeetingRow({ entry, tab, now, busy, onOpen, onLink, onAnswer, onIgnore }: {
   entry: MeetingLogEntry;
   tab: MeetingLogTab;
   now: Date;
   busy: boolean;
-  fathomConnected: boolean;
   onOpen: () => void;
   onLink: () => void;
-  onAnswer: (outcome: "showed" | "no_show") => void;
+  onAnswer: () => void;
   onIgnore: () => void;
 }) {
   const cancelled = entry.status === "cancelled";
@@ -590,6 +606,9 @@ function MeetingRow({ entry, tab, now, busy, fathomConnected, onOpen, onLink, on
               {chips.more > 0 && <span className="text-label-xs text-text-soft-400">+{chips.more}</span>}
             </span>
           )}
+          {!lead && entry.id.startsWith("rec:") && outsideCount === 0 && (
+            <span className="text-text-soft-400">Only our side on the invite — they may have joined by link</span>
+          )}
           {!lead && domains.length > 0 && (
             <span className="truncate text-text-soft-400" title={domains.join(", ")}>{domains[0]}{domains.length > 1 && ` +${domains.length - 1}`}</span>
           )}
@@ -620,13 +639,13 @@ function MeetingRow({ entry, tab, now, busy, fathomConnected, onOpen, onLink, on
         )}
         {unanswered && lead && entry.meetingId ? (
           <>
-            <span className="text-paragraph-xs text-text-sub-600">Did they show up?{fathomConnected && !entry.recording && <span className="text-text-soft-400"> (no recording)</span>}</span>
+            <span className="text-paragraph-xs text-text-sub-600">What happened?</span>
             <MeetingOutcomeButtons busy={busy} onAnswer={onAnswer} />
           </>
         ) : (
-          (entry.outcome || cancelled) && <MeetingOutcomeChip outcome={entry.outcome} cancelled={cancelled} byFathom={entry.outcomeSource === "fathom"} />
+          (entry.outcome || entry.answer || cancelled) && <MeetingOutcomeChip outcome={entry.outcome} answer={entry.answer} cancelled={cancelled} byFathom={entry.outcomeSource === "fathom"} />
         )}
-        {tab === "unlinked" && eventIdOf(entry.id) && (
+        {tab === "unlinked" && (eventIdOf(entry.id) || recordingIdOf(entry.id)) && (
           <Button.Root variant="neutral" mode="ghost" size="xxsmall" disabled={busy} onClick={onIgnore} title="Don't ask about this meeting again">Ignore</Button.Root>
         )}
         <MeetingLinks meetingUrl={entry.meetingUrl} calendarUrl={entry.calendarUrl} recordingUrl={entry.recording?.shareUrl} join={!ended && !cancelled} iconOnly={ended || cancelled} />

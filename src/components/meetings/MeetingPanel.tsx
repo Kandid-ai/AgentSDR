@@ -14,8 +14,8 @@ import { ActionItemsList, FathomSummary } from "./RecordingParts";
 
 /**
  * The meeting panel (a side sheet on the Meetings page, `?m=<id>`): when and
- * who, the lead (Open / Change / Unlink, or Link to lead), its links, "Did
- * they show up?", and for a recorded call the AI notes, Fathom's summary and
+ * who, the lead (Open / Change / Unlink, or Link to lead), its links, "What
+ * happened?", and for a recorded call the AI notes, Fathom's summary and
  * action items. The page owns the data; every action is a callback.
  */
 export function MeetingPanel({ open, entry, loading, error, now, busy, notice, onClose, onRetry, onAnswer, onLink, onUnlink, onNotesState, onEntry, onApplied, pollNotes }: {
@@ -29,7 +29,7 @@ export function MeetingPanel({ open, entry, loading, error, now, busy, notice, o
   notice: string | null;
   onClose: () => void;
   onRetry: () => void;
-  onAnswer: (outcome: "showed" | "no_show") => void;
+  onAnswer: () => void;
   onLink: () => void;
   onUnlink: () => void;
   onNotesState: (recordingId: string, state: NotesState) => void;
@@ -87,7 +87,7 @@ function PanelBody({ entry, loading, error, now, busy, notice, onRetry, onAnswer
   busy: boolean;
   notice: string | null;
   onRetry: () => void;
-  onAnswer: (outcome: "showed" | "no_show") => void;
+  onAnswer: () => void;
   onLink: () => void;
   onUnlink: () => void;
   onNotesState: (recordingId: string, state: NotesState) => void;
@@ -148,18 +148,24 @@ function PanelBody({ entry, loading, error, now, busy, notice, onRetry, onAnswer
           )}
         </Section>
 
-        {(unanswered || entry.outcome || cancelled || entry.meetingUrl || entry.calendarUrl || recording?.shareUrl) && (
+        {(unanswered || entry.outcome || entry.answer || cancelled || entry.meetingUrl || entry.calendarUrl || recording?.shareUrl) && (
           <div className="flex flex-wrap items-center gap-3">
             {unanswered ? (
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-paragraph-sm text-text-sub-600">Did they show up?{!recording && <span className="text-text-soft-400"> (no recording)</span>}</span>
+                <span className="text-paragraph-sm text-text-sub-600">What happened in the meeting?</span>
                 <MeetingOutcomeButtons busy={busy} onAnswer={onAnswer} />
               </div>
             ) : (
-              <MeetingOutcomeChip outcome={entry.outcome} cancelled={cancelled} byFathom={entry.outcomeSource === "fathom"} />
+              <MeetingOutcomeChip outcome={entry.outcome} answer={entry.answer} cancelled={cancelled} byFathom={entry.outcomeSource === "fathom"} />
             )}
             <MeetingLinks meetingUrl={entry.meetingUrl} calendarUrl={entry.calendarUrl} recordingUrl={recording?.shareUrl} join={!ended && !cancelled} className="ml-auto" />
           </div>
+        )}
+
+        {entry.answerNotes && !cancelled && (
+          <Section title="Notes">
+            <p className="whitespace-pre-wrap break-words text-paragraph-sm text-text-sub-600">{entry.answerNotes}</p>
+          </Section>
         )}
 
         {(theirs.length > 0 || ours.length > 0) && (
