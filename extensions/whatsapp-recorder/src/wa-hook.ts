@@ -2108,9 +2108,38 @@ async function runGroupJob(rawJob: unknown): Promise<StationGroupJobResult> {
   const job = checked.job;
   const socket = waModule<{ Socket?: { hasSynced?: boolean } }>("WAWebSocketModel")?.Socket;
   if (socket?.hasSynced !== true) return { ok: false, retryable: true, error: "WhatsApp Web has not finished syncing; nothing was done" };
+  if (job.kind === "create") await loadLazyModules(["WAWebGroupCreateJob", "WAWebMexFetchGroupInviteCodeJob"]);
   const modules = groupModules(job.kind);
   if (!modules.ok) return { ok: false, retryable: true, error: `This WhatsApp Web lacks ${modules.missing.join(", ")}; nothing was done` };
   return job.kind === "create" ? createGroupJob(job, modules.modules) : addGroupJob(job, modules.modules);
+}
+
+/**
+ * WhatsApp Web defines some modules only when the screen that uses them first
+ * opens: group creation comes with "New group", the invite-link query with the
+ * group's "Invite via link" drawer. Until then `require` answers null (seen live
+ * 8 Dec 2026 on a freshly linked number). Each screen's Loadable has
+ * `requireBundle()`, which fetches that bundle without opening anything.
+ */
+const LAZY_MODULE_LOADABLES: Record<string, string> = {
+  WAWebGroupCreateJob: "WAWebNewGroupFlowLoadable",
+  WAWebMexFetchGroupInviteCodeJob: "WAWebGroupInviteLinkDrawerLoadable",
+};
+
+async function loadLazyModules(names: string[]): Promise<void> {
+  await Promise.all(
+    names.map(async (name) => {
+      if (waModule(name)) return;
+      const loadable = waModule<{ requireBundle?: () => unknown }>(LAZY_MODULE_LOADABLES[name] ?? "");
+      if (typeof loadable?.requireBundle !== "function") return;
+      try {
+        await within(Promise.resolve(loadable.requireBundle()), 15_000, `Loading ${name}`);
+      } catch (error) {
+        // groupModules then reports it missing, and nothing is done
+        console.warn("[AgentSDR] could not load", name, error);
+      }
+    }),
+  );
 }
 
 /** The modules a job needs, each checked for the functions it calls; what is missing otherwise. */
