@@ -29,6 +29,7 @@ import { CampaignPriorityBadge } from "@/components/page/CampaignPriority";
 import { PageHeader } from "@/components/page/PageHeader";
 import { PageTabs } from "@/components/page/PageTabs";
 import { StatRow } from "@/components/page/StatRow";
+import { CampaignTransferCard } from "@/components/campaigns/CampaignTransferCard";
 import type { CampaignPriority } from "@/lib/campaigns/priority";
 import { cn } from "@/utils/cn";
 
@@ -86,6 +87,9 @@ export function CampaignDetailClient({
   const tabParam = searchParams.get("tab");
   // The tab lives in the URL (?tab=leads), so a link or a reload lands on it.
   const [tab, setTabState] = useState<TabId>(tabParam === "leads" || tabParam === "sequence" ? tabParam : "overview");
+  // Where its leads go next loads once the Sequence tab is first opened, then stays mounted.
+  const [sequenceOpened, setSequenceOpened] = useState(false);
+  if (tab === "sequence" && !sequenceOpened) setSequenceOpened(true);
   const setTab = (next: TabId) => {
     setTabState(next);
     const params = new URLSearchParams(searchParams.toString());
@@ -229,6 +233,7 @@ export function CampaignDetailClient({
             initialSequence={campaign}
             onSaved={(sequence) => setCampaign((current) => ({ ...current, ...sequence }))}
           />
+          {sequenceOpened && <CampaignTransferCard channel="linkedin" campaignId={campaign.id} className="mt-6" />}
         </div>
       </div>
 
