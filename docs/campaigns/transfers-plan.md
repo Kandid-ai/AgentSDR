@@ -40,7 +40,8 @@ A lead is moved **once per enrollment**, only when all of these are true:
    acceptance and follow-up timestamps; WhatsApp: `last_sent_at`).
 3. **The lead finished after the rule was saved** (`applies_from`). Adding a
    rule to an old campaign does not suddenly move thousands of leads that
-   finished months ago.
+   finished months ago. Changing a rule keeps the date; turning one that was
+   off back on starts it again.
 4. **No reply since the enrollment began.** A reply on any channel stops open
    enrollments today, but not an enrollment that already finished. So the
    engine looks for an inbound message newer than the enrollment's
