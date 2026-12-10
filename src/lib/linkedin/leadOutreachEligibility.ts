@@ -1,6 +1,6 @@
-import { and, eq, exists, isNotNull, isNull, lt, lte, ne, notExists, notInArray, or, type SQL } from "drizzle-orm";
+import { and, eq, exists, inArray, isNotNull, isNull, lt, lte, ne, notExists, notInArray, or, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { campaignAccounts, campaigns, leads } from "@/lib/linkedin/schema";
+import { campaignAccounts, campaigns, leads, linkedInAccounts } from "@/lib/linkedin/schema";
 import { inOrg } from "@/lib/tenancy/scope";
 import { MAX_LEAD_RETRIES } from "./inviteRetry";
 
@@ -15,6 +15,34 @@ const alreadyContactedPeopleByAccount = async (linkedinAccountId: string): Promi
     .from(leads)
     .where(and(inOrg(leads), eq(leads.linkedinAccountId, linkedinAccountId), ne(leads.status, "PENDING")));
   return rows.flatMap((r) => r.personId ? [r.personId] : []);
+};
+
+/**
+ * Whether the campaign has a sender left for this person: false once every
+ * account that may work it (the assigned ones, or any of the organization's
+ * when none is) has contacted them, since the lead would then stay PENDING for
+ * good. A campaign whose accounts are not linked yet can still get one.
+ */
+export const campaignCanInvitePerson = async (campaignId: string, personId: string): Promise<boolean> => {
+  const assigned = await db
+    .select({ id: campaignAccounts.linkedinAccountId })
+    .from(campaignAccounts)
+    .innerJoin(campaigns, eq(campaigns.id, campaignAccounts.campaignId))
+    .where(and(inOrg(campaigns), eq(campaigns.id, campaignId)));
+  const senders = assigned.length
+    ? assigned
+    : await db.select({ id: linkedInAccounts.id }).from(linkedInAccounts).where(inOrg(linkedInAccounts));
+  if (!senders.length) return true;
+  const contacted = await db
+    .selectDistinct({ id: leads.linkedinAccountId })
+    .from(leads)
+    .where(and(
+      inOrg(leads),
+      eq(leads.personId, personId),
+      inArray(leads.linkedinAccountId, senders.map((sender) => sender.id)),
+      ne(leads.status, "PENDING"),
+    ));
+  return contacted.length < senders.length;
 };
 
 /**
