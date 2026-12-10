@@ -85,7 +85,7 @@ tables stay untouched.
 
 ## Engine
 
-`src/lib/campaigns/transfers/engine.ts` is a new platform job,
+`src/lib/campaigns/transfers.server.ts` is a new platform job,
 `campaign-transfers`, which runs every 10 minutes through the in-process
 scheduler (`src/lib/scheduler/schedules.ts`). It works like this:
 
@@ -94,21 +94,28 @@ scheduler (`src/lib/scheduler/schedules.ts`). It works like this:
 2. For each rule, select at most 100 finished enrollments that are due and not
    yet in the ledger (the source-channel query is listed above).
 3. For each one, insert the `pending` claim (`ON CONFLICT DO NOTHING`), then
-   check rules 4–7 and enroll through the existing entry points:
-   - email: `importRowsForCampaign`, which already handles duplicates and the
-     suppression list;
-   - WhatsApp: `addPeopleToWhatsappCampaign`;
-   - LinkedIn: `importLeads` with `attachCampaignToExisting`.
+   check rules 4–7 and enroll the person through the entry points behind "Add
+   to campaign", which take a person's id and handle duplicates and the
+   suppression list: `addPeopleToEmailCampaign`, `addPeopleToLinkedinCampaign`
+   and `addPeopleToWhatsappCampaign`. Never through a spreadsheet import: that
+   finds the person again by email, and a lead without one would be added as a
+   second person.
 4. Write the outcome on the claim.
+
+Failed claims (after a back-off) and claims a crash left `pending` are taken
+again first. If the person is already in the campaign the claim names, the
+move had been made and is recorded as such. Otherwise the claim follows the
+rule as it is now: its current target, and its current wait (a lead no longer
+due gives its claim back, and is found again later).
 
 The decisions are pure functions in `src/lib/campaigns/transfers.ts`, with
 tests. The engine only reads, claims and calls the enrollment functions.
 `PAUSE_CAMPAIGN_TRANSFERS=true` stops the job, like the other `PAUSE_*`
 switches.
 
-Merge fields travel with the lead where the target channel takes them. The
-source lead's `customFields` are copied into an email or LinkedIn enrollment.
-WhatsApp reads the Person.
+Merge fields come from the Person, as for a referral. A spreadsheet's extra
+columns were already stored on the Person (`people.raw`) when the lead was
+first imported.
 
 ## API and UI
 
