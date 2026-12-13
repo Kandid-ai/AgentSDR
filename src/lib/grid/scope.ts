@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { inOrg } from "@/lib/tenancy/scope";
 import { gridTables } from "./schema";
 
+export type GridExecutor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 /**
  * grid_columns, grid_rows, grid_jobs and grid_cell_runs carry no
  * organization of their own; they inherit it through table_id. Filtering a
@@ -15,8 +17,8 @@ export function inOrgTables(tableIdColumn: Column) {
 }
 
 /** Whether `tableId` is one of the current organization's tables. */
-export async function tableInOrganization(tableId: string): Promise<boolean> {
-  const [row] = await db
+export async function tableInOrganization(tableId: string, executor: GridExecutor = db): Promise<boolean> {
+  const [row] = await executor
     .select({ id: gridTables.id })
     .from(gridTables)
     .where(and(inOrg(gridTables), eq(gridTables.id, tableId)))

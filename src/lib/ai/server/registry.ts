@@ -14,8 +14,7 @@ const RUNNERS: Record<string, { text?: AiRunner; image?: AiRunner }> = {
   openrouter: { text: runOpenRouter, image: runOpenRouterImage },
 };
 
-// Fails at startup rather than on a user's first run, the same guard
-// integrations/server/registry.ts applies to action handlers.
+// Check every configured AI model at startup.
 for (const provider of AI_PROVIDERS) {
   const registered = RUNNERS[provider.key];
   if (!registered) {

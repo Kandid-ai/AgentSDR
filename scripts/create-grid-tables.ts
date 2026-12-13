@@ -78,7 +78,6 @@ CREATE TABLE IF NOT EXISTS grid_jobs (
   max_attempts integer NOT NULL DEFAULT 3,
   run_after timestamptz DEFAULT now(),
   locked_at timestamptz,
-  provider_state jsonb,
   error text,
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now(),
@@ -117,12 +116,6 @@ CREATE TABLE IF NOT EXISTS grid_providers (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   key text NOT NULL UNIQUE,
   name text NOT NULL,
-  base_url text,
-  -- The NAME of an env var, never the credential itself: this row ends up in
-  -- database dumps that self-hosters share.
-  auth_env_var text,
-  default_cost_cents numeric(12, 6) NOT NULL DEFAULT 0,
-  rate_limit_per_min integer,
   config jsonb NOT NULL DEFAULT '{}',
   enabled boolean NOT NULL DEFAULT true,
   created_at timestamptz DEFAULT now(),

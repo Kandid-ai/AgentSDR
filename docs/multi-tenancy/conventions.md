@@ -108,7 +108,7 @@ custom lead fields (`entity_columns` + `people.custom` / `companies.custom`).
 A new organization gets its defaults lazily (get-or-create on first use), so
 nothing depends on a sign-up hook having run.
 
-Global and shared: the `domains` datasets, the four `crm_categories`,
+Global and shared: the four `crm_categories`,
 LinkedIn `JobRun` / `JobLog`.
 
 ## 5. Permissions

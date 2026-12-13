@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { gridCellRuns, gridColumns, gridJobs, gridRows, gridTables, type GridColumn, type GridJob } from "./schema";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { inOrgTables } from "./scope";
-import type { CellResult, CellValues, PendingCellResult } from "./types";
+import type { CellResult, CellValues } from "./types";
 import { cascadeTargets, type RowChange } from "./cascade-targets";
 import { cleanJson, cleanString } from "./sanitize";
 
@@ -28,7 +28,7 @@ export type ClaimedJob = GridJob & { organizationId: string };
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
- * Queues cells, skipping any already running or waiting on a provider.
+ * Queues cells, skipping any already running.
  *
  * The (row_id, column_key) unique constraint makes this an upsert: re-running
  * a cell moves its existing job back to queued rather than stacking a second
@@ -84,14 +84,13 @@ export async function enqueue(
             status: "queued",
             attempts: 0,
             error: null,
-            providerState: null,
             lockedAt: null,
             runAfter: sql`excluded.run_after`,
             updatedAt: new Date(),
           },
           // Leave a job that is mid-flight alone; re-queuing it under the worker
           // would orphan the run in progress.
-          where: sql`${gridJobs.status} NOT IN ('running', 'waiting')`,
+          where: sql`${gridJobs.status} <> 'running'`,
         })
         .returning({ rowId: gridJobs.rowId, columnKey: gridJobs.columnKey });
 
@@ -154,7 +153,7 @@ export async function claim(limit: number): Promise<ClaimedJob[]> {
     const locked = await tx
       .select({ id: gridJobs.id })
       .from(gridJobs)
-      .where(and(inArray(gridJobs.status, ["queued", "waiting"]), lte(gridJobs.runAfter, new Date())))
+      .where(and(eq(gridJobs.status, "queued"), lte(gridJobs.runAfter, new Date())))
       .orderBy(desc(gridJobs.priority), asc(gridJobs.createdAt))
       .limit(limit)
       .for("update", { skipLocked: true });
@@ -166,7 +165,7 @@ export async function claim(limit: number): Promise<ClaimedJob[]> {
       .set({
         status: "running",
         lockedAt: new Date(),
-        attempts: sql`CASE WHEN ${gridJobs.status} = 'queued' THEN ${gridJobs.attempts} + 1 ELSE ${gridJobs.attempts} END`,
+        attempts: sql`${gridJobs.attempts} + 1`,
         updatedAt: new Date(),
       })
       .where(
@@ -196,7 +195,7 @@ export async function recoverStaleJobs(): Promise<number> {
   const recovered = await db
     .update(gridJobs)
     .set({
-      status: sql`CASE WHEN ${gridJobs.providerState} IS NULL THEN 'queued' ELSE 'waiting' END`,
+      status: "queued",
       lockedAt: null,
       updatedAt: new Date(),
     })
@@ -208,31 +207,6 @@ export async function recoverStaleJobs(): Promise<number> {
     )
     .returning({ id: gridJobs.id });
   return recovered.length;
-}
-
-/** Releases an accepted asynchronous provider task until its next poll. */
-export async function deferJob(job: GridJob, result: PendingCellResult): Promise<void> {
-  await db.transaction(async (tx) => {
-    await tx
-      .update(gridJobs)
-      .set({
-        status: "waiting",
-        providerState: result.state,
-        lockedAt: null,
-        runAfter: new Date(Date.now() + Math.max(1_000, result.pollAfterMs)),
-        error: null,
-        updatedAt: new Date(),
-      })
-      .where(and(inOrgTables(gridJobs.tableId), eq(gridJobs.id, job.id)));
-    await tx
-      .update(gridRows)
-      .set({
-        cellMeta: sql`${gridRows.cellMeta} || ${JSON.stringify({ [job.columnKey]: { status: "processing" } })}::jsonb`,
-        version: sql`nextval('grid_row_version_seq')`,
-        updatedAt: new Date(),
-      })
-      .where(and(inOrgTables(gridRows.tableId), eq(gridRows.tableId, job.tableId), eq(gridRows.id, job.rowId)));
-  });
 }
 
 /**
@@ -376,38 +350,24 @@ export async function failJob(
   opts: { permanent?: boolean; costCents?: number; provider?: string; request?: unknown; response?: unknown } = {},
 ): Promise<{ willRetry: boolean }> {
   error = cleanString(error);
-  const providerState = job.providerState ?? null;
-  const pollErrors = providerState ? Number(providerState.pollErrors ?? 0) + 1 : 0;
-  const exhausted = providerState ? pollErrors >= job.maxAttempts : job.attempts >= job.maxAttempts;
+  const exhausted = job.attempts >= job.maxAttempts;
   const willRetry = !opts.permanent && !exhausted;
 
   // Exponential backoff: 2s, 8s, 32s.
-  const failureCount = providerState ? pollErrors : job.attempts;
-  const delayMs = 2000 * Math.pow(4, Math.max(0, failureCount - 1));
+  const delayMs = 2000 * Math.pow(4, Math.max(0, job.attempts - 1));
 
   await db.transaction(async (tx) => {
     if (willRetry) {
       await tx
         .update(gridJobs)
         .set({
-          status: job.providerState ? "waiting" : "queued",
-          providerState: providerState ? { ...providerState, pollErrors } : null,
+          status: "queued",
           lockedAt: null,
           error,
           runAfter: new Date(Date.now() + delayMs),
           updatedAt: new Date(),
         })
         .where(and(inOrgTables(gridJobs.tableId), eq(gridJobs.id, job.id)));
-      if (providerState) {
-        await tx
-          .update(gridRows)
-          .set({
-            cellMeta: sql`${gridRows.cellMeta} || ${JSON.stringify({ [job.columnKey]: { status: "processing" } })}::jsonb`,
-            version: sql`nextval('grid_row_version_seq')`,
-            updatedAt: new Date(),
-          })
-          .where(and(inOrgTables(gridRows.tableId), eq(gridRows.tableId, job.tableId), eq(gridRows.id, job.rowId)));
-      }
     } else {
       await tx.delete(gridJobs).where(and(inOrgTables(gridJobs.tableId), eq(gridJobs.id, job.id)));
     }
@@ -485,15 +445,15 @@ export async function activeJobCount(tableId: string): Promise<number> {
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(gridJobs)
-    .where(and(inOrgTables(gridJobs.tableId), eq(gridJobs.tableId, tableId), inArray(gridJobs.status, ["queued", "running", "waiting"])));
+    .where(and(inOrgTables(gridJobs.tableId), eq(gridJobs.tableId, tableId), inArray(gridJobs.status, ["queued", "running"])));
   return row?.n ?? 0;
 }
 
 /** Statuses that claim a job is on its way; with no job behind them they are stale. */
-const IN_FLIGHT_STATUSES = ["queued", "running", "processing"] as const;
+const IN_FLIGHT_STATUSES = ["queued", "running"] as const;
 
 /**
- * Clears cells that claim to be queued, running or processing but have no job
+ * Clears cells that claim to be queued or running but have no job
  * left — the grid would spin on them forever. Returns how many cells it reset.
  *
  * Bounded to `limit` rows per call; the next call takes the rest. The cell and
@@ -550,7 +510,7 @@ export async function reconcileIdleTable(tableId: string): Promise<number> {
 /**
  * Drops every pending job for a table — the "Stop" button.
  *
- * The cells those jobs had marked queued or processing go back to idle in the
+ * The cells those jobs had marked queued go back to idle in the
  * same transaction; otherwise the grid would spin on them forever. Cells that
  * claim to be in flight with no job at all (left by an earlier race or a crash)
  * are reset too. Returns how many cells were reset.
@@ -559,7 +519,7 @@ export async function cancelTableJobs(tableId: string): Promise<number> {
   const reset = await db.transaction(async (tx) => {
     const deleted = await tx
       .delete(gridJobs)
-      .where(and(inOrgTables(gridJobs.tableId), eq(gridJobs.tableId, tableId), inArray(gridJobs.status, ["queued", "waiting"])))
+      .where(and(inOrgTables(gridJobs.tableId), eq(gridJobs.tableId, tableId), eq(gridJobs.status, "queued")))
       .returning({ rowId: gridJobs.rowId, columnKey: gridJobs.columnKey });
 
     const keysByRow = new Map<string, string[]>();

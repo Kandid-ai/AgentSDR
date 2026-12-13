@@ -1246,26 +1246,6 @@ CREATE TABLE public.calling_stations (
 );
 
 --
--- Name: campaigns; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.campaigns (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    name text NOT NULL,
-    input_mode text NOT NULL,
-    filters jsonb,
-    job_titles text[],
-    target_lead_count integer DEFAULT 3000 NOT NULL,
-    accumulated_lead_count integer DEFAULT 0 NOT NULL,
-    apollo_link text,
-    status text DEFAULT 'building'::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now(),
-    target_mode text DEFAULT 'leads'::text NOT NULL,
-    target_domain_count integer,
-    organization_id uuid NOT NULL
-);
-
---
 -- Name: channel_settings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1275,28 +1255,6 @@ CREATE TABLE public.channel_settings (
     "values" jsonb DEFAULT '{}'::jsonb NOT NULL,
     updated_by text,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
---
--- Name: clean_domains; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.clean_domains (
-    domain text NOT NULL,
-    merchant_name text,
-    platform text,
-    rank bigint,
-    country_code text,
-    annual_sales numeric,
-    categories text,
-    installed_apps text,
-    installed_apps_names text,
-    emails text,
-    phones text,
-    c1 text,
-    c2 text,
-    c3 text,
-    installed_apps_array text[]
 );
 
 --
@@ -2178,176 +2136,6 @@ CREATE TABLE public.crm_webhook_events (
 );
 
 --
--- Name: domains; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.domains (
-    domain text NOT NULL,
-    about_us_url text,
-    aliases text,
-    android_app_id text,
-    average_product_price numeric,
-    average_product_price_usd numeric,
-    average_product_weight numeric,
-    brands_page_url text,
-    categories text,
-    city text,
-    cluster_domains text,
-    combined_avgrating numeric,
-    combined_followers bigint,
-    combined_reviews bigint,
-    common_crawl_centrality numeric,
-    common_crawl_pagerank numeric,
-    company_ids text,
-    company_location text,
-    contact_page_url text,
-    country_code text,
-    created text,
-    currency text,
-    description text,
-    domain_count bigint,
-    domain_tld1 text,
-    domain_url text,
-    emails text,
-    employee_count bigint,
-    estimated_monthly_pageviews bigint,
-    estimated_monthly_sales text,
-    estimated_monthly_visits bigint,
-    estimated_yearly_sales text,
-    facebook text,
-    facebook_group text,
-    facebook_group_url text,
-    facebook_url text,
-    faq_page_url text,
-    favicon_url text,
-    features text,
-    financing_page_url text,
-    has_cms boolean,
-    headless boolean,
-    instagram text,
-    instagram_url text,
-    installed_apps text,
-    installed_apps_count bigint,
-    installed_apps_names text,
-    ios_app_id text,
-    judgeme_avgrating numeric,
-    judgeme_reviews bigint,
-    language_code text,
-    last_plan text,
-    last_plan_changed text,
-    last_platform text,
-    last_platform_changed text,
-    last_theme text,
-    last_theme_changed text,
-    linkedin_account text,
-    linkedin_url text,
-    loox_avgrating numeric,
-    loox_reviews bigint,
-    maximum_product_price numeric,
-    maximum_product_weight numeric,
-    merchant_name text,
-    meta_description text,
-    meta_keywords text,
-    minimum_product_price numeric,
-    minimum_product_weight numeric,
-    monthly_app_spend numeric,
-    most_recent_product_image_url text,
-    most_recent_product_title text,
-    most_recent_product_url text,
-    notes text,
-    okendo_avgrating numeric,
-    okendo_reviews bigint,
-    open_graph_image_url text,
-    phones text,
-    pinterest text,
-    pinterest_followers bigint,
-    pinterest_followers_30d bigint,
-    pinterest_followers_90d bigint,
-    pinterest_posts bigint,
-    pinterest_url text,
-    plan text,
-    platform text,
-    platform_domain text,
-    platform_rank bigint,
-    platform_rank_percentile numeric,
-    platform_version text,
-    product_images bigint,
-    product_images_created_30 bigint,
-    product_images_created_365 bigint,
-    product_images_created_90 bigint,
-    product_to_vendor numeric,
-    product_variants bigint,
-    products_created_30 bigint,
-    products_created_365 bigint,
-    products_created_90 bigint,
-    products_sold bigint,
-    rank bigint,
-    rank_percentile numeric,
-    region text,
-    retailer_url text,
-    returns_page_url text,
-    rio_avgrating numeric,
-    rio_reviews bigint,
-    sales_channel_abound text,
-    sales_channel_amazon text,
-    sales_channel_chownow text,
-    sales_channel_doordash text,
-    sales_channel_ebay text,
-    sales_channel_etsy text,
-    sales_channel_grubhub text,
-    sales_channel_postmates text,
-    sales_channel_ubereats text,
-    sales_channels text,
-    shipping_carriers text,
-    ships_to_countries text,
-    stamped_avgrating numeric,
-    stamped_reviews bigint,
-    state text,
-    status text,
-    store_locator_url text,
-    street_address text,
-    subregion text,
-    tags text,
-    technologies text,
-    technologies_count bigint,
-    theme text,
-    theme_change_30 bigint,
-    theme_change_90 bigint,
-    theme_spend numeric,
-    theme_style text,
-    theme_vendor text,
-    tiktok text,
-    tiktok_followers bigint,
-    tiktok_followers_30d bigint,
-    tiktok_followers_90d bigint,
-    tiktok_url text,
-    title text,
-    tracking_page_url text,
-    trustpilot_avgrating numeric,
-    trustpilot_reviews bigint,
-    twitter text,
-    twitter_followers bigint,
-    twitter_followers_30d bigint,
-    twitter_followers_90d bigint,
-    twitter_posts bigint,
-    twitter_url text,
-    vendor_count bigint,
-    warranty_page_url text,
-    whatsapp text,
-    whatsapp_url text,
-    yotpo_avgrating numeric,
-    yotpo_reviews bigint,
-    youtube text,
-    youtube_channel_url text,
-    youtube_followers bigint,
-    youtube_followers_30d bigint,
-    youtube_followers_90d bigint,
-    youtube_url text,
-    zip text,
-    annual_sales numeric
-);
-
---
 -- Name: entity_columns; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2433,8 +2221,7 @@ CREATE TABLE public.grid_jobs (
     locked_at timestamp with time zone,
     error text,
     created_at timestamp with time zone DEFAULT now(),
-    updated_at timestamp with time zone DEFAULT now(),
-    provider_state jsonb
+    updated_at timestamp with time zone DEFAULT now()
 );
 
 --
@@ -2458,10 +2245,6 @@ CREATE TABLE public.grid_providers (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     key text NOT NULL,
     name text NOT NULL,
-    base_url text,
-    auth_env_var text,
-    default_cost_cents numeric(12,6) DEFAULT 0 NOT NULL,
-    rate_limit_per_min integer,
     config jsonb DEFAULT '{}'::jsonb NOT NULL,
     enabled boolean DEFAULT true NOT NULL,
     created_at timestamp with time zone DEFAULT now(),
@@ -2882,20 +2665,17 @@ CREATE TABLE public.people (
 );
 
 --
--- Name: qualification_jobs; Type: TABLE; Schema: public; Owner: -
+-- Name: prospect_searches; Type: TABLE; Schema: public; Owner: -
 --
 
-CREATE TABLE public.qualification_jobs (
+CREATE TABLE public.prospect_searches (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
-    campaign_id uuid NOT NULL,
-    status text DEFAULT 'running'::text NOT NULL,
-    domains_processed integer DEFAULT 0 NOT NULL,
-    domains_qualified integer DEFAULT 0 NOT NULL,
-    started_at timestamp with time zone DEFAULT now(),
-    finished_at timestamp with time zone,
-    requested_limit integer,
-    current_domain text,
-    last_heartbeat_at timestamp with time zone
+    organization_id uuid NOT NULL,
+    name text NOT NULL,
+    kind text NOT NULL,
+    filters jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT prospect_searches_kind_check CHECK ((kind = ANY (ARRAY['people'::text, 'companies'::text])))
 );
 
 --
@@ -2945,36 +2725,6 @@ CREATE TABLE public.station_message_jobs (
     error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT station_message_jobs_status_chk CHECK ((status = ANY (ARRAY['queued'::text, 'claimed'::text, 'sent'::text, 'failed'::text])))
-);
-
---
--- Name: targeted_domains; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.targeted_domains (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    domain text NOT NULL,
-    campaign_id uuid,
-    status text DEFAULT 'pending'::text NOT NULL,
-    is_live boolean,
-    is_running_ads boolean,
-    apollo_org_id text,
-    apollo_lead_count integer,
-    apollo_org_employee_estimate integer,
-    expected_employee_count integer,
-    coverage_ratio numeric,
-    parent_company text,
-    parent_domain text,
-    reason text,
-    checked_at timestamp with time zone DEFAULT now(),
-    verified_employee_count integer,
-    parent_pending boolean DEFAULT false NOT NULL,
-    all_lead_count integer,
-    parent_id uuid,
-    qualification_debug jsonb,
-    is_parent_company boolean DEFAULT false NOT NULL,
-    revenue numeric,
-    organization_id uuid NOT NULL
 );
 
 --
@@ -3346,25 +3096,11 @@ ALTER TABLE ONLY public.calling_stations
     ADD CONSTRAINT calling_stations_pkey PRIMARY KEY (id);
 
 --
--- Name: campaigns campaigns_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.campaigns
-    ADD CONSTRAINT campaigns_pkey PRIMARY KEY (id);
-
---
 -- Name: channel_settings channel_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.channel_settings
     ADD CONSTRAINT channel_settings_pkey PRIMARY KEY (organization_id, channel);
-
---
--- Name: clean_domains clean_domains_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.clean_domains
-    ADD CONSTRAINT clean_domains_pkey PRIMARY KEY (domain);
 
 --
 -- Name: companies companies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3808,13 +3544,6 @@ ALTER TABLE ONLY public.crm_webhook_events
     ADD CONSTRAINT crm_webhook_events_pkey PRIMARY KEY (id);
 
 --
--- Name: domains domains_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.domains
-    ADD CONSTRAINT domains_pkey PRIMARY KEY (domain);
-
---
 -- Name: entity_columns entity_columns_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4088,11 +3817,11 @@ ALTER TABLE ONLY public.people
     ADD CONSTRAINT people_pkey PRIMARY KEY (id);
 
 --
--- Name: qualification_jobs qualification_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: prospect_searches prospect_searches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.qualification_jobs
-    ADD CONSTRAINT qualification_jobs_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.prospect_searches
+    ADD CONSTRAINT prospect_searches_pkey PRIMARY KEY (id);
 
 --
 -- Name: scheduled_job_runs scheduled_job_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4128,13 +3857,6 @@ ALTER TABLE ONLY public.station_message_jobs
 
 ALTER TABLE ONLY public.station_message_jobs
     ADD CONSTRAINT station_message_jobs_pkey PRIMARY KEY (id);
-
---
--- Name: targeted_domains targeted_domains_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.targeted_domains
-    ADD CONSTRAINT targeted_domains_pkey PRIMARY KEY (id);
 
 --
 -- Name: team_members team_members_membership_key_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4524,12 +4246,6 @@ CREATE INDEX calling_stations_organization_idx ON public.calling_stations USING 
 --
 
 CREATE UNIQUE INDEX calling_stations_proxy_uq ON public.calling_stations USING btree (proxy_id) WHERE (proxy_id IS NOT NULL);
-
---
--- Name: campaigns_organization_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX campaigns_organization_idx ON public.campaigns USING btree (organization_id);
 
 --
 -- Name: companies_name_idx; Type: INDEX; Schema: public; Owner: -
@@ -5054,50 +4770,6 @@ CREATE INDEX grid_workbooks_folder_idx ON public.grid_workbooks USING btree (fol
 CREATE INDEX grid_workbooks_organization_idx ON public.grid_workbooks USING btree (organization_id);
 
 --
--- Name: idx_clean_country_c1; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_clean_country_c1 ON public.clean_domains USING btree (country_code, c1) WHERE (c1 IS NOT NULL);
-
---
--- Name: idx_clean_country_c1_c2; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_clean_country_c1_c2 ON public.clean_domains USING btree (country_code, c1, c2) WHERE (c2 IS NOT NULL);
-
---
--- Name: idx_clean_domains_apps_gin; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_clean_domains_apps_gin ON public.clean_domains USING gin (installed_apps_array);
-
---
--- Name: idx_clean_domains_categories; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_clean_domains_categories ON public.clean_domains USING btree (categories);
-
---
--- Name: idx_clean_domains_country_platform; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_clean_domains_country_platform ON public.clean_domains USING btree (country_code, platform);
-
---
--- Name: idx_clean_domains_country_rank; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_clean_domains_country_rank ON public.clean_domains USING btree (country_code, rank);
-
---
--- Name: idx_clean_domains_country_revenue; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_clean_domains_country_revenue ON public.clean_domains USING btree (country_code, annual_sales DESC NULLS LAST);
-
-ALTER TABLE public.clean_domains CLUSTER ON idx_clean_domains_country_revenue;
-
---
 -- Name: idx_crm_email_drafts_lead; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5176,36 +4848,6 @@ CREATE INDEX idx_crm_webhook_events_created_at ON public.crm_webhook_events USIN
 CREATE INDEX idx_crm_webhook_events_processed_created ON public.crm_webhook_events USING btree (processed, created_at);
 
 --
--- Name: idx_domains_categories; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_domains_categories ON public.domains USING btree (categories);
-
---
--- Name: idx_domains_country_annual_sales; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_domains_country_annual_sales ON public.domains USING btree (country_code, annual_sales DESC NULLS LAST);
-
---
--- Name: idx_domains_country_code; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_domains_country_code ON public.domains USING btree (country_code);
-
---
--- Name: idx_domains_country_platform; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_domains_country_platform ON public.domains USING btree (country_code, platform);
-
---
--- Name: idx_domains_country_rank; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_domains_country_rank ON public.domains USING btree (country_code, rank);
-
---
 -- Name: idx_outreach_emails_gmail_message_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5234,30 +4876,6 @@ CREATE INDEX idx_outreach_leads_next_send ON public.outreach_leads USING btree (
 --
 
 CREATE INDEX idx_outreach_mailbox_queue_mailbox_position ON public.outreach_mailbox_queue USING btree (mailbox_id, "position");
-
---
--- Name: idx_targeted_domains_campaign; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_targeted_domains_campaign ON public.targeted_domains USING btree (campaign_id);
-
---
--- Name: idx_targeted_domains_parent_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_targeted_domains_parent_id ON public.targeted_domains USING btree (parent_id);
-
---
--- Name: idx_targeted_domains_parent_pending; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_targeted_domains_parent_pending ON public.targeted_domains USING btree (parent_pending);
-
---
--- Name: idx_targeted_domains_status; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX idx_targeted_domains_status ON public.targeted_domains USING btree (status);
 
 --
 -- Name: import_runs_created_idx; Type: INDEX; Schema: public; Owner: -
@@ -5488,6 +5106,12 @@ CREATE INDEX people_organization_idx ON public.people USING btree (organization_
 CREATE INDEX people_phone_lookup_idx ON public.people USING btree (phone) WHERE (phone IS NOT NULL);
 
 --
+-- Name: prospect_searches_organization_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX prospect_searches_organization_idx ON public.prospect_searches USING btree (organization_id);
+
+--
 -- Name: sessions_user_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5504,18 +5128,6 @@ CREATE INDEX station_message_jobs_organization_idx ON public.station_message_job
 --
 
 CREATE INDEX station_message_jobs_queue_idx ON public.station_message_jobs USING btree (station_id, created_at) WHERE (status = ANY (ARRAY['queued'::text, 'claimed'::text]));
-
---
--- Name: targeted_domains_org_domain_uq; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX targeted_domains_org_domain_uq ON public.targeted_domains USING btree (organization_id, domain);
-
---
--- Name: targeted_domains_organization_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX targeted_domains_organization_idx ON public.targeted_domains USING btree (organization_id);
 
 --
 -- Name: team_members_team_id_idx; Type: INDEX; Schema: public; Owner: -
@@ -6033,13 +5645,6 @@ ALTER TABLE ONLY public.calling_stations
 
 ALTER TABLE ONLY public.calling_stations
     ADD CONSTRAINT calling_stations_proxy_fk FOREIGN KEY (proxy_id) REFERENCES public.calling_proxies(id) ON DELETE SET NULL;
-
---
--- Name: campaigns campaigns_organization_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.campaigns
-    ADD CONSTRAINT campaigns_organization_fk FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE RESTRICT;
 
 --
 -- Name: channel_settings channel_settings_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -7008,11 +6613,11 @@ ALTER TABLE ONLY public.people
     ADD CONSTRAINT people_organization_fk FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE RESTRICT;
 
 --
--- Name: qualification_jobs qualification_jobs_campaign_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: prospect_searches prospect_searches_organization_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.qualification_jobs
-    ADD CONSTRAINT qualification_jobs_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES public.campaigns(id);
+ALTER TABLE ONLY public.prospect_searches
+    ADD CONSTRAINT prospect_searches_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
 
 --
 -- Name: sessions sessions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -7034,20 +6639,6 @@ ALTER TABLE ONLY public.station_message_jobs
 
 ALTER TABLE ONLY public.station_message_jobs
     ADD CONSTRAINT station_message_jobs_station_fk FOREIGN KEY (station_id) REFERENCES public.calling_stations(id) ON DELETE CASCADE;
-
---
--- Name: targeted_domains targeted_domains_campaign_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.targeted_domains
-    ADD CONSTRAINT targeted_domains_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES public.campaigns(id);
-
---
--- Name: targeted_domains targeted_domains_organization_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.targeted_domains
-    ADD CONSTRAINT targeted_domains_organization_fk FOREIGN KEY (organization_id) REFERENCES public.organizations(id) ON DELETE RESTRICT;
 
 --
 -- Name: team_members team_members_team_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

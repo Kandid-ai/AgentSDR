@@ -48,7 +48,8 @@ import {
   RiUploadCloud2Line,
 } from "@remixicon/react";
 import type { GridColumn, GridRow, GridTable } from "@/lib/grid/schema";
-import { getIntegration } from "@/lib/integrations/catalog";
+import { getIntegration, getIntegrationAction } from "@/lib/integrations/catalog";
+import type { EnrichmentConfig } from "@/lib/grid/types";
 import IntegrationIcon from "./IntegrationIcon";
 import {
   isStaticColumnType,
@@ -91,7 +92,7 @@ import * as Checkbox from "@/components/alignui/checkbox";
  * copy of the add-column list.
  */
 const QUICK_COLUMN_TYPES: ColumnType[] = ["enrichment", "ai", "http", "formula"];
-import { displayHref, effectiveColumnType } from "@/lib/grid/value-types";
+import { displayHref, effectiveColumnType, prospectPersonId } from "@/lib/grid/value-types";
 import {
   coerceClipboardValue,
   parseClipboardText,
@@ -277,7 +278,7 @@ function editorFor(column: GridColumn): Pick<ColDef<RowData>, "cellEditor" | "ce
 }
 
 function isPendingMeta(meta: CellMeta | undefined): boolean {
-  return meta?.status === "queued" || meta?.status === "running" || meta?.status === "processing";
+  return meta?.status === "queued" || meta?.status === "running";
 }
 
 /** True while any of these rows still has a cell waiting on a run. */
@@ -484,15 +485,13 @@ const NO_RESULT = <span className="italic text-text-soft-400">No result</span>;
 function IntegrationActionCell(props: ICellRendererParams<RowData> & { onRun?: (rowId: string) => void; disabled?: boolean }) {
   if (props.node.rowPinned === "top") return props.value ?? "";
   const meta = props.data?.__meta?.[props.colDef?.field ?? ""] as CellMeta | undefined;
-  const inProgress = meta?.status === "queued" || meta?.status === "running" || meta?.status === "processing";
+  const inProgress = meta?.status === "queued" || meta?.status === "running";
 
   let content: React.ReactNode;
   if (meta?.status === "queued") {
     content = <span className="flex items-center gap-1.5 text-text-sub-600"><RiTimeLine className="size-4" />Queued…</span>;
   } else if (meta?.status === "running") {
     content = <span className="flex items-center gap-1.5 text-text-sub-600"><RiLoader4Line className="size-4 animate-spin" />Running…</span>;
-  } else if (meta?.status === "processing") {
-    content = <span className="flex items-center gap-1.5 text-blue-600 dark:text-blue-400"><RiLoader4Line className="size-4 animate-spin" />Waiting for provider…</span>;
   } else if (meta?.status === "error") {
     content = <span title={meta.error} className="flex items-center gap-1.5 truncate font-medium text-red-700 dark:text-red-400"><RiCloseCircleLine className="size-4 shrink-0" /><span className="truncate">{meta.error || "API call failed"}</span></span>;
   } else if (meta?.status === "success" && isMiss(meta) && (props.value === undefined || props.value === null || props.value === "")) {
@@ -530,13 +529,13 @@ function IntegrationActionCell(props: ICellRendererParams<RowData> & { onRun?: (
 function RunnerValueCell(props: ICellRendererParams<RowData> & { onRun?: (rowId: string) => void; disabled?: boolean }) {
   if (props.node.rowPinned === "top") return props.valueFormatted ?? props.value ?? "";
   const meta = props.data?.__meta?.[props.colDef?.field ?? ""] as CellMeta | undefined;
-  const inProgress = meta?.status === "queued" || meta?.status === "running" || meta?.status === "processing";
+  const inProgress = meta?.status === "queued" || meta?.status === "running";
   const text = props.valueFormatted ?? (props.value === undefined || props.value === null ? "" : String(props.value));
 
   let content: React.ReactNode;
   if (meta?.status === "queued") {
     content = <span className="flex items-center gap-1.5 text-text-sub-600"><RiTimeLine className="size-4" />Queued…</span>;
-  } else if (meta?.status === "running" || meta?.status === "processing") {
+  } else if (meta?.status === "running") {
     content = <span className="flex items-center gap-1.5 text-text-sub-600"><RiLoader4Line className="size-4 animate-spin" />Running…</span>;
   } else if (meta?.status === "error") {
     content = <span title={meta.error} className="flex items-center gap-1.5 truncate font-medium text-red-700 dark:text-red-400"><RiCloseCircleLine className="size-4 shrink-0" /><span className="truncate">{meta.error || "Run failed"}</span></span>;
@@ -604,7 +603,7 @@ function IntegrationOutputCell(props: ICellRendererParams<RowData> & { sourceCol
   const sourceMeta = props.sourceColumnKey
     ? props.data?.__meta?.[props.sourceColumnKey] as CellMeta | undefined
     : undefined;
-  if (sourceMeta?.status === "queued" || sourceMeta?.status === "running" || sourceMeta?.status === "processing") {
+  if (sourceMeta?.status === "queued" || sourceMeta?.status === "running") {
     return <span className="flex items-center gap-1.5 italic text-text-soft-400"><RiTimeLine className="size-4" />Waiting for result…</span>;
   }
   if (sourceMeta?.status === "error") {
@@ -710,6 +709,17 @@ export default function GridClient({
     afterColumnId?: string;
     beforeColumnId?: string;
   } | null>(null);
+  const prospectColumns = useMemo(() => {
+    const keys = new Set<string>();
+    if (enrichmentPosition) {
+      for (const row of rowData) {
+        for (const key of Object.keys(row.__meta)) {
+          if (prospectPersonId(row, row.__meta, key)) keys.add(key);
+        }
+      }
+    }
+    return keys;
+  }, [enrichmentPosition, rowData]);
   const [aiPosition, setAiPosition] = useState<{
     column?: GridColumn;
     afterColumnId?: string;
@@ -2157,6 +2167,17 @@ export default function GridClient({
       setNotice("There are no rows to run.");
       return;
     }
+    if (column.type === "enrichment") {
+      const config = column.config as EnrichmentConfig;
+      const action = getIntegrationAction(config.integrationKey, config.actionKey);
+      const count = rowIds?.length ?? unfiltered;
+      setRunMenu(null);
+      if (action && !await dialogs.confirm({
+        title: "Run " + column.name + "?",
+        description: "Estimated cost · $" + Number((action.price * count).toFixed(7)),
+        confirmLabel: "Run",
+      })) return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -2176,7 +2197,7 @@ export default function GridClient({
       setRunMenu(null);
       setBusy(false);
     }
-  }, [refetch, startWatching, table.id]);
+  }, [dialogs, refetch, startWatching, table.id, unfiltered]);
 
   const stopRun = useCallback(async () => {
     setStopping(true);
@@ -2455,7 +2476,7 @@ export default function GridClient({
           const classes: string[] = [];
           const meta = (p.data?.__meta?.[c.key] ?? undefined) as CellMeta | undefined;
           if (meta?.status === "error") classes.push("grid-cell-error");
-          if (meta?.status === "running" || meta?.status === "processing") classes.push("grid-cell-running");
+          if (meta?.status === "running") classes.push("grid-cell-running");
           return classes.join(" ");
         },
       };
@@ -3131,6 +3152,7 @@ export default function GridClient({
           tableId={table.id}
           columns={columns}
           firstRowIds={rowData.slice(0, 10).map((row) => row.__id)}
+          prospectColumns={prospectColumns}
           afterColumnId={enrichmentPosition.afterColumnId}
           beforeColumnId={enrichmentPosition.beforeColumnId}
           column={enrichmentPosition.column}

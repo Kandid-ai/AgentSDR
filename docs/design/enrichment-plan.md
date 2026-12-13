@@ -318,17 +318,9 @@ per column; cost derived from token usage.
 
 **Waterfall** — see below. The reason anyone chooses this category of tool.
 
-### Provider credentials, and why they stay in env
+### Provider credentials
 
-Providers are registered in a `grid_providers` table, but **credentials are
-never stored in the database** — the row holds the *name* of an environment
-variable, and the worker reads `process.env` at call time.
-
-This matters more for an open-source tool than a private one: self-hosters share
-database dumps, post them in issues, and restore them into staging. Keys in
-Postgres leak that way. Keys in env do not. The cost is that adding a provider
-needs a container restart, which is an acceptable trade for single-tenant
-deployments and matches how everything else in this app is already configured.
+Data actions use the organization's encrypted Treg connection. The generic HTTP column can read a named bearer token from the environment. See the [data integration notes](../../src/lib/integrations/README.md).
 
 ---
 
@@ -531,8 +523,6 @@ with `IF NOT EXISTS`.
 
 Open, and worth deciding before Phase 1 ends:
 
-- Should the existing `domains` / `clean_domains` datasets be browsable as grid
-  tables, or stay separate? They're a natural first data source.
 - Does the CSV importer need to handle dedupe-on-import against existing rows,
   or is that a later column-level concern?
 - One flat list of tables, or workbooks/folders as in the Clay screenshots?

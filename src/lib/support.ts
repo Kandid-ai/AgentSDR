@@ -31,7 +31,6 @@ export const DOCS_PAGES = [
   "whatsapp/calling#install-the-extension",
   "whatsapp/calling#update-the-extension",
   "integrations/openrouter#set-it-up",
-  "integrations/enrichment-providers#connect-a-provider-account",
 ] as const;
 
 export type DocsPage = (typeof DOCS_PAGES)[number];

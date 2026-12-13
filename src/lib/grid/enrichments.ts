@@ -1,10 +1,12 @@
 import { db } from "@/lib/db";
 import { and, desc, eq, sql } from "drizzle-orm";
+import { outputValue } from "@/lib/integrations/server/helpers";
+import type { IntegrationActionDefinition } from "@/lib/integrations/types";
 import { getIntegrationAction } from "@/lib/integrations/catalog";
 import { gridCellRuns, gridColumns, gridRows, type GridColumn } from "./schema";
 import { inOrgTables, tableInOrganization } from "./scope";
 import { assertNoCycle, listColumns, uniqueColumnKey, uniqueColumnName, validateColumnConfig } from "./columns";
-import { getIntegrationConnection } from "./providers";
+import { isPlatformConnected } from "@/lib/platform/credentials";
 import { responseOutputKey, valueAtJsonPointer } from "./json-pointer";
 import type { EnrichmentConfig, IntegrationOutputConfig } from "./types";
 import { inferResponseValueType } from "./value-types";
@@ -15,20 +17,15 @@ export async function createEnrichmentColumns(input: {
   actionKey: string;
   inputs: Record<string, string>;
   selectedOutputs: string[];
-  connectionId: string;
   autoRun: boolean;
   runCondition?: string;
   delaySeconds?: number;
-  runInBatches?: boolean;
   afterColumnId?: string;
   beforeColumnId?: string;
 }): Promise<GridColumn[]> {
   const action = getIntegrationAction(input.integrationKey, input.actionKey);
   if (!action) throw new Error("Unknown integration action");
-  const connection = await getIntegrationConnection(input.connectionId);
-  if (!connection || connection.integrationKey !== input.integrationKey || !connection.verified) {
-    throw new Error("Select a verified integration account before saving");
-  }
+  if (!(await isPlatformConnected("treg"))) throw new Error("Connect Treg in Settings → Data → Connection.");
 
   if (!(await tableInOrganization(input.tableId))) throw new Error("That table no longer exists");
   const existing = await listColumns(input.tableId);
@@ -64,13 +61,10 @@ export async function createEnrichmentColumns(input: {
   const config: EnrichmentConfig = {
     integrationKey: input.integrationKey,
     actionKey: input.actionKey,
-    handlerKey: action.handlerKey,
     inputs: bindings,
     outputs: Object.fromEntries(outputKeys),
-    connectionId: input.connectionId,
     runCondition: input.runCondition?.trim() || undefined,
     delaySeconds: input.delaySeconds,
-    runInBatches: input.runInBatches,
   };
   validateColumnConfig("enrichment", config, existing);
 
@@ -125,18 +119,13 @@ export async function updateEnrichmentColumns(input: {
   actionKey: string;
   inputs: Record<string, string>;
   selectedOutputs: string[];
-  connectionId: string;
   autoRun: boolean;
   runCondition?: string;
   delaySeconds?: number;
-  runInBatches?: boolean;
 }): Promise<GridColumn[]> {
   const action = getIntegrationAction(input.integrationKey, input.actionKey);
   if (!action) throw new Error("Unknown integration action");
-  const connection = await getIntegrationConnection(input.connectionId);
-  if (!connection || connection.integrationKey !== input.integrationKey || !connection.verified) {
-    throw new Error("Select a verified integration account before saving");
-  }
+  if (!(await isPlatformConnected("treg"))) throw new Error("Connect Treg in Settings → Data → Connection.");
 
   const existing = await listColumns(input.tableId);
   const current = existing.find((column) => column.id === input.columnId);
@@ -170,13 +159,10 @@ export async function updateEnrichmentColumns(input: {
   const config: EnrichmentConfig = {
     integrationKey: input.integrationKey,
     actionKey: input.actionKey,
-    handlerKey: action.handlerKey,
     inputs: bindings,
     outputs: Object.fromEntries(outputKeys),
-    connectionId: input.connectionId,
     runCondition: input.runCondition?.trim() || undefined,
     delaySeconds: input.delaySeconds,
-    runInBatches: input.runInBatches,
   };
   validateColumnConfig("enrichment", config, existing);
   const dependencies = [...new Set(Object.values(bindings).map((binding) => binding.columnKey))];
@@ -225,8 +211,7 @@ export async function updateEnrichmentColumns(input: {
         autoRun: false,
       })));
       await backfillAdditions(tx, input.tableId, current.key, additions.map((output) => ({
-        columnKey: outputKeys.get(output.key)!,
-        outputKey: output.key,
+        columnKey: outputKeys.get(output.key)!, output,
       })));
     }
   });
@@ -235,36 +220,6 @@ export async function updateEnrichmentColumns(input: {
 }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
-/**
- * Finds the value a catalog output holds in a saved provider response.
- *
- * Handlers derive their outputs from the response in code the grid cannot
- * replay, so this looks the output's key up as a field name instead — the
- * shallowest field with that name, case-insensitively, whose value is present
- * (`mxProvider` inside `emails[0]`, `status` at the top of a verification).
- * An output with no field of that name stays empty rather than guessed.
- */
-export function findOutputInResponse(response: unknown, outputKey: string): unknown {
-  const wanted = outputKey.toLowerCase();
-  let level: unknown[] = [response];
-  for (let depth = 0; depth < 6 && level.length; depth += 1) {
-    const next: unknown[] = [];
-    for (const node of level) {
-      if (!node || typeof node !== "object") continue;
-      if (Array.isArray(node)) {
-        next.push(...node);
-        continue;
-      }
-      for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-        if (key.toLowerCase() === wanted && value !== undefined && value !== null) return value;
-        next.push(value);
-      }
-    }
-    level = next;
-  }
-  return undefined;
-}
 
 /**
  * Fills output columns added to an existing enrichment from each row's latest
@@ -276,12 +231,13 @@ async function backfillAdditions(
   tx: Tx,
   tableId: string,
   sourceKey: string,
-  additions: { columnKey: string; outputKey: string }[],
+  additions: { columnKey: string; output: IntegrationActionDefinition["outputs"][number] }[],
 ): Promise<void> {
   // DISTINCT ON keeps one run per row: the newest that actually has a response.
   const runs = await tx
     .selectDistinctOn([gridCellRuns.rowId], {
       rowId: gridCellRuns.rowId,
+      request: gridCellRuns.request,
       response: gridCellRuns.response,
       provider: gridCellRuns.provider,
       costCents: gridCellRuns.costCents,
@@ -302,8 +258,9 @@ async function backfillAdditions(
     const cells: Record<string, unknown> = {};
     const meta: Record<string, unknown> = {};
     for (const addition of additions) {
-      const value = findOutputInResponse(run.response, addition.outputKey);
-      if (value === undefined) continue;
+      const domain = valueAtJsonPointer(run.request, "/inputs/domain");
+      const value = outputValue(addition.output, run.response, typeof domain === "string" ? domain : "");
+      if (value == null) continue;
       cells[addition.columnKey] = value;
       meta[addition.columnKey] = {
         status: "success",

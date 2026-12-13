@@ -61,17 +61,6 @@ const SILENT_WRITES: RegExp[] = [
   /^\/api\/whatsapp\/chats\/[^/]+\/read$/,
 ];
 
-/**
- * GETs that start work: model calls or the qualification job runner.
- * Refused like a mutation. (The OpenRouter model list answers from a fixed
- * catalog in the demo instead: src/lib/demo/openrouterCatalog.ts.)
- */
-const ACTIVE_GETS: RegExp[] = [
-  /^\/api\/debug-env/,
-  /^\/api\/qualify/,
-  /^\/api\/campaigns\/[^/]+\/stream$/,
-];
-
 export type DemoBlock =
   | { kind: "enter" }
   | { kind: "refuse" }
@@ -95,7 +84,7 @@ export function demoRequestBlock(pathname: string, method: string, env: Environm
   }
 
   if (m === "GET" || m === "HEAD" || m === "OPTIONS") {
-    return ACTIVE_GETS.some((re) => re.test(pathname)) ? { kind: "refuse" } : null;
+    return null;
   }
 
   if (SILENT_WRITES.some((re) => re.test(pathname))) return { kind: "silent" };

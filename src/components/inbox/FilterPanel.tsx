@@ -1,13 +1,10 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
-import { RiArrowDownSLine, RiSearchLine } from "@remixicon/react";
-import * as Badge from "@/components/alignui/badge";
+import { useEffect, useState } from "react";
 import * as Button from "@/components/alignui/button";
-import * as Checkbox from "@/components/alignui/checkbox";
 import * as Input from "@/components/alignui/input";
 import * as SegmentedControl from "@/components/alignui/segmented-control";
-import { cn } from "@/utils/cn";
+import { CollapsibleMultiSelect } from "@/components/page/FilterDisclosure";
 import { FilterField, FilterPopover } from "./shell/InboxShell";
 
 export type InboxFilterState = {
@@ -60,75 +57,6 @@ const TIME_MODES: { key: TimeMode; label: string }[] = [
   { key: "yesterday", label: "Yesterday" },
   { key: "custom", label: "Custom" },
 ];
-
-/** A collapsible checklist: the section title with how many are ticked, the options when open. */
-function CollapsibleMultiSelect<T extends { id: string; label: string; subtitle?: string | null }>({
-  title,
-  options,
-  selected,
-  onToggle,
-  searchable,
-  onSearch,
-}: {
-  title: string;
-  options: T[];
-  selected: string[];
-  onToggle: (id: string) => void;
-  searchable?: boolean;
-  onSearch?: (q: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const baseId = useId();
-  return (
-    <div className="overflow-hidden rounded-lg ring-1 ring-inset ring-stroke-soft-200">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="flex h-9 w-full items-center justify-between gap-2 px-3 text-left outline-none transition hover:bg-bg-weak-50 focus-visible:bg-bg-weak-50"
-      >
-        <span className="text-label-sm text-text-strong-950">{title}</span>
-        <span className="flex items-center gap-2">
-          {selected.length > 0 && (
-            <Badge.Root size="medium" variant="lighter" color="blue">
-              {selected.length} selected
-            </Badge.Root>
-          )}
-          <RiArrowDownSLine className={cn("size-4 text-text-soft-400 transition-transform", open && "rotate-180")} aria-hidden="true" />
-        </span>
-      </button>
-      {open && (
-        <div className="border-t border-stroke-soft-200">
-          {searchable && (
-            <div className="px-2 pt-2">
-              <Input.Root size="xsmall">
-                <Input.Wrapper>
-                  <Input.Icon as={RiSearchLine} />
-                  <Input.Input type="search" aria-label={`Search ${title.toLowerCase()}`} placeholder="Search…" onChange={(e) => onSearch?.(e.target.value)} />
-                </Input.Wrapper>
-              </Input.Root>
-            </div>
-          )}
-          <div className="max-h-44 overflow-y-auto p-1">
-            {options.length === 0 && <p className="px-2 py-2 text-paragraph-xs text-text-soft-400">No results</p>}
-            {options.map((opt) => {
-              const id = `${baseId}-${opt.id}`;
-              return (
-                <label key={opt.id} htmlFor={id} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 transition hover:bg-bg-weak-50">
-                  <Checkbox.Root id={id} checked={selected.includes(opt.id)} onCheckedChange={() => onToggle(opt.id)} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-paragraph-sm text-text-strong-950">{opt.label}</span>
-                    {opt.subtitle && <span className="block truncate text-paragraph-xs text-text-soft-400">{opt.subtitle}</span>}
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 /**
  * Master Inbox filters: a "Filter" button opening a popover of leads,

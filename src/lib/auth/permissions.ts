@@ -8,7 +8,7 @@ import { adminAc, defaultStatements, memberAc, ownerAc } from "better-auth/plugi
  *
  * Better Auth's own statements (organization, member, invitation, team, ac)
  * keep their default grants; ours are added on top:
- * - integrations — connect / edit / disconnect Unipile, Google, R2, enrichment keys
+ * - integrations — connect / edit / disconnect Unipile, Google, R2 and Treg
  * - aiSettings — the OpenRouter connection and model choices
  */
 export const statements = {

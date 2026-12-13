@@ -100,7 +100,7 @@ async function main() {
     legacyKeyFingerprints: legacySecrets.map(fingerprint),
   }));
 
-  const client = new Client({ connectionString, ssl: { rejectUnauthorized: false } });
+  const client = new Client({ connectionString, ssl: process.env.DATABASE_SSL === "disable" ? false : { rejectUnauthorized: false } });
   await client.connect();
   const summary = { total: 0, alreadyCurrent: 0, rotatable: 0, rotated: 0, unresolved: 0 };
   const results: Array<Record<string, unknown>> = [];
@@ -111,12 +111,12 @@ async function main() {
       SELECT
         c.id,
         c.provider_id,
-        p.config->>'integrationKey' AS integration_key,
+        COALESCE(p.config->>'platformKey', p.config->>'aiProviderKey') AS integration_key,
         p.name AS provider_name,
         c.encrypted_payload
       FROM grid_provider_credentials c
       JOIN grid_providers p ON p.id = c.provider_id
-      WHERE p.config ? 'integrationKey'
+      WHERE p.config ?| ARRAY['platformKey', 'aiProviderKey']
       ORDER BY p.created_at
       FOR UPDATE OF c
     `);

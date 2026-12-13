@@ -193,7 +193,7 @@ export async function duplicateTable(id: string): Promise<GridTable> {
              -- would spin in the copy forever. Finished and error states stay.
              (SELECT COALESCE(jsonb_object_agg(m.key, m.value), '{}'::jsonb)
                 FROM jsonb_each(cell_meta) AS m
-               WHERE COALESCE(m.value ->> 'status', '') NOT IN ('queued', 'running', 'processing')),
+               WHERE COALESCE(m.value ->> 'status', '') NOT IN ('queued', 'running')),
              nextval('grid_row_version_seq')
         FROM ${gridRows} WHERE ${gridRows.tableId} = ${source.id}
          AND ${gridRows.tableId} IN (SELECT id FROM ${gridTables} WHERE organization_id = ${currentOrganizationId()})

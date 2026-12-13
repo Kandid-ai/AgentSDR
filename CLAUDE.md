@@ -41,7 +41,7 @@ Drizzle table definitions live in domain-scoped files, not one central schema:
 - `src/lib/outreach/schema.ts` — campaigns, leads, mailboxes, emails
 - `src/lib/crm/schema.ts` — CRM workflow, conversations, sequences, and knowledge
 - `src/lib/inbox/schema.ts` — Master Inbox and inbound-delivery diagnostics
-- `src/lib/qualification/schema.ts` — domain qualification
+- `src/lib/prospecting/schema.ts` — saved Prospeo searches
 - `src/lib/calls/schema.ts` — WhatsApp calls placed from the app (`call_sessions`)
 - `src/lib/scheduler/schema.ts` — the in-process scheduler's slot claims
   (`scheduled_job_runs`, platform-wide; see `src/lib/scheduler/`)
@@ -138,12 +138,11 @@ Env keeps only what is needed before the database can be read or decrypted
 (`DATABASE_URL`, `BETTER_AUTH_*`, `INTEGRATION_CREDENTIALS_KEY`), platform
 infrastructure shared by every organization (`RESEND_API_KEY`,
 `AUTH_EMAIL_FROM`, `GOOGLE_CLIENT_ID/SECRET` for sign-in), public URLs,
-cron secrets and tuning knobs. Two deliberate exceptions:
+cron secrets and tuning knobs. Treg supplies all data provider actions via
+Settings → Data → Connection. Prospeo is the only Prospecting source.
+Use the shared Tables catalog for additional Treg enrichment actions.
 
-- Prospecting's domain qualification reads `APOLLO_API_KEY` (a master key).
-  It is not an integration because that section is slated for removal;
-  Apollo for tables is a separate, per-table enrichment connection.
-- The table HTTP column's `authEnvVar` calls an API the user names, and
+- The table HTTP- The table HTTP column's `authEnvVar` calls an API the user names, and
   reads the secret from an env var the user names. The name must start with
   `GRID_HTTP_SECRET_` (checked when the column is saved and again when it
   runs), so a member cannot point it at `DATABASE_URL` or

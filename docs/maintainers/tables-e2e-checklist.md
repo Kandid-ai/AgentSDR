@@ -137,13 +137,13 @@ filled by whichever deployment's worker is live — test those after a deploy.
 
 | # | Operation | Pass when |
 |---|---|---|
-| J1 | Open Add enrichment; browse providers | Connected ones usable, others prompt to connect |
+| J1 | Open Add enrichment | Actions available with Treg connected, otherwise link to Settings → Data → Connection |
 | J2 | Map inputs (domain, name, LinkedIn URL); pick outputs | Saved; outputs become columns |
-| J3 | Each connected provider on 2 rows **$** — Apollo, Hunter, FindyMail, Icypeas, Snov, Lusha, RocketReach, ContactOut, FullEnrich, Cleanlist (finders); MillionVerifier, ZeroBounce, Hunter verify (verifiers) | Real values in output columns; misses marked as such; costs recorded |
+| J3 | Test each request format with synthetic responses | Credentials stay on the server and the correct fields reach output columns |
 | J4 | Row missing a required input | Not run, no credit spent |
 | J5 | Edit the enrichment: add an output | New column backfilled from the last successful run |
 | J6 | Delete an output column; delete the source with its outputs | Output gone from the source; source deletion asks first |
-| J7 | Async provider (waiting for provider) | Cell shows waiting, then the result |
+| J7 | Disconnect Treg, then run an action | No request is sent and existing values stay intact |
 | J8 | Provider error (bad key / rate limit) | Clear error on the cell |
 | J9 | Chain: enrichment output feeds an AI column (auto-run) **$** | AI runs only after the email arrives |
 

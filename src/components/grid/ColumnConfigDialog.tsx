@@ -352,7 +352,7 @@ export default function ColumnConfigDialog({
               <Field label="Response path" hint="Optional dot path, for example data.person.email."><input value={responsePath} onChange={(event) => { setResponsePath(event.target.value); setError(null); }} placeholder="data.result" className={inputClass} /></Field>
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Credential env var" hint="Must start with GRID_HTTP_SECRET_. Only the name is stored."><input value={authEnvVar} onChange={(event) => { setAuthEnvVar(event.target.value); setError(null); }} placeholder="GRID_HTTP_SECRET_ACME" className={inputClass} /></Field>
-                <Field label="Provider key"><input value={providerKey} onChange={(event) => { setProviderKey(event.target.value); setError(null); }} placeholder="apollo" className={inputClass} /></Field>
+                <Field label="Provider key"><input value={providerKey} onChange={(event) => { setProviderKey(event.target.value); setError(null); }} className={inputClass} /></Field>
               </div>
               <Field label="Cost per call (cents)"><input type="number" min="0" step="0.000001" value={costCents} onChange={(event) => { setCostCents(event.target.value); setError(null); }} placeholder="0" className={inputClass} /></Field>
             </>

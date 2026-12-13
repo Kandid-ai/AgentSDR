@@ -84,8 +84,7 @@ last plugin. React Server Components cannot set cookies.
   (LinkedIn `Lead`/`Connection`/`Message`, `crm_records`,
   `crm_conversations`, `crm_events`, `call_messages`…). The remaining ~30
   children inherit scope through a NOT NULL foreign key.
-- **Stays global:** `domains` and `clean_domains` (6 M rows of public store
-  data), `crm_categories` (four fixed system categories, CHECK-enforced),
+- **Stays global:** `crm_categories` (four fixed system categories, CHECK-enforced),
   LinkedIn `JobRun`/`JobLog`, `_prisma_migrations`.
 - **Workspace singletons that become per-organization:** platform
   integrations (`grid_providers` keys `platform-*`), OpenRouter BYOK settings,
@@ -158,7 +157,7 @@ the whole migration has been rehearsed (§5).
 
 ### Phase 0 — Safety net
 - Install PostgreSQL 18 locally; `pg_dump` the live schema and all tenant
-  data (424 MB, excluding the `domains`/`clean_domains` data) into a local
+  data into a local
   database. **All development and the full rehearsal run against this copy.**
 - Take a fresh dump of the live tenant tables immediately before the
   production migration (the rollback point).
@@ -206,7 +205,7 @@ the whole migration has been rehearsed (§5).
 
 ### Phase 4 — Scope every read and write (the bulk)
 Area by area, each a separate commit with its own tests: **leads, outreach,
-CRM, inbox, LinkedIn, WhatsApp, calls, grid/tables, qualification/prospecting,
+CRM, inbox, LinkedIn, WhatsApp, calls, grid/tables, prospecting,
 settings & analytics.** Rules:
 - Lib functions take `organizationId` as their first argument; route handlers
   pass `ctx.organizationId`. No lib function reads the session itself (so

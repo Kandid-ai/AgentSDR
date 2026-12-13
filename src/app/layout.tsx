@@ -27,7 +27,7 @@ export const metadata: Metadata = {
   title: "AgentSDR",
   // A private workspace behind sign-in: keep every page out of search.
   robots: { index: false, follow: false },
-  description: "Outreach, qualification and CRM for GTM teams",
+  description: "Prospecting, outreach and CRM for GTM teams",
   // The favicon is src/app/icon.svg and apple-icon.png (Next's file convention):
   // the brand tile, which reads on light and dark tabs alike.
 };

@@ -60,6 +60,7 @@ export function isMigrationControlPaused(
 }
 
 const BLOCKED_MUTATION_PREFIXES = [
+  "/api/prospecting",
   "/api/grid/tables/", // enrichment runs and grid-to-campaign enrollment
   "/api/linkedin/campaigns",
   "/api/linkedin/jobs",

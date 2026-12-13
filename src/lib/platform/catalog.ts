@@ -5,10 +5,7 @@
  * page of the channel it powers (PLATFORM_SETTINGS_HREF), and a feature works
  * only while its integration is connected. None of them is read from env.
  *
- * Not to be confused with `src/lib/integrations`, the enrichment providers a
- * grid column calls per row (any number of accounts each). OpenRouter is not
- * here either: it has its own connection flow under `src/lib/ai`
- * (Settings → AI provider).
+ * Treg supplies the data actions in Tables and Prospecting. OpenRouter has its own settings.
  *
  * Client-safe — the settings UI imports this. Credentials are resolved in
  * `credentials.ts`.
@@ -16,10 +13,11 @@
 
 import { docsPageUrl } from "@/lib/support";
 
-export type PlatformKey = "unipile" | "google" | "r2" | "gologin" | "calcom" | "langfuse" | "elevenlabs";
+export type PlatformKey = "treg" | "unipile" | "google" | "r2" | "gologin" | "calcom" | "langfuse" | "elevenlabs";
 
 /** The decrypted credential object stored for each platform. */
 export type PlatformCredentials = {
+  treg: { apiKey: string };
   unipile: {
     /** The DSN from the Unipile dashboard, e.g. https://api8.unipile.com:13851 — no trailing slash. */
     baseUrl: string;
@@ -122,6 +120,18 @@ export type PlatformIntegration = {
 const GMAIL_SCOPES = "https://www.googleapis.com/auth/gmail.send,https://www.googleapis.com/auth/gmail.readonly";
 
 export const PLATFORM_INTEGRATIONS: readonly PlatformIntegration[] = [
+  {
+    key: "treg",
+    name: "Treg",
+    description: "",
+    enables: ["Prospecting", "Tables"],
+    websiteUrl: "https://treg.to",
+    iconUrl: "/Integrations - Icon/treg.svg",
+    docsUrl: "https://treg.to/docs",
+    guideUrl: "https://treg.to/docs",
+    setupSteps: ["In Treg, open Team and create an API key for AgentSDR."],
+    fields: [{ key: "apiKey", label: "API key", inputType: "password", required: true, secret: true }],
+  },
   {
     key: "unipile",
     name: "Unipile",
@@ -424,6 +434,7 @@ export const OPENROUTER_ICON_URL = "/Integrations - Icon/openrouter.svg";
  * screens pass their own page to RequiresPlatform.
  */
 export const PLATFORM_SETTINGS_HREF: Record<PlatformKey, string> = {
+  treg: "/settings/data-connection",
   google: "/settings/email-connection",
   unipile: "/settings/linkedin-connection",
   r2: "/settings/whatsapp-connection",
@@ -435,6 +446,7 @@ export const PLATFORM_SETTINGS_HREF: Record<PlatformKey, string> = {
 
 /** Where that page sits in the Settings sidebar, for messages. */
 export const PLATFORM_SETTINGS_LABEL: Record<PlatformKey, string> = {
+  treg: "Settings → Data → Connection",
   google: "Settings → Email → Connection",
   unipile: "Settings → LinkedIn → Connection",
   r2: "Settings → WhatsApp → Integrations",
@@ -461,6 +473,7 @@ export type PlatformStatus = {
   /** Secret fields that currently hold a value. */
   secretsSet: string[];
   verifiedAt: string | null;
+  balanceMicro?: number;
   /** Unipile only: the outcome of registering its webhooks. */
   webhooks?: UnipileWebhookRegistration | null;
   /** Langfuse only: the outcome of uploading AgentSDR's prompts on the last save. */
