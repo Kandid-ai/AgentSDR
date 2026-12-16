@@ -95,6 +95,7 @@ export async function connectMailbox(input: {
       .set({
         status: "connected",
         lastError: null,
+        consecutiveRefusals: 0,
         lastTestedAt: new Date(),
         lastHistoryId: test.historyId,
         displayName: input.displayName?.trim() || existing?.displayName || null,
