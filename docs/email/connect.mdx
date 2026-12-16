@@ -71,13 +71,19 @@ Each row shows a status, how many emails went out today against the mailbox's da
 | **Connected** | Can send. |
 | **Failed** | The last connection test failed, or Google refused to let it send three times in a row. The error appears under the address; click **Test again**. |
 | **Connecting** | The first test has not finished. |
-| **Disabled** | Not sending. |
+| **Paused** | Too many of its emails bounced. The reason appears under the address; click **Resume** once the lead lists are fixed. |
 
 Only **Connected** mailboxes send. The cards above the table summarise **Connected**, **Needs attention**, **Sent today** and **Left today** (daily limits of connected mailboxes minus what they sent). Failed mailboxes are sorted to the top.
 
 ### When Google refuses a mailbox
 
 Sometimes Google refuses to let a mailbox send at all: its domain-wide delegation was removed, the user was suspended, or Gmail was turned off for them. One refusal only rests the mailbox for 30 minutes, because Google sometimes refuses for a moment. After three refusals in a row, AgentSDR marks the mailbox **Failed** and stops sending from it, and emails the organization's owners and admins once. Fix the access in Google Workspace, then use **Test connection**: a passing test makes it **Connected** again. A refusal never counts against the lead.
+
+### When too many emails bounce
+
+Sending on to addresses that bounce is one of the fastest ways to hurt a domain's reputation. Each time a bounce comes back to a mailbox, AgentSDR counts how many of the people it emailed in the last 7 days bounced. If that reaches the **Pause on bounces** [Sending rule](/workspace/sending-rules) (5% by default), and the mailbox emailed at least 20 people, the mailbox is **Paused**: it stops sending and the owners and admins get one email.
+
+Bounces usually mean a list with bad or guessed addresses, so check the campaign's leads before resuming. **Resume** tests the connection and starts the count again from that moment, so the bounces that paused it do not pause it again.
 
 Use the **...** menu on a row for **Test connection**, **Send test email** (connected mailboxes only), **Name and daily limit**, **Sending hours**, **Signature** and **Remove mailbox**. Removing a mailbox stops it sending, and emails scheduled from it do not go out.
 

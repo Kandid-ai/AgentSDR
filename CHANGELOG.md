@@ -15,6 +15,13 @@ Each release lists the database migrations it needs; see
 
 ### Changed
 
+- **A mailbox whose emails bounce too much is paused.** When a bounce comes
+  back and at least 5% of the people the mailbox emailed in the last 7 days
+  bounced (and it emailed at least 20), the mailbox becomes **Paused**,
+  stops sending, and owners and admins get one email. **Resume** on its row
+  starts the count again. The percentage is a new email Sending rule, **Pause
+  a mailbox when this share of its emails bounce** (1% to 25%). No migration:
+  the status `disabled`, which nothing set before, is shown as Paused.
 - **A mailbox Google keeps refusing is marked Failed.** After three refusals
   in a row (delegation removed, user suspended, Gmail turned off), the
   mailbox becomes Failed and stops trying, and the organization's owners and

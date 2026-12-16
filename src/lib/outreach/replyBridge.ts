@@ -6,6 +6,7 @@ import { type StepLogger } from "@/lib/debugLog";
 import { htmlToPlainText, looksLikeHtml } from "@/lib/email/htmlToText";
 import { mailboxes, outreachLeads } from "./schema";
 import { suppressEmailOutreach } from "./suppression";
+import { checkMailboxBounceRate } from "./mailboxHealth.server";
 import type { InboundMessage } from "./gmail";
 import { upsertPerson, withLeadTransaction } from "@/lib/leads/records";
 import { people } from "@/lib/leads/schema";
@@ -385,6 +386,8 @@ export async function ingestGmailReply(
     isKnownOutreachRecipient?: (email: string) => Promise<boolean>;
     storeInMasterInbox?: typeof storeGmailMessageInMasterInbox;
     suppress?: typeof suppressEmailOutreach;
+    /** After a bounce is recorded: pause the mailbox if too many of its emails bounce (mailboxHealth.server.ts). */
+    checkBounceRate?: (mailboxAddress: string) => Promise<unknown>;
     findThreadConversation?: (mailboxAddress: string, threadId: string) => Promise<ThreadConversation | null>;
     ingestCrm?: typeof ingestCrmInboundReply;
     stopSenderOutreach?: StopSenderOutreach;
@@ -397,6 +400,10 @@ export async function ingestGmailReply(
   }
   if (looksLikeBounceNotification(msg)) {
     const handled = await handleBounce(mailboxAddress, msg, log, options.suppress ?? suppressEmailOutreach);
+    if (handled && !handled.skipped) {
+      // An injected suppress means no database (tests): skip the check unless one is given too.
+      await (options.checkBounceRate ?? (options.suppress ? async () => undefined : checkMailboxBounceRate))(mailboxAddress);
+    }
     if (handled) return handled;
   }
   // Skip messages we sent ourselves (shouldn't normally show up under

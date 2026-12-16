@@ -7,6 +7,9 @@
  *   - Google refusing the mailbox: each refusal rests it; a few in a row mark
  *     it Failed (it stops being used), and a send that goes through starts
  *     the count again.
+ *   - Bounces: a bounce notice that pushes a mailbox's bounces past the
+ *     organization's limit (5% by default, over at least 20 emails) pauses
+ *     it; one below the limit does not.
  *
  *   DATABASE_URL=postgres://postgres@127.0.0.1:55432/agentsdr_e2e DATABASE_SSL=disable \
  *     bun run --conditions=react-server scripts/e2e/mailbox-health.ts
@@ -30,6 +33,8 @@ const { organizations } = await import("@/lib/auth/schema");
 const { people } = await import("@/lib/leads/schema");
 const { mailboxes, outreachCampaigns, outreachLeads, outreachMailboxQueue, outreachEmails } = await import("@/lib/outreach/schema");
 const { runSchedulerTick } = await import("@/lib/outreach/scheduler");
+const { ingestGmailReply } = await import("@/lib/outreach/replyBridge");
+const { createStepLogger } = await import("@/lib/debugLog");
 const { EmailSendError } = await import("@/lib/outreach/sendErrors");
 const { runInOrganization, currentOrganizationId } = await import("@/lib/tenancy/scope");
 type SendEmail = typeof import("@/lib/outreach/gmail").sendEmail;
@@ -150,10 +155,59 @@ async function refusalScenario() {
   });
 }
 
+async function bounceScenario() {
+  const { mailbox, lead: queuedLead } = await mailboxWithQueuedLead("bounces");
+  // 40 people this mailbox emailed in the last days.
+  const recipients = await runInOrganization(orgId, async () => {
+    const [campaign] = await db.select().from(outreachCampaigns).where(eq(outreachCampaigns.id, queuedLead.campaignId));
+    const list: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      const email = `bounce-${i}-${crypto.randomUUID().slice(0, 6)}@lead.test`;
+      const [person] = await db.insert(people).values({ organizationId: currentOrganizationId(), email, firstName: `B${i}`, source: "mailbox-health-e2e" }).returning();
+      const [lead] = await db.insert(outreachLeads).values({ personId: person!.id, campaignId: campaign!.id, sequenceStatus: "initial_sent", currentStep: 1, mailboxId: mailbox.id }).returning();
+      await db.insert(outreachEmails).values({ leadId: lead!.id, mailboxId: mailbox.id, stepNumber: 1, status: "sent", sentAt: new Date(Date.now() - 2 * 3600_000), attempts: 1 });
+      list.push(email);
+    }
+    return list;
+  });
+  const bounceNotice = (recipient: string) => runInOrganization(orgId, () => ingestGmailReply(mailbox.emailAddress, {
+    gmailMessageId: `ndr-${crypto.randomUUID()}`,
+    threadId: `ndr-thread-${crypto.randomUUID()}`,
+    fromEmail: "mailer-daemon@googlemail.com",
+    fromName: "Mail Delivery Subsystem",
+    toEmail: mailbox.emailAddress,
+    to: [], cc: [], replyTo: [], ccEmails: [],
+    subject: "Delivery Status Notification (Failure)",
+    bodyText: `Address not found\n\nYour message wasn't delivered to ${recipient} because the address couldn't be found.`,
+    messageId: `<ndr-${crypto.randomUUID()}@googlemail.com>`,
+    inReplyTo: null,
+    internalDate: new Date(),
+  } as never, createStepLogger()));
+  const status = async () => (await db.select().from(mailboxes).where(eq(mailboxes.id, mailbox.id)))[0]!;
+
+  await check("one bounce in 40 (2.5%) leaves the mailbox sending", async () => {
+    const result = await bounceNotice(recipients[0]!);
+    assert.deepEqual(result, { leadId: null, skipped: false });
+    assert.equal((await status()).status, "connected");
+  });
+
+  await check("a second (5%, the default limit) pauses it with the numbers, and it stops sending", async () => {
+    await bounceNotice(recipients[1]!);
+    const row = await status();
+    assert.equal(row.status, "disabled");
+    assert.match(row.lastError ?? "", /2 of 40/);
+    let calls = 0;
+    await db.update(mailboxes).set({ nextEmailTime: null }).where(eq(mailboxes.id, mailbox.id));
+    await runSchedulerTick({ send: async () => { calls += 1; throw new Error("a paused mailbox must not send"); }, now: new Date() });
+    assert.equal(calls, 0);
+  });
+}
+
 // The scheduler opens each organization's scope itself, so the scenarios run outside one.
 const [org] = await db.insert(organizations).values({ name: `Mailbox health e2e ${token}`, slug: `mailbox-health-e2e-${token}` }).returning();
 orgId = org!.id;
 await quotaScenario();
 await refusalScenario();
+await bounceScenario();
 console.log(`\n${passed} checks passed.`);
 process.exit(0);
