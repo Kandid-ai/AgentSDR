@@ -401,8 +401,10 @@ export function useRowMutations({ onActionsChange, pipeline, onMutated, onRowGon
     setNotice(null);
     try {
       await crmFetch(path, { method, body: JSON.stringify(body) });
+      // Say it worked as soon as it has, not after the row is re-read too.
+      setNotice({ tone: "success", text: success });
       const fresh = await refreshRow(id);
-      setNotice({ tone: "success", text: fresh ? success : `${success} — this contact no longer needs attention.` });
+      if (!fresh) setNotice({ tone: "success", text: `${success} — this contact no longer needs attention.` });
       onMutated?.();
       return true;
     } catch (cause) {

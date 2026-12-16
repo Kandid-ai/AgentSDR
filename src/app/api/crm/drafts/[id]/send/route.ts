@@ -8,9 +8,17 @@ import { parseExtraRecipients } from "@/lib/inbox/replyRequest";
 import { sendDraft } from "@/lib/crm/send";
 import { runInOrganization } from "@/lib/tenancy/scope";
 
+/** A person's send slower than this logs where the time went. */
+const SLOW_SEND_MS = 4_000;
+
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  // A send the server finished in ~2 s once took ~16 s on screen; these marks
+  // say whether the wait was before us (auth, a free connection) or inside.
+  const started = Date.now();
+  const marks: Record<string, number> = {};
   try {
     const ctx = await requireCrmMutationContext(request);
+    marks.auth = Date.now() - started;
     return await runInOrganization(ctx.organizationId, async () => {
       const value = await readCrmJson(request);
       assertObject(value);
@@ -26,6 +34,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         bodyText: parseRequiredText(value.bodyText ?? value.body, "bodyText", 100_000),
         bodyHtml: parseOptionalText(value.bodyHtml, "bodyHtml", 100_000),
       }) : null;
+      marks.saved = Date.now() - started;
       const attempt = await sendDraft({
         draftId,
         revision: edited?.revision ?? originalRevision,
@@ -34,6 +43,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         ccEmails: extra.cc,
         bccEmails: extra.bcc,
       });
+      marks.sent = Date.now() - started;
+      if (marks.sent > SLOW_SEND_MS) console.warn("[crm] slow draft send", { draftId, ms: marks });
       return Response.json({ attempt });
     });
   } catch (error) {

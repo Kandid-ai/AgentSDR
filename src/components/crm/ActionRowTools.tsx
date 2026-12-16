@@ -16,6 +16,7 @@ import {
   RiQuestionAnswerLine,
   RiRefreshLine,
   RiSaveLine,
+  RiLoader4Line,
   RiSendPlaneLine,
   RiSparklingLine,
   RiTimerLine,
@@ -703,6 +704,17 @@ export function followUpSuccessMessage(at: Date): string {
 }
 
 /**
+ * The send button's face: the plane, or a spinner and "Sending…" from the
+ * moment it is pressed. A send goes through the provider before it answers
+ * (a few seconds on Gmail), so the click must show at once.
+ */
+export function SendButtonContent({ sending, label }: { sending: boolean; label: string }) {
+  return sending
+    ? <><RiLoader4Line className="size-4 animate-spin" aria-hidden="true" />Sending…</>
+    : <><RiSendPlaneLine className="size-4" aria-hidden="true" />{label}</>;
+}
+
+/**
  * The reply composer, trimmed to what an inline row needs: the message being
  * answered on one side, the editable draft on the other, and the same
  * Approve & send / Save / Regenerate / Discard set the record page has.
@@ -719,6 +731,9 @@ export function InlineDraftEditor({ action, onMutate, onClose, busy }: { action:
   const [body, setBody] = useState(initialBody);
   const [subject, setSubject] = useState(initialSubject);
   const [regenerateOpen, setRegenerateOpen] = useState(false);
+  // Set on the click itself, so the button changes on the next frame rather
+  // than waiting for the row's busy flag to come back through the parent.
+  const [sending, setSending] = useState(false);
   // A refresh after Save brings a new revision; the fields follow it so the
   // next send carries the revision the server knows about.
   useEffect(() => { setBody(initialBody); setSubject(initialSubject); }, [initialBody, initialSubject]);
@@ -728,9 +743,14 @@ export function InlineDraftEditor({ action, onMutate, onClose, busy }: { action:
   const stale = Number(draft.expectedContextVersion) !== Number(record.contextVersion);
   const dnc = Boolean(policy.doNotContact);
   const dirty = body !== initialBody || subject !== initialSubject;
-  const ready = Boolean(draftId && body.trim() && (channel !== "email" || subject.trim()) && !dnc && !stale && !busy);
+  const ready = Boolean(draftId && body.trim() && (channel !== "email" || subject.trim()) && !dnc && !stale && !busy && !sending);
   const requestSubject = channel === "email" ? subject : null;
   const payload = { subject: requestSubject, body, revision };
+  const send = async () => {
+    setSending(true);
+    try { await onMutate(`/drafts/${draftId}/send`, payload, "POST", "Reply queued for sending"); }
+    finally { setSending(false); }
+  };
 
   const inboundBody = String(inbound.bodyText ?? "").trim();
   const inboundSubject = String(inbound.subject ?? "").trim();
@@ -750,7 +770,7 @@ export function InlineDraftEditor({ action, onMutate, onClose, busy }: { action:
         {stale && !dnc && <Warning tone="warning" title="This draft may be out of date" detail="A newer reply changed the conversation. Regenerate, or open the record to review before sending." />}
         <DraftMeetingChip draft={draft} busy={busy} onMutate={onMutate} />
         {channel === "email" && <DraftRecipients draft={draft} personEmail={typeof person.email === "string" ? person.email : null} />}
-        {channel === "email" && <input aria-label="Subject" className={fieldClass} value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Email subject" disabled={busy} />}
+        {channel === "email" && <input aria-label="Subject" className={fieldClass} value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Email subject" disabled={busy || sending} />}
         <textarea
           aria-label="Reply"
           autoFocus
@@ -758,11 +778,11 @@ export function InlineDraftEditor({ action, onMutate, onClose, busy }: { action:
           value={body}
           onChange={(event) => setBody(event.target.value)}
           placeholder={`Write a ${channel === "linkedin" ? "LinkedIn" : channel === "whatsapp" ? "WhatsApp" : "email"} reply…`}
-          disabled={busy}
+          disabled={busy || sending}
         />
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" disabled={!ready} className={primaryButtonClass} onClick={() => void onMutate(`/drafts/${draftId}/send`, payload, "POST", "Reply queued for sending")}>
-            <RiSendPlaneLine className="size-4" aria-hidden="true" />{dirty ? "Save & send" : "Approve & send"}
+          <button type="button" disabled={!ready} aria-busy={sending || undefined} className={primaryButtonClass} onClick={() => void send()}>
+            <SendButtonContent sending={sending} label={dirty ? "Save & send" : "Approve & send"} />
           </button>
           <button type="button" disabled={!draftId || !dirty || busy || !body.trim()} className={secondaryButtonClass} onClick={() => void onMutate(`/drafts/${draftId}`, payload, "PATCH", "Draft saved")}>
             <RiSaveLine className="size-4" aria-hidden="true" />Save

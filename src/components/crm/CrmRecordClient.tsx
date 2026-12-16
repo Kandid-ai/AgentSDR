@@ -22,7 +22,6 @@ import {
   RiRefreshLine,
   RiReplyLine,
   RiSaveLine,
-  RiSendPlaneLine,
   RiSkipForwardLine,
   RiSparklingLine,
   RiUserLine,
@@ -51,7 +50,7 @@ import {
 } from "./CrmLayout";
 import { RecordBody } from "./CrmSkeletons";
 import { asList, asObject, crmFetch, displayName, errorMessage, formatDate, relativeDate } from "./crm-utils";
-import { ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, FollowUpDialog, followUpSuccessMessage, DraftMeetingChip, RegenerateDraftDialog, humanize } from "./ActionRowTools";
+import { ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, FollowUpDialog, followUpSuccessMessage, DraftMeetingChip, RegenerateDraftDialog, SendButtonContent, humanize } from "./ActionRowTools";
 import { ReferralCard } from "./ReferralCard";
 import { DealFieldsCard } from "./DealFieldsCard";
 import { WhatsappGroupCard } from "./WhatsappGroupCard";
@@ -781,6 +780,9 @@ function ReplyComposer({ record, personEmail, draft, conversations, citations, u
   const [reconciliationNote, setReconciliationNote] = useState("");
   const [providerMessageId, setProviderMessageId] = useState("");
   const [regenerateOpen, setRegenerateOpen] = useState(false);
+  // From the click until the send and the reload after it finish: the button
+  // shows a spinner and cannot be pressed twice.
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     setConversationId(String((conversations.find((item) => item.id === draft.conversationId) ?? conversations.find((item) => item.channel === record.activeChannel) ?? conversations[0])?.id ?? ""));
@@ -805,6 +807,11 @@ function ReplyComposer({ record, personEmail, draft, conversations, citations, u
   const revision = Number(draft.revision ?? 1);
   const ready = Boolean(body.trim() && (channel !== "email" || subject.trim()) && conversationId && !record.dnc && (!editingCurrentDraft || !stale));
   const requestSubject = channel === "email" ? subject : null;
+  const send = async () => {
+    setSending(true);
+    try { await onAction(`/drafts/${String(draft.id)}/send`, { subject: requestSubject, body, revision }, "POST", "Reply queued for sending"); }
+    finally { setSending(false); }
+  };
 
   const changeConversation = (value: string) => {
     setConversationId(value);
@@ -858,7 +865,7 @@ function ReplyComposer({ record, personEmail, draft, conversations, citations, u
             </span>
             {editingCurrentDraft && <button type="button" className={cn(secondaryButtonClass, "h-7 gap-1.5 whitespace-nowrap px-2.5 text-label-xs")} onClick={() => setRegenerateOpen(true)} aria-label="Regenerate draft"><RiRefreshLine className="size-3.5" aria-hidden="true" /><span className="hidden sm:inline">Regenerate draft</span></button>}
           </div>
-          <textarea id="crm-reply-body" className={cn(fieldClass, "min-h-32 flex-1 resize-y leading-6")} value={body} onChange={(event) => setBody(event.target.value)} placeholder={`Write a ${channelLabel(channel)} reply…`} />
+          <textarea id="crm-reply-body" className={cn(fieldClass, "min-h-32 flex-1 resize-y leading-6")} disabled={sending} value={body} onChange={(event) => setBody(event.target.value)} placeholder={`Write a ${channelLabel(channel)} reply…`} />
         </div>
 
         {editingCurrentDraft && <DraftMeetingChip draft={draft} onMutate={onAction} />}
@@ -883,8 +890,8 @@ function ReplyComposer({ record, personEmail, draft, conversations, citations, u
             <div className="ml-auto flex shrink-0 items-center gap-2">
               {editingCurrentDraft ? <>
                 <RegenerateDraftDialog open={regenerateOpen} onOpenChange={setRegenerateOpen} onSubmit={async (feedback) => { await onAction(`/drafts/${String(draft.id)}/regenerate`, { feedback }, "POST", "Draft rewritten with your notes"); return true; }} />
-                <button type="button" disabled={!ready} className={secondaryButtonClass} onClick={() => void onAction(`/drafts/${String(draft.id)}`, { subject: requestSubject, body, revision }, "PATCH", "Draft saved")}><RiSaveLine className="size-4" aria-hidden="true" />Save</button>
-                <button type="button" disabled={!ready} className={primaryButtonClass} onClick={() => void onAction(`/drafts/${String(draft.id)}/send`, { subject: requestSubject, body, revision }, "POST", "Reply queued for sending")}><RiSendPlaneLine className="size-4" aria-hidden="true" />Approve &amp; send</button>
+                <button type="button" disabled={!ready || sending} className={secondaryButtonClass} onClick={() => void onAction(`/drafts/${String(draft.id)}`, { subject: requestSubject, body, revision }, "PATCH", "Draft saved")}><RiSaveLine className="size-4" aria-hidden="true" />Save</button>
+                <button type="button" disabled={!ready || sending} aria-busy={sending || undefined} className={primaryButtonClass} onClick={() => void send()}><SendButtonContent sending={sending} label="Approve & send" /></button>
               </> : <button type="button" disabled={!ready} className={primaryButtonClass} onClick={() => void onAction(`/records/${String(record.id)}/draft`, { conversationId, subject: requestSubject, bodyText: body, bodyHtml: null }, "POST", "Draft created and ready for review")}><RiSaveLine className="size-4" aria-hidden="true" />Create draft</button>}
             </div>
           </div>
