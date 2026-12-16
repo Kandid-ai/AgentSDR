@@ -29,7 +29,8 @@ import { mailboxHasAutoFollowUpWaiting } from "@/lib/crm/autoFollowUps";
 import { inOrg, currentOrganizationId, runInOrganization } from "@/lib/tenancy/scope";
 import { leadsInOrg } from "./orgScope";
 import { advanceLeadAfterSend, failLead } from "./leadProgress";
-import { classifySendError, MAILBOX_FAILURE_BACKOFF_MS, MAX_SEND_ATTEMPTS, quotaRestUntil } from "./sendErrors";
+import { classifySendError, MAX_SEND_ATTEMPTS, quotaRestUntil } from "./sendErrors";
+import { recordMailboxRefusal } from "./mailboxHealth.server";
 
 /** When this mailbox may send again: a random gap from the organization's sending rules. */
 async function randomNextSendDelay(): Promise<Date> {
@@ -370,7 +371,7 @@ async function sendNextStep(
   // In SQL: a CRM follow-up sent from this mailbox meanwhile counts too.
   await db
     .update(mailboxes)
-    .set({ todayEmailsSent: sql`${mailboxes.todayEmailsSent} + 1`, nextEmailTime: await randomNextSendDelay() })
+    .set({ todayEmailsSent: sql`${mailboxes.todayEmailsSent} + 1`, nextEmailTime: await randomNextSendDelay(), consecutiveRefusals: 0 })
     .where(and(inOrg(mailboxes), eq(mailboxes.id, mailbox.id)));
 
   result.sent += 1;
@@ -406,12 +407,12 @@ async function recordSendFailure(
   if (failure.kind === "mailbox") {
     // The mailbox cannot send at all: not the lead's attempt. The lead waits
     // for the next queue build; the mailbox rests and says why.
+    // After a few refusals in a row it is marked Failed and someone is told
+    // (mailboxHealth.server.ts).
     await db.update(outreachEmails)
       .set({ status: "failed", error: failure.message, attempts: sql`greatest(${outreachEmails.attempts} - 1, 0)` })
       .where(eq(outreachEmails.id, emailRow.id));
-    await db.update(mailboxes)
-      .set({ lastError: `send failed: ${failure.message}`, nextEmailTime: new Date(now.getTime() + MAILBOX_FAILURE_BACKOFF_MS) })
-      .where(and(inOrg(mailboxes), eq(mailboxes.id, mailbox.id)));
+    await recordMailboxRefusal(mailbox.id, failure, now);
     return;
   }
 

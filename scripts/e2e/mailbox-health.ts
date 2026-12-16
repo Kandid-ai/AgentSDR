@@ -4,6 +4,9 @@
  *   - Gmail sending limit: a mailbox Gmail refuses for being over its sending
  *     limit rests until the limit lifts; the lead keeps its place and the
  *     refusal does not count as one of its attempts.
+ *   - Google refusing the mailbox: each refusal rests it; a few in a row mark
+ *     it Failed (it stops being used), and a send that goes through starts
+ *     the count again.
  *
  *   DATABASE_URL=postgres://postgres@127.0.0.1:55432/agentsdr_e2e DATABASE_SSL=disable \
  *     bun run --conditions=react-server scripts/e2e/mailbox-health.ts
@@ -50,14 +53,20 @@ function gmailRefusal(status: number, message: string) {
   return new EmailSendError("send", Object.assign(new Error(message), { response: { status } }));
 }
 
+let orgId = "";
+
+/** A connected mailbox with one lead queued on it, in this run's organization. */
 async function mailboxWithQueuedLead(label: string) {
-  const orgId = currentOrganizationId();
+  return runInOrganization(orgId, () => seedMailbox(label));
+}
+
+async function seedMailbox(label: string) {
   const [mailbox] = await db.insert(mailboxes).values({
-    organizationId: orgId, emailAddress: `${label}-${token}@send.test`, status: "connected", dailySendLimit: 30, workingHours: ALWAYS as never,
+    organizationId: currentOrganizationId(), emailAddress: `${label}-${token}@send.test`, status: "connected", dailySendLimit: 30, workingHours: ALWAYS as never,
   }).returning();
-  const [campaign] = await db.insert(outreachCampaigns).values({ organizationId: orgId, name: `${label} ${token}`, status: "active", sequence: SEQUENCE }).returning();
+  const [campaign] = await db.insert(outreachCampaigns).values({ organizationId: currentOrganizationId(), name: `${label} ${token}`, status: "active", sequence: SEQUENCE }).returning();
   const [person] = await db.insert(people).values({
-    organizationId: orgId, email: `${label}-${crypto.randomUUID().slice(0, 6)}@lead.test`, firstName: label, fullName: label, source: "mailbox-health-e2e",
+    organizationId: currentOrganizationId(), email: `${label}-${crypto.randomUUID().slice(0, 6)}@lead.test`, firstName: label, fullName: label, source: "mailbox-health-e2e",
   }).returning();
   const [lead] = await db.insert(outreachLeads).values({ personId: person!.id, campaignId: campaign!.id, sequenceStatus: "pending" }).returning();
   await db.insert(outreachMailboxQueue).values({ mailboxId: mailbox!.id, leadId: lead!.id, position: 0 });
@@ -94,9 +103,57 @@ async function quotaScenario() {
   });
 }
 
+async function refusalScenario() {
+  const refusal = gmailRefusal(401, "unauthorized_client: Client is unauthorized to retrieve access tokens using this method");
+  const tickAfterRest = async (send: SendEmail, mailboxId: string) => {
+    await db.update(mailboxes).set({ nextEmailTime: null }).where(eq(mailboxes.id, mailboxId));
+    return runSchedulerTick({ send, now: new Date() });
+  };
+  const refuse: SendEmail = async () => { throw refusal; };
+  const accept: SendEmail = async () =>
+    ({ id: `gmail-${crypto.randomUUID()}`, messageId: `<${crypto.randomUUID()}@e2e.test>`, threadId: `thread-${crypto.randomUUID()}` }) as Awaited<ReturnType<SendEmail>>;
+
+  await check("a refusal rests the mailbox; a send that goes through starts the count again", async () => {
+    const { mailbox, lead } = await mailboxWithQueuedLead("refused-once");
+    await tickAfterRest(refuse, mailbox.id);
+    let [row] = await db.select().from(mailboxes).where(eq(mailboxes.id, mailbox.id));
+    assert.equal(row!.status, "connected");
+    assert.equal(row!.consecutiveRefusals, 1);
+    assert(row!.nextEmailTime && row!.nextEmailTime > new Date(), "resting");
+
+    // The refused lead went back to waiting for the next queue build; queue it again and let it through.
+    await db.insert(outreachMailboxQueue).values({ mailboxId: mailbox.id, leadId: lead.id, position: 0 });
+    await tickAfterRest(accept, mailbox.id);
+    [row] = await db.select().from(mailboxes).where(eq(mailboxes.id, mailbox.id));
+    assert.equal(row!.consecutiveRefusals, 0);
+  });
+
+  await check("refused three times in a row, the mailbox is marked Failed and stops trying", async () => {
+    const { mailbox, lead } = await mailboxWithQueuedLead("refused-thrice");
+    let calls = 0;
+    const counting: SendEmail = async (input) => { calls += 1; return refuse(input); };
+    for (let i = 0; i < 3; i++) {
+      await db.insert(outreachMailboxQueue).values({ mailboxId: mailbox.id, leadId: lead.id, position: 0 }).onConflictDoNothing();
+      await tickAfterRest(counting, mailbox.id);
+    }
+    const [row] = await db.select().from(mailboxes).where(eq(mailboxes.id, mailbox.id));
+    assert.equal(row!.status, "failed");
+    assert.equal(row!.consecutiveRefusals, 3);
+    assert.match(row!.lastError ?? "", /3 times in a row/);
+    assert.equal(calls, 3);
+
+    await db.insert(outreachMailboxQueue).values({ mailboxId: mailbox.id, leadId: lead.id, position: 0 }).onConflictDoNothing();
+    await tickAfterRest(counting, mailbox.id);
+    assert.equal(calls, 3, "a Failed mailbox is not tried again");
+    const [email] = await db.select().from(outreachEmails).where(eq(outreachEmails.leadId, lead.id));
+    assert.equal(email!.attempts, 0, "no refusal counted against the lead");
+  });
+}
+
+// The scheduler opens each organization's scope itself, so the scenarios run outside one.
 const [org] = await db.insert(organizations).values({ name: `Mailbox health e2e ${token}`, slug: `mailbox-health-e2e-${token}` }).returning();
-await runInOrganization(org!.id, async () => {
-  await quotaScenario();
-});
+orgId = org!.id;
+await quotaScenario();
+await refusalScenario();
 console.log(`\n${passed} checks passed.`);
 process.exit(0);
