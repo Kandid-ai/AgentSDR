@@ -5,6 +5,7 @@ import { useState } from "react";
 import {
   RiCheckboxCircleLine,
   RiClockwiseLine,
+  RiPauseCircleLine,
   RiDeleteBinLine,
   RiEditLine,
   RiErrorWarningLine,
@@ -128,6 +129,22 @@ function MailboxTableRow({ mailbox, sendGapMinutes }: { mailbox: Mailbox; sendGa
     }
   }
 
+  async function handlePause() {
+    const ok = await dialogs.confirm({
+      title: "Pause mailbox?",
+      description: `${mailbox.emailAddress} stops sending campaign emails and automatic follow-ups until you resume it. Leads keep their place.`,
+      confirmLabel: "Pause mailbox",
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await fetch(`/api/outreach/mailboxes/${mailbox.id}/pause`, { method: "POST" });
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleDelete() {
     const ok = await dialogs.confirm({
       title: "Remove mailbox?",
@@ -241,8 +258,14 @@ function MailboxTableRow({ mailbox, sendGapMinutes }: { mailbox: Mailbox; sendGa
             <Dropdown.Content align="end">
               <Dropdown.Item onSelect={handleRetest}>
                 <Dropdown.ItemIcon as={RiClockwiseLine} />
-                Test connection
+                {paused ? "Resume" : "Test connection"}
               </Dropdown.Item>
+              {connected && (
+                <Dropdown.Item onSelect={() => void handlePause()}>
+                  <Dropdown.ItemIcon as={RiPauseCircleLine} />
+                  Pause sending
+                </Dropdown.Item>
+              )}
               {connected && (
                 <Dropdown.Item onSelect={() => void handleSendTest()}>
                   <Dropdown.ItemIcon as={RiMailSendLine} />

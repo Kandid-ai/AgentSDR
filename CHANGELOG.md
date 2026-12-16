@@ -15,6 +15,14 @@ Each release lists the database migrations it needs; see
 
 ### Changed
 
+- **Pause a mailbox by hand.** **Pause sending** in a mailbox's **...** menu
+  stops its campaign emails and automatic follow-ups until **Resume**.
+- **Soft bounces keep the address.** A final delivery report that only says
+  the mailbox is full or over quota stops the campaign for that lead but no
+  longer puts the address on the suppression list.
+- **Unsubscribe by email.** The List-Unsubscribe header also offers a
+  `mailto:` to the sending mailbox; an email titled "unsubscribe" from a lead
+  suppresses them and is never answered.
 - **A mailbox whose emails bounce too much is paused.** When a bounce comes
   back and at least 5% of the people the mailbox emailed in the last 7 days
   bounced (and it emailed at least 20), the mailbox becomes **Paused**,

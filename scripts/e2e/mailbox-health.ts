@@ -10,6 +10,9 @@
  *   - Bounces: a bounce notice that pushes a mailbox's bounces past the
  *     organization's limit (5% by default, over at least 20 emails) pauses
  *     it; one below the limit does not.
+ *   - Pausing by hand stops a mailbox sending; a soft bounce (mailbox full)
+ *     stops the lead without listing the address; an "unsubscribe" email
+ *     from a lead unsubscribes them.
  *
  *   DATABASE_URL=postgres://postgres@127.0.0.1:55432/agentsdr_e2e DATABASE_SSL=disable \
  *     bun run --conditions=react-server scripts/e2e/mailbox-health.ts
@@ -20,7 +23,7 @@
  * localhost.
  */
 import assert from "node:assert/strict";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 if (!/@(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL ?? "")) {
   console.error("Refusing to run: DATABASE_URL must point at a local, disposable database.");
@@ -35,6 +38,8 @@ const { mailboxes, outreachCampaigns, outreachLeads, outreachMailboxQueue, outre
 const { runSchedulerTick } = await import("@/lib/outreach/scheduler");
 const { ingestGmailReply } = await import("@/lib/outreach/replyBridge");
 const { createStepLogger } = await import("@/lib/debugLog");
+const { pauseMailbox } = await import("@/lib/outreach/mailboxes");
+const { suppressionList } = await import("@/lib/outreach/schema");
 const { EmailSendError } = await import("@/lib/outreach/sendErrors");
 const { runInOrganization, currentOrganizationId } = await import("@/lib/tenancy/scope");
 type SendEmail = typeof import("@/lib/outreach/gmail").sendEmail;
@@ -203,11 +208,67 @@ async function bounceScenario() {
   });
 }
 
+async function smallItemsScenario() {
+  await check("a mailbox paused by hand stops sending; only a connected one can be paused", async () => {
+    const { mailbox } = await mailboxWithQueuedLead("paused-by-hand");
+    assert.equal(await runInOrganization(orgId, () => pauseMailbox(mailbox.id, "Alex")), true);
+    assert.equal(await runInOrganization(orgId, () => pauseMailbox(mailbox.id, "Alex")), false);
+    const [row] = await db.select().from(mailboxes).where(eq(mailboxes.id, mailbox.id));
+    assert.equal(row!.status, "disabled");
+    assert.match(row!.lastError ?? "", /Paused by Alex/);
+    let calls = 0;
+    await runSchedulerTick({ send: async () => { calls += 1; throw new Error("paused"); }, now: new Date() });
+    assert.equal(calls, 0);
+  });
+
+  const report = (mailboxAddress: string, recipient: string, body: string) => runInOrganization(orgId, () => ingestGmailReply(mailboxAddress, {
+    gmailMessageId: `ndr-${crypto.randomUUID()}`, threadId: null,
+    fromEmail: "mailer-daemon@googlemail.com", fromName: "Mail Delivery Subsystem", toEmail: mailboxAddress,
+    to: [], cc: [], replyTo: [], ccEmails: [],
+    subject: "Delivery Status Notification (Failure)",
+    bodyText: body.replace("{to}", recipient),
+    messageId: `<ndr-${crypto.randomUUID()}@googlemail.com>`, inReplyTo: null, internalDate: new Date(),
+  } as never, createStepLogger()));
+  const leadStatus = async (leadId: string) => (await db.select().from(outreachLeads).where(eq(outreachLeads.id, leadId)))[0]!.sequenceStatus;
+  const listed = async (email: string) => (await db.select().from(suppressionList)
+    .where(and(eq(suppressionList.organizationId, orgId), eq(suppressionList.email, email)))).length > 0;
+
+  await check("a full mailbox stops the lead but leaves the address off the suppression list; a missing one is listed", async () => {
+    const { mailbox, lead } = await mailboxWithQueuedLead("soft");
+    const [person] = await db.select().from(people).where(eq(people.id, lead.personId));
+    await report(mailbox.emailAddress, person!.email!, "Your message wasn't delivered to {to} because the recipient's inbox is out of storage space. 552 5.2.2");
+    assert.equal(await leadStatus(lead.id), "bounced");
+    assert.equal(await listed(person!.email!), false);
+
+    const { lead: other } = await mailboxWithQueuedLead("hard");
+    const [ghost] = await db.select().from(people).where(eq(people.id, other.personId));
+    await report(mailbox.emailAddress, ghost!.email!, "Your message wasn't delivered to {to} because the address couldn't be found. 550 5.1.1");
+    assert.equal(await leadStatus(other.id), "bounced");
+    assert.equal(await listed(ghost!.email!), true);
+  });
+
+  await check("an \"unsubscribe\" email from a lead puts them on the suppression list", async () => {
+    const { mailbox, lead } = await mailboxWithQueuedLead("unsub");
+    const [person] = await db.select().from(people).where(eq(people.id, lead.personId));
+    const result = await runInOrganization(orgId, () => ingestGmailReply(mailbox.emailAddress, {
+      gmailMessageId: `unsub-${crypto.randomUUID()}`, threadId: null,
+      fromEmail: person!.email!, fromName: null, toEmail: mailbox.emailAddress,
+      to: [], cc: [], replyTo: [], ccEmails: [],
+      subject: "unsubscribe", bodyText: "",
+      messageId: `<unsub-${crypto.randomUUID()}@lead.test>`, inReplyTo: null, internalDate: new Date(),
+    } as never, createStepLogger()));
+    assert.deepEqual(result, { leadId: null, skipped: false });
+    assert.equal(await listed(person!.email!), true);
+    assert.equal(await leadStatus(lead.id), "suppressed");
+  });
+}
+
 // The scheduler opens each organization's scope itself, so the scenarios run outside one.
 const [org] = await db.insert(organizations).values({ name: `Mailbox health e2e ${token}`, slug: `mailbox-health-e2e-${token}` }).returning();
 orgId = org!.id;
 await quotaScenario();
 await refusalScenario();
 await bounceScenario();
+await smallItemsScenario();
 console.log(`\n${passed} checks passed.`);
 process.exit(0);
