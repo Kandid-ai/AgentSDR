@@ -1,8 +1,9 @@
 import "server-only";
 
 /**
- * Reading and saving a campaign's transfer rule: "When a lead finishes, move
- * them to <campaign> after <n> hours". The routes under
+ * Reading and saving a campaign's transfer rules: "When a lead finishes (or
+ * bounces, or never accepts the invitation), move them to <campaign> after
+ * <n> hours", one rule per outcome. The routes under
  * src/app/api/campaigns/transfers call these inside the organization's
  * scope. The job that acts on the rules is transfers.server.ts.
  */
@@ -40,6 +41,7 @@ async function findRule(source: TransferSource) {
     inOrg(campaignTransfers),
     eq(campaignTransfers.sourceChannel, source.channel),
     eq(campaignTransfers.sourceCampaignId, source.campaignId),
+    eq(campaignTransfers.outcome, source.outcome),
   )).limit(1);
   return row ?? null;
 }
@@ -92,6 +94,7 @@ export async function saveCampaignTransfer(source: TransferSource, input: Campai
       organizationId: currentOrganizationId(),
       sourceChannel: source.channel,
       sourceCampaignId: source.campaignId,
+      outcome: source.outcome,
       targetChannel: input.targetChannel,
       targetCampaignId: input.targetCampaignId,
       delayHours: input.delayHours,
@@ -102,7 +105,7 @@ export async function saveCampaignTransfer(source: TransferSource, input: Campai
       updatedAt: now,
     })
     .onConflictDoUpdate({
-      target: [campaignTransfers.organizationId, campaignTransfers.sourceChannel, campaignTransfers.sourceCampaignId],
+      target: [campaignTransfers.organizationId, campaignTransfers.sourceChannel, campaignTransfers.sourceCampaignId, campaignTransfers.outcome],
       set: {
         targetChannel: input.targetChannel,
         targetCampaignId: input.targetCampaignId,
@@ -114,13 +117,14 @@ export async function saveCampaignTransfer(source: TransferSource, input: Campai
   return getCampaignTransfer(source);
 }
 
-/** Removes the campaign's rule and its history. Leads already moved stay where they are. */
+/** Removes the campaign's rule for that outcome, and its history. Leads already moved stay where they are. */
 export async function deleteCampaignTransfer(source: TransferSource): Promise<void> {
   await requireSource(source);
   await db.delete(campaignTransfers).where(and(
     inOrg(campaignTransfers),
     eq(campaignTransfers.sourceChannel, source.channel),
     eq(campaignTransfers.sourceCampaignId, source.campaignId),
+    eq(campaignTransfers.outcome, source.outcome),
   ));
 }
 

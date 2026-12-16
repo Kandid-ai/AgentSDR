@@ -42,6 +42,7 @@ const { ingestInboundReply } = await import("@/lib/crm/conversations");
 const { campaignTransfers, campaignTransferRuns } = await import("@/lib/campaigns/schema");
 const { runCampaignTransfers } = await import("@/lib/campaigns/transfers.server");
 const { runInOrganization, currentOrganizationId } = await import("@/lib/tenancy/scope");
+const { getPersonJourney, getCampaignMap } = await import("@/lib/campaigns/journey.server");
 const { saveCampaignTransfer, getCampaignTransfer, deleteCampaignTransfer, listTransferTargets, CampaignTransferError } = await import("@/lib/campaigns/transferSettings.server");
 
 const token = crypto.randomUUID().slice(0, 8);
@@ -240,12 +241,94 @@ async function otherOrganization(foreignWhatsappId: string) {
   });
 }
 
+async function otherOutcomes() {
+  const orgId = await newOrganization("outcomes");
+  const inside = <T>(fn: () => Promise<T>) => runInOrganization(orgId, fn);
+  const setup = await inside(async () => {
+    const [email] = await db.insert(outreachCampaigns).values({ organizationId: orgId, name: "Cold email", status: "active", sequence: SEQUENCE }).returning();
+    const [linkedin] = await db.insert(linkedinCampaigns).values({ organizationId: orgId, name: "LinkedIn invites", status: "ACTIVE" }).returning();
+    const [followUp] = await db.insert(outreachCampaigns).values({ organizationId: orgId, name: "Email after LinkedIn", status: "active", sequence: SEQUENCE }).returning();
+    assert(email && linkedin && followUp);
+
+    // Bounced on the first email, two days ago.
+    const bounced = await person("bounced");
+    const [bouncedLead] = await db.insert(outreachLeads).values({ personId: bounced.id, campaignId: email.id, sequenceStatus: "bounced", currentStep: 1, createdAt: at(-5 * DAY) }).returning();
+    await db.insert(outreachEmails).values({ leadId: bouncedLead!.id, stepNumber: 1, subject: "Hello", body: "First", status: "sent", sentAt: at(-2 * DAY) } as never);
+    // Finished normally: not a bounce.
+    const finished = await person("finished");
+    const [finishedLead] = await db.insert(outreachLeads).values({ personId: finished.id, campaignId: email.id, sequenceStatus: "sequence_completed", currentStep: SEQUENCE.length, createdAt: at(-5 * DAY) }).returning();
+    await db.insert(outreachEmails).values({ leadId: finishedLead!.id, stepNumber: 2, subject: "", body: "x", status: "sent", sentAt: at(-2 * DAY) } as never);
+
+    // Invitations: one 20 days old, one 3 days old.
+    const stale = await person("stale-invite");
+    const [staleLead] = await db.insert(linkedinLeads).values({ organizationId: orgId, campaignId: linkedin.id, personId: stale.id, status: "REQUEST_SENT", requestSentAt: at(-20 * DAY), createdAt: at(-21 * DAY), updatedAt: at(-20 * DAY) } as never).returning();
+    const fresh = await person("fresh-invite");
+    await db.insert(linkedinLeads).values({ organizationId: orgId, campaignId: linkedin.id, personId: fresh.id, status: "REQUEST_SENT", requestSentAt: at(-3 * DAY), createdAt: at(-4 * DAY), updatedAt: at(-3 * DAY) } as never);
+
+    const onBounce = await rule({ sourceChannel: "email", sourceCampaignId: email.id, outcome: "bounced", targetChannel: "linkedin", targetCampaignId: linkedin.id, delayHours: 0 });
+    const onNotAccepted = await rule({ sourceChannel: "linkedin", sourceCampaignId: linkedin.id, outcome: "not_accepted", targetChannel: "email", targetCampaignId: followUp.id, delayHours: 336 });
+    return { email, linkedin, followUp, bounced, finished, stale, staleLead: staleLead!, fresh, onBounce, onNotAccepted };
+  });
+  const { linkedin, followUp, bounced, finished, stale, staleLead, fresh, onBounce, onNotAccepted } = setup;
+
+  await runCampaignTransfers();
+
+  await check("bounced: the lead whose email bounced moves to LinkedIn; one who finished does not", async () => {
+    const runs = await runsOf(onBounce.id);
+    assert.deepEqual(runs.map((run) => [run.personId, run.status]), [[bounced.id, "transferred"]]);
+    const inLinkedin = await db.select({ personId: linkedinLeads.personId }).from(linkedinLeads).where(eq(linkedinLeads.campaignId, linkedin.id));
+    assert.ok(inLinkedin.some((row) => row.personId === bounced.id));
+    assert.ok(!runs.some((run) => run.personId === finished.id));
+  });
+
+  await check("not accepted: an invitation past its wait moves to email and leaves LinkedIn; a recent one waits", async () => {
+    const runs = await runsOf(onNotAccepted.id);
+    assert.deepEqual(runs.map((run) => [run.personId, run.status]), [[stale.id, "transferred"]]);
+    const [moved] = await db.select().from(outreachLeads).where(and(eq(outreachLeads.campaignId, followUp.id), eq(outreachLeads.personId, stale.id)));
+    assert.equal(moved?.sequenceStatus, "pending");
+    const [left] = await db.select({ status: linkedinLeads.status }).from(linkedinLeads).where(eq(linkedinLeads.id, staleLead.id));
+    assert.equal(left?.status, "CANCELLED");
+    assert.ok(!runs.some((run) => run.personId === fresh.id));
+  });
+
+  await check("journey: the lead's campaigns in order, with the hand-off between them", async () => {
+    const journey = await inside(() => getPersonJourney(stale.id));
+    assert.deepEqual(
+      journey.steps.map((step) => [step.enrollment.channel, step.enrollment.name, step.enrollment.state, step.transfer?.status ?? null, step.transfer?.outcome ?? null]),
+      [["linkedin", "LinkedIn invites", "stopped", "transferred", "not_accepted"], ["email", "Email after LinkedIn", "waiting", null, null]],
+    );
+    assert.equal(journey.steps[0]!.transfer?.to.name, "Email after LinkedIn");
+  });
+
+  await check("map: every rule with both ends named and its counts", async () => {
+    const map = await inside(() => getCampaignMap());
+    const byOutcome = Object.fromEntries(map.rules.map((r) => [r.outcome, r]));
+    assert.equal(byOutcome.bounced?.from.name, "Cold email");
+    assert.equal(byOutcome.bounced?.to.name, "LinkedIn invites");
+    assert.equal(byOutcome.bounced?.counts.transferred, 1);
+    assert.equal(byOutcome.not_accepted?.counts.transferred, 1);
+    assert.equal(map.rules.length, 2);
+  });
+
+  return { personId: stale.id };
+}
+
+async function journeyIsolation(foreignPersonId: string) {
+  const orgId = await newOrganization("journey-iso");
+  await check("tenancy: another organization's lead has no journey here, and its rules are not on this map", async () => {
+    const journey = await runInOrganization(orgId, () => getPersonJourney(foreignPersonId));
+    assert.deepEqual(journey.steps, []);
+    const map = await runInOrganization(orgId, () => getCampaignMap());
+    assert.deepEqual(map.rules, []);
+  });
+}
+
 async function settings(foreignWhatsappId: string) {
   const orgId = await newOrganization("settings");
   await runInOrganization(orgId, async () => {
     const [email] = await db.insert(outreachCampaigns).values({ organizationId: orgId, name: "Settings email", status: "active", sequence: SEQUENCE }).returning();
     const [linkedin] = await db.insert(linkedinCampaigns).values({ organizationId: orgId, name: "Settings LI", status: "ACTIVE" }).returning();
-    const source = { channel: "email" as const, campaignId: email!.id };
+    const source = { channel: "email" as const, campaignId: email!.id, outcome: "finished" as const };
 
     await check("settings: a campaign starts with no rule; the picker lists the organization's own campaigns only", async () => {
       assert.deepEqual(await getCampaignTransfer(source), { transfer: null, counts: { pending: 0, transferred: 0, skipped: 0, failed: 0 } });
@@ -268,7 +351,7 @@ async function settings(foreignWhatsappId: string) {
         saveCampaignTransfer(source, { targetChannel: "whatsapp", targetCampaignId: foreignWhatsappId, delayHours: 0, enabled: true }, "e2e"),
         (error) => error instanceof CampaignTransferError && error.status === 400,
       );
-      await assert.rejects(getCampaignTransfer({ channel: "whatsapp", campaignId: foreignWhatsappId }), (error) => error instanceof CampaignTransferError && error.status === 404);
+      await assert.rejects(getCampaignTransfer({ channel: "whatsapp", campaignId: foreignWhatsappId, outcome: "finished" }), (error) => error instanceof CampaignTransferError && error.status === 404);
     });
 
     await check("settings: deleting removes the rule", async () => {
@@ -284,6 +367,9 @@ console.log("WhatsApp → LinkedIn → Email");
 await whatsappToLinkedinToEmail();
 console.log("Another organization");
 await otherOrganization(whatsappId);
+console.log("Bounced and not accepted");
+const { personId: outcomePerson } = await otherOutcomes();
+await journeyIsolation(outcomePerson);
 console.log("Settings");
 await settings(whatsappId);
 console.log(`\n${passed} checks passed. Nothing was sent: transfers only enroll.`);

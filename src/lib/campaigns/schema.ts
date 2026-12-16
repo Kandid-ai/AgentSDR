@@ -7,10 +7,11 @@ import { sql } from "drizzle-orm";
 import { boolean, check, index, integer, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { organizations } from "@/lib/auth/schema";
 import { people } from "@/lib/leads/schema";
-import type { CampaignTransferChannel, CampaignTransferRunStatus } from "./transfers";
+import type { CampaignTransferChannel, CampaignTransferOutcome, CampaignTransferRunStatus } from "./transfers";
 
 /**
- * At most one per source campaign. Campaign ids are text (LinkedIn's are
+ * At most one per source campaign and outcome (finished, bounced, not
+ * accepted; scripts/add-campaign-transfer-outcome.ts). Campaign ids are text (LinkedIn's are
  * cuids) and point at one of three tables, so they have no foreign key: a
  * rule whose campaign is gone is ignored.
  */
@@ -23,6 +24,8 @@ export const campaignTransfers = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     sourceChannel: text("source_channel").notNull().$type<CampaignTransferChannel>(),
     sourceCampaignId: text("source_campaign_id").notNull(),
+    /** How the lead left the source campaign; see CAMPAIGN_TRANSFER_OUTCOMES. */
+    outcome: text("outcome").notNull().default("finished").$type<CampaignTransferOutcome>(),
     targetChannel: text("target_channel").notNull().$type<CampaignTransferChannel>(),
     targetCampaignId: text("target_campaign_id").notNull(),
     /** How long after the last message a lead is moved on. */
@@ -35,7 +38,11 @@ export const campaignTransfers = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex("campaign_transfers_source_uq").on(table.organizationId, table.sourceChannel, table.sourceCampaignId),
+    uniqueIndex("campaign_transfers_source_outcome_uq").on(table.organizationId, table.sourceChannel, table.sourceCampaignId, table.outcome),
+    check(
+      "campaign_transfers_outcome_chk",
+      sql`${table.outcome} = 'finished' OR (${table.outcome} = 'bounced' AND ${table.sourceChannel} = 'email') OR (${table.outcome} = 'not_accepted' AND ${table.sourceChannel} = 'linkedin')`,
+    ),
     check("campaign_transfers_source_channel_chk", sql`${table.sourceChannel} IN ('email', 'linkedin', 'whatsapp')`),
     check("campaign_transfers_target_channel_chk", sql`${table.targetChannel} IN ('email', 'linkedin', 'whatsapp')`),
     check("campaign_transfers_delay_chk", sql`${table.delayHours} BETWEEN 0 AND 2160`),

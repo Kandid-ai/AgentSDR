@@ -129,12 +129,39 @@ Each PR is small and can be reviewed on its own:
 3. **API:** read, save and delete a campaign's rule, and list the targets.
 4. **UI and docs:** the card on the three campaign pages, plus the user docs.
 
+## Journey, map and more outcomes (PR 5)
+
+Added after the first four PRs, still for #24.
+
+- **Outcomes.** `campaign_transfers.outcome` says how a lead left the source
+  campaign: `finished` (the rules above), `bounced` (email campaigns:
+  `sequence_status = 'bounced'`, waited from the last email sent; the target
+  cannot be email) or `not_accepted` (LinkedIn campaigns: still
+  `REQUEST_SENT`, waited from `requestSentAt`, at least 7 days; the target
+  cannot be LinkedIn). One rule per source campaign and outcome
+  (`scripts/add-campaign-transfer-outcome.ts`). The ledger is unchanged: one
+  enrollment ends in one outcome, so it is still moved at most once. A lead
+  moved on for not accepting becomes `CANCELLED` in its LinkedIn campaign,
+  only while still `REQUEST_SENT`, so a later acceptance sends nothing there
+  (the connection-accepted webhook only advances `REQUEST_SENT` leads). The
+  invitation itself is not withdrawn on LinkedIn.
+- **Campaign journey.** `getPersonJourney(personId)`
+  (`src/lib/campaigns/journey.server.ts`, `GET /api/campaigns/journey`) reads
+  the person's enrollments on the three channels and their ledger rows; the
+  card on the CRM record lists them oldest first, each with its hand-off.
+  States are mapped from each channel's own statuses in `journey.ts`.
+- **Campaign map.** `getCampaignMap()` (`GET /api/campaigns/map`, page
+  `/campaign-map`) reads every rule with both ends named and its ledger
+  counted; `buildCampaignChains` (pure) draws them as trees that start at a
+  campaign no rule feeds, marking a loop back instead of repeating it.
+
 ## Later (not in this work)
 
-- A LinkedIn invitation that was never accepted never reaches `COMPLETED`.
-  "Move them if the invitation is not accepted after N days" is the obvious
-  next trigger. It would fit as a second `source_event` on the same rule.
+- Withdrawing the LinkedIn invitation itself when a lead is moved on for not
+  accepting it.
 - Moving the leads that finished before the rule was saved: a "Also move the
   N leads that already finished" button that sets `applies_from` earlier.
 - AI calling campaigns as a target. The referral code already enrolls in
   them.
+- Moves on engagement signals (a LinkedIn connection that never answers, a
+  WhatsApp message read without a reply); tracked in its own issue.

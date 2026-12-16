@@ -1,6 +1,7 @@
 /**
  * Campaign transfers: when a lead reaches the end of a campaign without
- * answering, move them to another campaign, on any channel. Design:
+ * answering (or their email bounced, or they never accepted the LinkedIn
+ * invitation), move them to another campaign, on any channel. Design:
  * docs/campaigns/transfers-plan.md. Tables: src/lib/campaigns/schema.ts.
  *
  * Client-safe: no database imports. The engine reads, claims and enrolls;
@@ -37,6 +38,43 @@ export function isCampaignTransferChannel(value: unknown): value is CampaignTran
   return typeof value === "string" && (CAMPAIGN_TRANSFER_CHANNELS as readonly string[]).includes(value);
 }
 
+/**
+ * How a lead leaves the source campaign. A campaign has at most one rule per
+ * outcome; one enrollment ends in one outcome, so it is moved at most once.
+ * - finished: the sequence ran out without a reply.
+ * - bounced: an email to them bounced (email campaigns).
+ * - not_accepted: the LinkedIn invitation is still unanswered (LinkedIn campaigns).
+ */
+export const CAMPAIGN_TRANSFER_OUTCOMES = ["finished", "bounced", "not_accepted"] as const;
+export type CampaignTransferOutcome = (typeof CAMPAIGN_TRANSFER_OUTCOMES)[number];
+
+/** The outcomes each source channel can hand off on, in the order the page shows them. */
+export const TRANSFER_OUTCOMES_BY_CHANNEL: Record<CampaignTransferChannel, readonly CampaignTransferOutcome[]> = {
+  email: ["finished", "bounced"],
+  linkedin: ["finished", "not_accepted"],
+  whatsapp: ["finished"],
+};
+
+export function isTransferOutcomeFor(channel: CampaignTransferChannel, value: unknown): value is CampaignTransferOutcome {
+  return typeof value === "string" && (TRANSFER_OUTCOMES_BY_CHANNEL[channel] as readonly string[]).includes(value);
+}
+
+/** An invitation is given at least a week before it counts as not accepted. */
+export const MIN_NOT_ACCEPTED_DELAY_HOURS = 168;
+
+export function defaultTransferDelayHours(outcome: CampaignTransferOutcome): number {
+  if (outcome === "bounced") return 0;
+  if (outcome === "not_accepted") return 336;
+  return DEFAULT_TRANSFER_DELAY_HOURS;
+}
+
+/** The target channel an outcome cannot use: a bounced address cannot be emailed, a pending invitation cannot be sent again. */
+export function excludedTargetChannel(outcome: CampaignTransferOutcome): CampaignTransferChannel | null {
+  if (outcome === "bounced") return "email";
+  if (outcome === "not_accepted") return "linkedin";
+  return null;
+}
+
 /** What a person saves on a campaign: where its finished leads go, and when. */
 export type CampaignTransferInput = {
   targetChannel: CampaignTransferChannel;
@@ -53,8 +91,9 @@ export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string
  */
 export function parseCampaignTransferInput(
   body: unknown,
-  source: { channel: CampaignTransferChannel; campaignId: string },
+  source: { channel: CampaignTransferChannel; campaignId: string; outcome?: CampaignTransferOutcome },
 ): ParseResult<CampaignTransferInput> {
+  const outcome = source.outcome ?? "finished";
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Expected an object" };
   const input = body as Record<string, unknown>;
 
@@ -66,8 +105,16 @@ export function parseCampaignTransferInput(
   if (input.targetChannel === source.channel && targetCampaignId === source.campaignId) {
     return { ok: false, error: "A campaign cannot move its leads into itself" };
   }
+  if (input.targetChannel === excludedTargetChannel(outcome)) {
+    return {
+      ok: false,
+      error: outcome === "bounced"
+        ? "A lead whose email bounced cannot be moved to another email campaign"
+        : "A lead whose invitation is still pending cannot be moved to another LinkedIn campaign",
+    };
+  }
 
-  let delayHours = DEFAULT_TRANSFER_DELAY_HOURS;
+  let delayHours = defaultTransferDelayHours(outcome);
   if (input.delayHours !== undefined) {
     if (typeof input.delayHours !== "number" || !Number.isInteger(input.delayHours)) {
       return { ok: false, error: "delayHours must be a whole number of hours" };
@@ -76,6 +123,9 @@ export function parseCampaignTransferInput(
       return { ok: false, error: `delayHours must be between 0 and ${MAX_TRANSFER_DELAY_HOURS}` };
     }
     delayHours = input.delayHours;
+  }
+  if (outcome === "not_accepted" && delayHours < MIN_NOT_ACCEPTED_DELAY_HOURS) {
+    return { ok: false, error: "Give an invitation at least 7 days before it counts as not accepted" };
   }
 
   let enabled = true;
@@ -183,15 +233,19 @@ export function nextTransferAttemptAt(attempts: number, now: Date): Date | null 
 
 // ── API contract (src/app/api/campaigns/transfers) ───────────────────────────
 
-/** The campaign a rule hangs off: from the query string, `?channel=&campaignId=`. */
-export type TransferSource = { channel: CampaignTransferChannel; campaignId: string };
+/** The campaign and outcome a rule hangs off: from the query string, `?channel=&campaignId=&outcome=` (outcome defaults to finished). */
+export type TransferSource = { channel: CampaignTransferChannel; campaignId: string; outcome: CampaignTransferOutcome };
 
 export function parseTransferSource(params: { get(name: string): string | null }): ParseResult<TransferSource> {
   const channel = params.get("channel");
   if (!isCampaignTransferChannel(channel)) return { ok: false, error: "channel must be email, linkedin or whatsapp" };
   const campaignId = params.get("campaignId")?.trim() ?? "";
   if (!campaignId || campaignId.length > 64) return { ok: false, error: "campaignId is required" };
-  return { ok: true, value: { channel, campaignId } };
+  const outcome = params.get("outcome") ?? "finished";
+  if (!isTransferOutcomeFor(channel, outcome)) {
+    return { ok: false, error: `outcome must be one of ${TRANSFER_OUTCOMES_BY_CHANNEL[channel].join(", ")} for a ${channel} campaign` };
+  }
+  return { ok: true, value: { channel, campaignId, outcome } };
 }
 
 export type CampaignTransferView = {
@@ -225,6 +279,34 @@ export const EMPTY_TRANSFER_COUNTS: CampaignTransferCounts = { pending: 0, trans
 
 /** The waits the card offers, in hours. A rule saved through the API with another value still shows. */
 export const TRANSFER_DELAY_CHOICES = [0, 24, 48, 72, 120, 168, 336, 720] as const;
+
+export function transferDelayChoices(outcome: CampaignTransferOutcome): readonly number[] {
+  return outcome === "not_accepted"
+    ? TRANSFER_DELAY_CHOICES.filter((hours) => hours >= MIN_NOT_ACCEPTED_DELAY_HOURS)
+    : TRANSFER_DELAY_CHOICES;
+}
+
+/** The card's words for each outcome. */
+export const TRANSFER_OUTCOME_COPY: Record<CampaignTransferOutcome, { title: string; description: string; delayLabel: string; short: string }> = {
+  finished: {
+    title: "When a lead finishes",
+    description: "Leads who reach the end of this campaign without replying move on to another campaign, on any channel.",
+    delayLabel: "After the last message",
+    short: "Finished",
+  },
+  bounced: {
+    title: "When an email bounces",
+    description: "Leads whose email address bounced move on to a LinkedIn or WhatsApp campaign instead.",
+    delayLabel: "After the last email",
+    short: "Bounced",
+  },
+  not_accepted: {
+    title: "When the invitation is not accepted",
+    description: "Leads who have not accepted the LinkedIn invitation move on to an email or WhatsApp campaign, and leave this one: a later acceptance sends nothing more here.",
+    delayLabel: "After the invitation",
+    short: "Not accepted",
+  },
+};
 
 export function transferDelayLabel(hours: number): string {
   if (hours <= 0) return "Right away";

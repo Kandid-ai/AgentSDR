@@ -290,6 +290,12 @@ path is idempotent on (person, campaign). It enrolls through
 `importRowsForCampaign` / `addPeopleToWhatsappCampaign` / `importLeads`,
 never its own insert. Decisions are pure in `transfers.ts`;
 `scripts/e2e/campaign-transfers.ts` proves it on a disposable database.
+A rule also has an `outcome` (one rule per campaign and outcome): `finished`,
+`bounced` (email sources; never to email) or `not_accepted` (LinkedIn
+sources, still `REQUEST_SENT` after at least 7 days; never to LinkedIn; the
+moved lead becomes `CANCELLED` there). A lead's **Campaign journey** (CRM
+record) and the **Campaign map** (`/campaign-map`) read the enrollments and
+the ledger through `journey.server.ts`; shaping is pure in `journey.ts`.
 
 ## Sending rules, not constants
 

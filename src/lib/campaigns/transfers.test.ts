@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  MIN_NOT_ACCEPTED_DELAY_HOURS,
+  TRANSFER_OUTCOMES_BY_CHANNEL,
+  defaultTransferDelayHours,
+  excludedTargetChannel,
+  transferDelayChoices,
   DEFAULT_TRANSFER_DELAY_HOURS,
   MAX_TRANSFER_ATTEMPTS,
   MAX_TRANSFER_DELAY_HOURS,
@@ -199,8 +204,15 @@ describe("nextTransferAttemptAt", () => {
 
 describe("parseTransferSource", () => {
   const params = (values: Record<string, string>) => new URLSearchParams(values);
-  test("reads the channel and campaign", () => {
-    expect(parseTransferSource(params({ channel: "linkedin", campaignId: " abc " }))).toEqual({ ok: true, value: { channel: "linkedin", campaignId: "abc" } });
+  test("reads the channel and campaign; the outcome defaults to finished", () => {
+    expect(parseTransferSource(params({ channel: "linkedin", campaignId: " abc " }))).toEqual({ ok: true, value: { channel: "linkedin", campaignId: "abc", outcome: "finished" } });
+  });
+  test("an outcome must be one the channel offers", () => {
+    expect(parseTransferSource(params({ channel: "email", campaignId: "a", outcome: "bounced" }))).toEqual({ ok: true, value: { channel: "email", campaignId: "a", outcome: "bounced" } });
+    expect(parseTransferSource(params({ channel: "linkedin", campaignId: "a", outcome: "not_accepted" })).ok).toBe(true);
+    expect(parseTransferSource(params({ channel: "linkedin", campaignId: "a", outcome: "bounced" })).ok).toBe(false);
+    expect(parseTransferSource(params({ channel: "whatsapp", campaignId: "a", outcome: "not_accepted" })).ok).toBe(false);
+    expect(parseTransferSource(params({ channel: "email", campaignId: "a", outcome: "later" })).ok).toBe(false);
   });
   test("refuses a missing or unknown channel, or no campaign", () => {
     expect(parseTransferSource(params({ campaignId: "abc" })).ok).toBe(false);
@@ -224,5 +236,33 @@ describe("card helpers", () => {
     expect(parseTransferTargetKey("none")).toBeNull();
     expect(parseTransferTargetKey("sms:1")).toBeNull();
     expect(parseTransferTargetKey("email:")).toBeNull();
+  });
+});
+
+describe("outcomes other than finished", () => {
+  const email = { channel: "email" as const, campaignId: "e1", outcome: "bounced" as const };
+  const linkedin = { channel: "linkedin" as const, campaignId: "l1", outcome: "not_accepted" as const };
+
+  test("each channel offers its own outcomes", () => {
+    expect(TRANSFER_OUTCOMES_BY_CHANNEL).toEqual({ email: ["finished", "bounced"], linkedin: ["finished", "not_accepted"], whatsapp: ["finished"] });
+  });
+  test("a bounced lead cannot go to another email campaign", () => {
+    expect(parseCampaignTransferInput({ targetChannel: "email", targetCampaignId: "e2" }, email).ok).toBe(false);
+    expect(parseCampaignTransferInput({ targetChannel: "linkedin", targetCampaignId: "l1" }, email)).toEqual({
+      ok: true,
+      value: { targetChannel: "linkedin", targetCampaignId: "l1", delayHours: 0, enabled: true },
+    });
+  });
+  test("a pending invitation cannot go to another LinkedIn campaign, and waits at least a week", () => {
+    expect(parseCampaignTransferInput({ targetChannel: "linkedin", targetCampaignId: "l2" }, linkedin).ok).toBe(false);
+    expect(parseCampaignTransferInput({ targetChannel: "email", targetCampaignId: "e1", delayHours: 72 }, linkedin).ok).toBe(false);
+    const ok = parseCampaignTransferInput({ targetChannel: "email", targetCampaignId: "e1" }, linkedin);
+    expect(ok.ok && ok.value.delayHours).toBe(336);
+  });
+  test("the card offers waits of a week or more for invitations", () => {
+    expect(transferDelayChoices("not_accepted").every((hours) => hours >= MIN_NOT_ACCEPTED_DELAY_HOURS)).toBe(true);
+    expect(transferDelayChoices("finished")).toContain(0);
+    expect(excludedTargetChannel("finished")).toBeNull();
+    expect(defaultTransferDelayHours("finished")).toBe(DEFAULT_TRANSFER_DELAY_HOURS);
   });
 });

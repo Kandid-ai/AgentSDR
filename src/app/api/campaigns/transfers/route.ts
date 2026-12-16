@@ -10,9 +10,12 @@ import {
 
 /**
  * A campaign's transfer rule: where its leads go when they finish without
- * replying (docs/campaigns/transfers-plan.md). The campaign is named in the
- * query string, `?channel=email|linkedin|whatsapp&campaignId=<id>`, because
- * the three channels keep their campaigns in different tables.
+ * replying, or bounce, or never accept the invitation
+ * (docs/campaigns/transfers-plan.md). The campaign is named in the query
+ * string, `?channel=email|linkedin|whatsapp&campaignId=<id>`, because the
+ * three channels keep their campaigns in different tables; `&outcome=`
+ * picks the rule (finished by default; bounced for email, not_accepted for
+ * LinkedIn).
  */
 
 async function handle(request: NextRequest, fn: (ctx: { userName: string }) => Promise<Response>): Promise<Response> {
@@ -32,7 +35,7 @@ async function handle(request: NextRequest, fn: (ctx: { userName: string }) => P
   }
 }
 
-// GET /api/campaigns/transfers?channel=&campaignId=
+// GET /api/campaigns/transfers?channel=&campaignId=&outcome=
 export async function GET(request: NextRequest) {
   return handle(request, async () => {
     const source = parseTransferSource(request.nextUrl.searchParams);
@@ -41,7 +44,7 @@ export async function GET(request: NextRequest) {
   });
 }
 
-// PUT /api/campaigns/transfers?channel=&campaignId=: { targetChannel, targetCampaignId, delayHours?, enabled? }
+// PUT /api/campaigns/transfers?channel=&campaignId=&outcome=: { targetChannel, targetCampaignId, delayHours?, enabled? }
 export async function PUT(request: NextRequest) {
   return handle(request, async (ctx) => {
     const source = parseTransferSource(request.nextUrl.searchParams);
@@ -58,7 +61,7 @@ export async function PUT(request: NextRequest) {
   });
 }
 
-// DELETE /api/campaigns/transfers?channel=&campaignId=
+// DELETE /api/campaigns/transfers?channel=&campaignId=&outcome=
 export async function DELETE(request: NextRequest) {
   return handle(request, async () => {
     const source = parseTransferSource(request.nextUrl.searchParams);

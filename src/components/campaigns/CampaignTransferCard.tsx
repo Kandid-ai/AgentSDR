@@ -1,10 +1,12 @@
 "use client";
 
 /**
- * "When a lead finishes": where a campaign's leads go once its sequence runs
- * out without a reply, and after how long. Shared by the email, LinkedIn and
- * WhatsApp campaign pages; it loads and saves through /api/campaigns/transfers
- * on its own. Rules: src/lib/campaigns/transfers.ts.
+ * "When a lead finishes" (and, by channel, "When an email bounces" / "When the
+ * invitation is not accepted"): where a campaign's leads go when they leave
+ * it that way, and after how long. Shared by the email, LinkedIn and
+ * WhatsApp campaign pages through CampaignTransferCards; each card loads and
+ * saves its own rule through /api/campaigns/transfers. Rules:
+ * src/lib/campaigns/transfers.ts.
  */
 import { useEffect, useMemo, useState } from "react";
 import * as Button from "@/components/alignui/button";
@@ -13,12 +15,16 @@ import { Frame, FrameFooter, FrameHeader, FramePanel } from "@/components/analyt
 import {
   CAMPAIGN_TRANSFER_CHANNEL_LABELS,
   CAMPAIGN_TRANSFER_CHANNELS,
-  DEFAULT_TRANSFER_DELAY_HOURS,
-  TRANSFER_DELAY_CHOICES,
+  TRANSFER_OUTCOME_COPY,
+  TRANSFER_OUTCOMES_BY_CHANNEL,
+  defaultTransferDelayHours,
+  excludedTargetChannel,
   parseTransferTargetKey,
+  transferDelayChoices,
   transferDelayLabel,
   transferTargetKey,
   type CampaignTransferChannel,
+  type CampaignTransferOutcome,
   type CampaignTransferResponse,
   type CampaignTransferTargetsResponse,
 } from "@/lib/campaigns/transfers";
@@ -31,7 +37,8 @@ async function readJson<T>(response: Response, fallback: string): Promise<T> {
   return body;
 }
 
-export function CampaignTransferCard({
+/** Every hand-off a campaign of this channel offers, one card per outcome. */
+export function CampaignTransferCards({
   channel,
   campaignId,
   className,
@@ -40,18 +47,43 @@ export function CampaignTransferCard({
   campaignId: string;
   className?: string;
 }) {
-  const url = `/api/campaigns/transfers?${new URLSearchParams({ channel, campaignId })}`;
+  return (
+    <div className={className}>
+      <div className="space-y-6">
+        {TRANSFER_OUTCOMES_BY_CHANNEL[channel].map((outcome) => (
+          <CampaignTransferCard key={outcome} channel={channel} campaignId={campaignId} outcome={outcome} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function CampaignTransferCard({
+  channel,
+  campaignId,
+  outcome = "finished",
+  className,
+}: {
+  channel: CampaignTransferChannel;
+  campaignId: string;
+  outcome?: CampaignTransferOutcome;
+  className?: string;
+}) {
+  const defaultDelay = defaultTransferDelayHours(outcome);
+  const copy = TRANSFER_OUTCOME_COPY[outcome];
+  const excluded = excludedTargetChannel(outcome);
+  const url = `/api/campaigns/transfers?${new URLSearchParams({ channel, campaignId, outcome })}`;
   const [current, setCurrent] = useState<CampaignTransferResponse | null>(null);
   const [targets, setTargets] = useState<CampaignTransferTargetsResponse | null>(null);
   const [target, setTarget] = useState(NOWHERE);
-  const [delayHours, setDelayHours] = useState<number>(DEFAULT_TRANSFER_DELAY_HOURS);
+  const [delayHours, setDelayHours] = useState<number>(defaultDelay);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   function show(response: CampaignTransferResponse) {
     setCurrent(response);
     setTarget(response.transfer ? transferTargetKey(response.transfer.targetChannel, response.transfer.targetCampaignId) : NOWHERE);
-    setDelayHours(response.transfer?.delayHours ?? DEFAULT_TRANSFER_DELAY_HOURS);
+    setDelayHours(response.transfer?.delayHours ?? defaultDelay);
   }
 
   useEffect(() => {
@@ -62,21 +94,23 @@ export function CampaignTransferCard({
     ])
       .then(([rule, list]) => {
         if (cancelled) return;
-        show(rule);
+        setCurrent(rule);
+        setTarget(rule.transfer ? transferTargetKey(rule.transfer.targetChannel, rule.transfer.targetCampaignId) : NOWHERE);
+        setDelayHours(rule.transfer?.delayHours ?? defaultDelay);
         setTargets(list);
       })
       .catch((e: unknown) => !cancelled && setError(e instanceof Error ? e.message : "Could not load where leads go next"));
     return () => {
       cancelled = true;
     };
-  }, [url]);
+  }, [url, defaultDelay]);
 
   const savedTarget = current?.transfer ? transferTargetKey(current.transfer.targetChannel, current.transfer.targetCampaignId) : NOWHERE;
-  const savedDelay = current?.transfer?.delayHours ?? DEFAULT_TRANSFER_DELAY_HOURS;
+  const savedDelay = current?.transfer?.delayHours ?? defaultDelay;
   const changed = target !== savedTarget || (target !== NOWHERE && delayHours !== savedDelay);
   const delayChoices = useMemo(
-    () => [...new Set<number>([...TRANSFER_DELAY_CHOICES, delayHours])].sort((a, b) => a - b),
-    [delayHours],
+    () => [...new Set<number>([...transferDelayChoices(outcome), delayHours])].sort((a, b) => a - b),
+    [delayHours, outcome],
   );
 
   async function save() {
@@ -108,21 +142,18 @@ export function CampaignTransferCard({
 
   return (
     <Frame className={className}>
-      <FrameHeader
-        title="When a lead finishes"
-        description="Leads who reach the end of this campaign without replying move on to another campaign, on any channel."
-      />
+      <FrameHeader title={copy.title} description={copy.description} />
       <FramePanel>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto] sm:items-end">
           <div className="flex min-w-0 flex-col gap-1">
-            <label htmlFor={`transfer-target-${campaignId}`} className="text-label-sm text-text-strong-950">Move them to</label>
+            <label htmlFor={`transfer-target-${outcome}-${campaignId}`} className="text-label-sm text-text-strong-950">Move them to</label>
             <Select.Root size="small" value={target} onValueChange={setTarget} disabled={loading || saving}>
-              <Select.Trigger id={`transfer-target-${campaignId}`} aria-label="Move them to">
+              <Select.Trigger id={`transfer-target-${outcome}-${campaignId}`} aria-label="Move them to">
                 <Select.Value placeholder={loading ? "Loading…" : "Nowhere"} />
               </Select.Trigger>
               <Select.Content>
                 <Select.Item value={NOWHERE}>Nowhere: they stop here</Select.Item>
-                {targets && CAMPAIGN_TRANSFER_CHANNELS.map((group) => {
+                {targets && CAMPAIGN_TRANSFER_CHANNELS.filter((group) => group !== excluded).map((group) => {
                   const options = targets[group].filter((c) => !(group === channel && c.id === campaignId));
                   if (!options.length) return null;
                   return (
@@ -139,14 +170,14 @@ export function CampaignTransferCard({
           </div>
 
           <div className="flex min-w-0 flex-col gap-1">
-            <label htmlFor={`transfer-delay-${campaignId}`} className="text-label-sm text-text-strong-950">After the last message</label>
+            <label htmlFor={`transfer-delay-${outcome}-${campaignId}`} className="text-label-sm text-text-strong-950">{copy.delayLabel}</label>
             <Select.Root
               size="small"
               value={String(delayHours)}
               onValueChange={(value) => setDelayHours(Number(value))}
               disabled={loading || saving || target === NOWHERE}
             >
-              <Select.Trigger id={`transfer-delay-${campaignId}`} aria-label="After the last message">
+              <Select.Trigger id={`transfer-delay-${outcome}-${campaignId}`} aria-label={copy.delayLabel}>
                 <Select.Value />
               </Select.Trigger>
               <Select.Content>
@@ -173,7 +204,7 @@ export function CampaignTransferCard({
         <FrameFooter>
           {`Moved ${counts.transferred.toLocaleString("en-US")} · Not moved ${counts.skipped.toLocaleString("en-US")} (replied, Do Not Contact, no address, or already there)`}
           {counts.failed > 0 ? ` · Failed ${counts.failed.toLocaleString("en-US")}` : ""}
-          {` · Applies to leads finishing since ${new Date(transfer.appliesFrom).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.`}
+          {` · Applies to leads ${outcome === "finished" ? "finishing" : "leaving this way"} since ${new Date(transfer.appliesFrom).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.`}
         </FrameFooter>
       )}
     </Frame>

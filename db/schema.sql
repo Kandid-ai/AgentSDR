@@ -1368,8 +1368,10 @@ CREATE TABLE public.campaign_transfers (
     created_by text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    outcome text DEFAULT 'finished'::text NOT NULL,
     CONSTRAINT campaign_transfers_delay_chk CHECK (((delay_hours >= 0) AND (delay_hours <= 2160))),
     CONSTRAINT campaign_transfers_not_self_chk CHECK ((NOT ((source_channel = target_channel) AND (source_campaign_id = target_campaign_id)))),
+    CONSTRAINT campaign_transfers_outcome_chk CHECK (((outcome = 'finished'::text) OR ((outcome = 'bounced'::text) AND (source_channel = 'email'::text)) OR ((outcome = 'not_accepted'::text) AND (source_channel = 'linkedin'::text)))),
     CONSTRAINT campaign_transfers_source_channel_chk CHECK ((source_channel = ANY (ARRAY['email'::text, 'linkedin'::text, 'whatsapp'::text]))),
     CONSTRAINT campaign_transfers_target_channel_chk CHECK ((target_channel = ANY (ARRAY['email'::text, 'linkedin'::text, 'whatsapp'::text])))
 );
@@ -4878,10 +4880,10 @@ CREATE UNIQUE INDEX campaign_transfer_runs_source_lead_uq ON public.campaign_tra
 CREATE INDEX campaign_transfer_runs_transfer_status_idx ON public.campaign_transfer_runs USING btree (transfer_id, status);
 
 --
--- Name: campaign_transfers_source_uq; Type: INDEX; Schema: public; Owner: -
+-- Name: campaign_transfers_source_outcome_uq; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX campaign_transfers_source_uq ON public.campaign_transfers USING btree (organization_id, source_channel, source_campaign_id);
+CREATE UNIQUE INDEX campaign_transfers_source_outcome_uq ON public.campaign_transfers USING btree (organization_id, source_channel, source_campaign_id, outcome);
 
 --
 -- Name: campaigns_organization_idx; Type: INDEX; Schema: public; Owner: -

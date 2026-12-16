@@ -2,8 +2,9 @@ import "server-only";
 
 /**
  * The campaign-transfers job (docs/campaigns/transfers-plan.md): every run,
- * for each enabled rule, find the source campaign's leads whose sequence
- * ran out and whose wait has passed, claim each in campaign_transfer_runs,
+ * for each enabled rule, find the source campaign's leads that left it on
+ * the rule's outcome (sequence ran out, email bounced, invitation never
+ * accepted) and whose wait has passed, claim each in campaign_transfer_runs,
  * and enroll the person in the target campaign through the same entry
  * points an import or a referral uses. The decisions are pure, in
  * transfers.ts; this file only reads, claims and enrolls.
@@ -43,7 +44,7 @@ export type CampaignTransferRunSummary = {
 
 type Rule = typeof campaignTransfers.$inferSelect;
 
-/** A source enrollment whose sequence ran out. */
+/** A source enrollment that left on the rule's outcome. `finishedAt` is its last outreach: the wait counts from it. */
 type FinishedLead = {
   leadId: string;
   personId: string;
@@ -81,13 +82,55 @@ function notClaimed(channel: CampaignTransferChannel, leadId: SQL): SQL {
 }
 
 /**
- * The rule's finished enrollments: either new ones that are due (finished
- * after `applies_from` and at least `delay_hours` ago, not yet claimed), or
- * exactly `leadIds` (a retry, whatever the ledger says).
+ * The rule's enrollments that left on its outcome: either new ones that are
+ * due (left after `applies_from` and at least `delay_hours` ago, not yet
+ * claimed), or exactly `leadIds` (a retry, whatever the ledger says).
  */
 async function findFinished(rule: Rule, now: Date, leadIds?: string[]): Promise<FinishedLead[]> {
   if (leadIds && !leadIds.length) return [];
   const dueBefore = new Date(now.getTime() - rule.delayHours * 3_600_000);
+
+  if (rule.sourceChannel === "email" && rule.outcome === "bounced") {
+    const finishedAt = sql<Date | null>`max(${outreachEmails.sentAt})`;
+    const rows = await db
+      .select({ leadId: outreachLeads.id, personId: outreachLeads.personId, enrolledAt: outreachLeads.createdAt, finishedAt })
+      .from(outreachLeads)
+      .innerJoin(outreachCampaigns, eq(outreachCampaigns.id, outreachLeads.campaignId))
+      .innerJoin(outreachEmails, and(eq(outreachEmails.leadId, outreachLeads.id), eq(outreachEmails.status, "sent")))
+      .where(and(
+        inOrg(outreachCampaigns),
+        eq(outreachCampaigns.id, rule.sourceCampaignId),
+        eq(outreachLeads.sequenceStatus, "bounced"),
+        leadIds ? inArray(outreachLeads.id, leadIds) : notClaimed("email", sql`${outreachLeads.id}::text`),
+      ))
+      .groupBy(outreachLeads.id)
+      .having(leadIds ? undefined : and(sql`${finishedAt} >= ${ts(rule.appliesFrom)}`, sql`${finishedAt} <= ${ts(dueBefore)}`))
+      .limit(TRANSFER_BATCH_SIZE);
+    return rows.map((row) => ({ ...row, enrolledAt: toDate(row.enrolledAt), finishedAt: toDate(row.finishedAt) }));
+  }
+
+  if (rule.sourceChannel === "linkedin" && rule.outcome === "not_accepted") {
+    // An invitation still waiting: nothing but the invitation went out.
+    const rows = await db
+      .select({ leadId: linkedinLeads.id, personId: linkedinLeads.personId, enrolledAt: linkedinLeads.createdAt, finishedAt: linkedinLeads.requestSentAt })
+      .from(linkedinLeads)
+      .innerJoin(linkedinCampaigns, eq(linkedinCampaigns.id, linkedinLeads.campaignId))
+      .where(and(
+        inOrg(linkedinLeads),
+        inOrg(linkedinCampaigns),
+        eq(linkedinCampaigns.id, rule.sourceCampaignId),
+        eq(linkedinLeads.status, "REQUEST_SENT"),
+        ...(leadIds
+          ? [inArray(linkedinLeads.id, leadIds)]
+          : [
+              sql`${linkedinLeads.requestSentAt} >= ${ts(rule.appliesFrom)}`,
+              sql`${linkedinLeads.requestSentAt} <= ${ts(dueBefore)}`,
+              notClaimed("linkedin", sql`${linkedinLeads.id}`),
+            ]),
+      ))
+      .limit(TRANSFER_BATCH_SIZE);
+    return rows.map((row) => ({ ...row, enrolledAt: toDate(row.enrolledAt), finishedAt: toDate(row.finishedAt) }));
+  }
 
   if (rule.sourceChannel === "email") {
     const finishedAt = sql<Date | null>`max(${outreachEmails.sentAt})`;
@@ -258,6 +301,18 @@ async function enroll(channel: CampaignTransferChannel, campaignId: string, load
     : { status: "failed", reason };
 }
 
+/**
+ * A lead moved on for not accepting leaves its LinkedIn campaign: CANCELLED,
+ * so an acceptance that comes later sends no acceptance message (the
+ * connection-accepted webhook only advances REQUEST_SENT leads). Only while
+ * still REQUEST_SENT, so an acceptance that won the race is left alone.
+ */
+async function leaveLinkedinCampaign(leadId: string): Promise<void> {
+  await db.update(linkedinLeads)
+    .set({ status: "CANCELLED", updatedAt: new Date() })
+    .where(and(inOrg(linkedinLeads), eq(linkedinLeads.id, leadId), eq(linkedinLeads.status, "REQUEST_SENT")));
+}
+
 // ── Claims ───────────────────────────────────────────────────────────────────
 
 /** A new claim, or null when another run holds this lead already. */
@@ -354,6 +409,7 @@ async function transferOne(
         ? await enroll(rule.targetChannel, rule.targetCampaignId, loaded)
         // A retried claim is always past its wait; a new one was selected as due.
         : { status: "skipped", reason: decision.action === "skip" ? decision.reason : "Not due" };
+      if (outcome.status === "transferred" && rule.outcome === "not_accepted") await leaveLinkedinCampaign(lead.leadId);
     }
   } catch (error) {
     outcome = { status: "failed", reason: errorMessage(error) };
@@ -374,7 +430,7 @@ async function runRule(rule: Rule, now: Date, summary: CampaignTransferRunSummar
     await transferOne(rule, lead, retries.get(lead.leadId)!, now, summary);
     retries.delete(lead.leadId);
   }
-  // A retried lead that no longer reads as finished (stopped, reset, deleted) is not moved.
+  // A retried lead that no longer reads as finished (stopped, reset, accepted, deleted) is not moved.
   for (const held of retries.values()) {
     await settle(held.id, { status: "skipped", reason: "No longer finished in the source campaign" }, held.attempts, now);
     summary.skipped += 1;

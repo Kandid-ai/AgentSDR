@@ -17,6 +17,15 @@ Each release lists the database migrations it needs; see
   a wait you choose (default 3 days). Migration:
   `scripts/create-campaign-transfers.ts`. `PAUSE_CAMPAIGN_TRANSFERS=true`
   stops it.
+- **Hand-offs on more outcomes, a lead's campaign journey and a campaign map**
+  (#24). An email campaign can move leads whose email bounced to LinkedIn or
+  WhatsApp (**When an email bounces**); a LinkedIn campaign can move leads who
+  never accepted the invitation to email or WhatsApp (**When the invitation is
+  not accepted**, after 7 days or more). A lead's CRM record shows its
+  **Campaign journey** across every channel, and **Campaign map** (Outreach)
+  draws how campaigns hand leads on, with counts. Migration:
+  `scripts/add-campaign-transfer-outcome.ts`, after
+  `scripts/create-campaign-transfers.ts`.
 
 ## [0.4.0] - 2026-11-22
 
