@@ -35,8 +35,18 @@ CREATE TABLE IF NOT EXISTS campaign_transfers (
   CONSTRAINT campaign_transfers_delay_chk CHECK (delay_hours BETWEEN 0 AND 2160),
   CONSTRAINT campaign_transfers_not_self_chk CHECK (NOT (source_channel = target_channel AND source_campaign_id = target_campaign_id))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS campaign_transfers_source_uq
-  ON campaign_transfers (organization_id, source_channel, source_campaign_id);
+-- One rule per campaign, until add-campaign-transfer-outcome.ts makes it one per
+-- campaign and outcome: running this again after it must not bring the index back.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'campaign_transfers' AND column_name = 'outcome'
+  ) THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS campaign_transfers_source_uq
+      ON campaign_transfers (organization_id, source_channel, source_campaign_id);
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS campaign_transfer_runs (
   organization_id uuid NOT NULL REFERENCES organizations(id),

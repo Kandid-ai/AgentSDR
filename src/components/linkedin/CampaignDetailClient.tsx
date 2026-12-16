@@ -29,7 +29,7 @@ import { CampaignPriorityBadge } from "@/components/page/CampaignPriority";
 import { PageHeader } from "@/components/page/PageHeader";
 import { PageTabs } from "@/components/page/PageTabs";
 import { StatRow } from "@/components/page/StatRow";
-import { CampaignTransferCard } from "@/components/campaigns/CampaignTransferCard";
+import { CampaignTransferCards } from "@/components/campaigns/CampaignTransferCard";
 import type { CampaignPriority } from "@/lib/campaigns/priority";
 import { cn } from "@/utils/cn";
 
@@ -233,7 +233,7 @@ export function CampaignDetailClient({
             initialSequence={campaign}
             onSaved={(sequence) => setCampaign((current) => ({ ...current, ...sequence }))}
           />
-          {sequenceOpened && <CampaignTransferCard channel="linkedin" campaignId={campaign.id} className="mt-6" />}
+          {sequenceOpened && <CampaignTransferCards channel="linkedin" campaignId={campaign.id} />}
         </div>
       </div>
 

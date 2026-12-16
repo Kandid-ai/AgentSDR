@@ -27,7 +27,7 @@ import { PageHeader } from "@/components/page/PageHeader";
 import { PageTabs } from "@/components/page/PageTabs";
 import { Skeleton } from "@/components/page/Skeletons";
 import { StatRow } from "@/components/page/StatRow";
-import { CampaignTransferCard } from "@/components/campaigns/CampaignTransferCard";
+import { CampaignTransferCards } from "@/components/campaigns/CampaignTransferCard";
 import type { UpdateWhatsappCampaignRequest, WhatsappCampaignDetail } from "@/lib/whatsapp/campaigns/contract";
 import { cn } from "@/utils/cn";
 import { apiJson, errorText } from "./api";
@@ -235,7 +235,7 @@ export function WhatsappCampaignDetailClient({ campaignId, initialTab }: { campa
             leadsVersion={campaign.stats.total}
             onSaved={() => void load()}
           />
-          {sequenceOpened && <CampaignTransferCard channel="whatsapp" campaignId={campaign.id} className="mt-6" />}
+          {sequenceOpened && <CampaignTransferCards channel="whatsapp" campaignId={campaign.id} />}
         </div>
       </div>
 

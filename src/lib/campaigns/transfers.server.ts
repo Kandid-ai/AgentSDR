@@ -2,11 +2,12 @@ import "server-only";
 
 /**
  * The campaign-transfers job (docs/campaigns/transfers-plan.md): every run,
- * for each enabled rule, find the source campaign's leads that finished
- * without answering and whose wait has passed, claim each in
- * campaign_transfer_runs, and enroll the person in the target campaign the
- * way "Add to campaign" does. Which leads are finished is read here, in SQL;
- * what happens to each is decided in transfers.ts.
+ * for each enabled rule, find the source campaign's leads that left it on
+ * the rule's outcome (sequence ran out, email bounced, invitation never
+ * accepted) and whose wait has passed, claim each in campaign_transfer_runs,
+ * and enroll the person in the target campaign the way "Add to campaign"
+ * does. Which leads left is read here, in SQL; what happens to each is
+ * decided in transfers.ts.
  *
  * Platform-wide job, one organization at a time in runInOrganization.
  * PAUSE_CAMPAIGN_TRANSFERS (or PEOPLE_MIGRATION_MODE) stops it.
@@ -21,7 +22,7 @@ import { people } from "@/lib/leads/schema";
 import { campaignCanInvitePerson } from "@/lib/linkedin/leadOutreachEligibility";
 import { campaigns as linkedinCampaigns, leads as linkedinLeads } from "@/lib/linkedin/schema";
 import { isMigrationControlPaused } from "@/lib/migration/controls";
-import { outreachCampaigns, outreachEmails, outreachLeads } from "@/lib/outreach/schema";
+import { outreachCampaigns, outreachEmails, outreachLeads, suppressionList } from "@/lib/outreach/schema";
 import { currentOrganizationId, inOrg, runInOrganization } from "@/lib/tenancy/scope";
 import { addPeopleToWhatsappCampaign } from "@/lib/whatsapp/campaigns/campaigns.server";
 import { whatsappCampaignLeads, whatsappCampaigns } from "@/lib/whatsapp/schema";
@@ -46,7 +47,7 @@ export type CampaignTransferRunSummary = {
 
 type Rule = typeof campaignTransfers.$inferSelect;
 
-/** A finished source enrollment. `finishedAt` is its last outreach: the wait counts from it. */
+/** A source enrollment that left on the rule's outcome. `finishedAt` is its last outreach: the wait counts from it. */
 type FinishedLead = {
   leadId: string;
   personId: string;
@@ -125,6 +126,13 @@ function retrySelection(leadIds: string[]): Selection {
 
 function finishedEmailLeads(rule: Rule, selection: Selection) {
   const finishedAt = sql<unknown>`max(${outreachEmails.sentAt})`;
+  // A bounce overwrites "suppressed" on the enrollment, but the list keeps its first reason:
+  // someone who unsubscribed before the address bounced is not written to on another channel.
+  const askedToStop = db
+    .select({ one: sql`1` })
+    .from(suppressionList)
+    .innerJoin(people, and(inOrg(people), eq(people.email, suppressionList.email)))
+    .where(and(inOrg(suppressionList), eq(people.id, outreachLeads.personId), ne(suppressionList.reason, "bounced")));
   return db
     .select({ leadId: outreachLeads.id, personId: outreachLeads.personId, enrolledAt: outreachLeads.createdAt, finishedAt })
     .from(outreachLeads)
@@ -137,10 +145,14 @@ function finishedEmailLeads(rule: Rule, selection: Selection) {
     .where(and(
       inOrg(outreachCampaigns),
       eq(outreachCampaigns.id, rule.sourceCampaignId),
-      eq(outreachLeads.sequenceStatus, "sequence_completed"),
-      // Ran out on its own: a stop or removal sets the same status without moving current_step.
-      sql`${outreachLeads.currentStep} >= jsonb_array_length(${outreachCampaigns.sequence})`,
-      sql`jsonb_array_length(${outreachCampaigns.sequence}) > 0`,
+      rule.outcome === "bounced"
+        ? and(eq(outreachLeads.sequenceStatus, "bounced"), notExists(askedToStop))
+        : and(
+            eq(outreachLeads.sequenceStatus, "sequence_completed"),
+            // Ran out on its own: a stop or removal sets the same status without moving current_step.
+            sql`${outreachLeads.currentStep} >= jsonb_array_length(${outreachCampaigns.sequence})`,
+            sql`jsonb_array_length(${outreachCampaigns.sequence}) > 0`,
+          ),
       selection.lead(outreachLeads.id),
     ))
     .groupBy(outreachLeads.id)
@@ -149,9 +161,14 @@ function finishedEmailLeads(rule: Rule, selection: Selection) {
 }
 
 function finishedLinkedinLeads(rule: Rule, selection: Selection) {
-  // greatest() ignores nulls, so this is the latest message that went out. The
-  // columns hold UTC without a zone: name it, whatever zone the session is in.
-  const finishedAt = sql<unknown>`(greatest(${linkedinLeads.acceptMessageSentAt}, ${linkedinLeads.followUp1SentAt}, ${linkedinLeads.followUp2SentAt}, ${linkedinLeads.followUp3SentAt}) at time zone 'UTC')`;
+  // Not accepted: nothing but the invitation went out, and it is still waiting.
+  const notAccepted = rule.outcome === "not_accepted";
+  // greatest() ignores nulls, so this is the latest message that went out.
+  const lastSentAt = notAccepted
+    ? linkedinLeads.requestSentAt
+    : sql`greatest(${linkedinLeads.acceptMessageSentAt}, ${linkedinLeads.followUp1SentAt}, ${linkedinLeads.followUp2SentAt}, ${linkedinLeads.followUp3SentAt})`;
+  // The columns hold UTC without a zone: name it, whatever zone the session is in.
+  const finishedAt = sql<unknown>`(${lastSentAt} at time zone 'UTC')`;
   return db
     .select({ leadId: linkedinLeads.id, personId: linkedinLeads.personId, enrolledAt: linkedinLeads.createdAt, finishedAt })
     .from(linkedinLeads)
@@ -160,7 +177,7 @@ function finishedLinkedinLeads(rule: Rule, selection: Selection) {
       inOrg(linkedinLeads),
       inOrg(linkedinCampaigns),
       eq(linkedinCampaigns.id, rule.sourceCampaignId),
-      eq(linkedinLeads.status, "COMPLETED"),
+      eq(linkedinLeads.status, notAccepted ? "REQUEST_SENT" : "COMPLETED"),
       selection.lead(linkedinLeads.id),
       selection.finished(finishedAt),
     ))
@@ -352,16 +369,30 @@ async function release(held: Claim): Promise<void> {
   await db.delete(campaignTransferRuns).where(and(inOrg(campaignTransferRuns), eq(campaignTransferRuns.id, held.id)));
 }
 
-async function settle(held: Claim, outcome: EnrollOutcome, now: Date, summary: CampaignTransferRunSummary): Promise<void> {
-  await db
-    .update(campaignTransferRuns)
-    .set({
-      status: outcome.status,
-      reason: outcome.reason,
-      nextAttemptAt: outcome.status === "failed" ? nextTransferAttemptAt(held.attempts, now) : null,
-      updatedAt: now,
-    })
-    .where(and(inOrg(campaignTransferRuns), eq(campaignTransferRuns.id, held.id)));
+/**
+ * Writes what became of the claim. A lead moved on for not accepting leaves
+ * its LinkedIn campaign in the same transaction: CANCELLED, so an acceptance
+ * that comes later sends no acceptance message (the connection-accepted
+ * webhook only advances REQUEST_SENT leads). Only while still REQUEST_SENT, so
+ * an acceptance that won the race is left alone.
+ */
+async function settle(rule: Rule, held: Claim, outcome: EnrollOutcome, now: Date, summary: CampaignTransferRunSummary): Promise<void> {
+  await db.transaction(async (tx) => {
+    if (outcome.status === "transferred" && rule.outcome === "not_accepted") {
+      await tx.update(linkedinLeads)
+        .set({ status: "CANCELLED", updatedAt: new Date() })
+        .where(and(inOrg(linkedinLeads), eq(linkedinLeads.id, held.sourceLeadId), eq(linkedinLeads.status, "REQUEST_SENT")));
+    }
+    await tx
+      .update(campaignTransferRuns)
+      .set({
+        status: outcome.status,
+        reason: outcome.reason,
+        nextAttemptAt: outcome.status === "failed" ? nextTransferAttemptAt(held.attempts, now) : null,
+        updatedAt: now,
+      })
+      .where(and(inOrg(campaignTransferRuns), eq(campaignTransferRuns.id, held.id)));
+  });
   summary[outcome.status] += 1;
 }
 
@@ -394,7 +425,7 @@ async function transferOne(rule: Rule, lead: FinishedLead, held: Claim, now: Dat
   } catch (error) {
     outcome = { status: "failed", reason: errorMessage(error) };
   }
-  if (outcome) await settle(held, outcome, now, summary);
+  if (outcome) await settle(rule, held, outcome, now, summary);
   else await release(held);
 }
 
@@ -404,7 +435,7 @@ async function retryClaims(rule: Rule, now: Date, summary: CampaignTransferRunSu
   for (const held of [...claims.values()]) {
     // Enrolled just before the run stopped: the move is done, only the ledger did not say so.
     if (await isEnrolled(held.targetChannel, held.targetCampaignId, held.personId)) {
-      await settle(held, TRANSFERRED, now, summary);
+      await settle(rule, held, TRANSFERRED, now, summary);
       claims.delete(held.sourceLeadId);
     }
   }
@@ -416,9 +447,9 @@ async function retryClaims(rule: Rule, now: Date, summary: CampaignTransferRunSu
     await retarget(rule, held);
     await transferOne(rule, lead, held, now, summary);
   }
-  // No longer finished in the source campaign (stopped, reset, deleted): not moved.
+  // No longer finished in the source campaign (stopped, reset, accepted, deleted): not moved.
   for (const held of claims.values()) {
-    await settle(held, { status: "skipped", reason: "No longer finished in the source campaign" }, now, summary);
+    await settle(rule, held, { status: "skipped", reason: "No longer finished in the source campaign" }, now, summary);
   }
 }
 
