@@ -36,13 +36,14 @@ const EMAIL = CHANNEL_META.email.color;
 const STATUS_COLOR: Record<string, React.ComponentProps<typeof Badge.Root>["color"]> = {
   connected: "green",
   failed: "red",
-  disabled: "gray",
+  disabled: "orange",
   connecting: "orange",
 };
 const STATUS_LABEL: Record<string, string> = {
   connected: "Connected",
   failed: "Failed",
-  disabled: "Disabled",
+  // Paused by too many bounces (src/lib/outreach/mailboxHealth.server.ts).
+  disabled: "Paused",
   connecting: "Connecting",
 };
 
@@ -146,11 +147,12 @@ function MailboxTableRow({ mailbox, sendGapMinutes }: { mailbox: Mailbox; sendGa
 
   const connected = mailbox.status === "connected";
   const failed = mailbox.status === "failed";
+  const paused = mailbox.status === "disabled";
   // The last test-send result wins over the stored error: it is newer.
   const note = testSendResult
     ? { tone: testSendResult.ok ? "ok" : "error", text: testSendResult.text }
     : mailbox.lastError
-      ? { tone: failed ? "error" : "muted", text: mailbox.lastError }
+      ? { tone: failed || paused ? "error" : "muted", text: mailbox.lastError }
       : null;
 
   return (
@@ -195,7 +197,7 @@ function MailboxTableRow({ mailbox, sendGapMinutes }: { mailbox: Mailbox; sendGa
             <Badge.Dot />
             {STATUS_LABEL[mailbox.status] ?? mailbox.status}
           </Badge.Root>
-          {failed && (
+          {(failed || paused) && (
             <button
               type="button"
               disabled={busy}
@@ -203,7 +205,7 @@ function MailboxTableRow({ mailbox, sendGapMinutes }: { mailbox: Mailbox; sendGa
               className="inline-flex items-center gap-1 rounded text-label-xs text-text-strong-950 underline decoration-stroke-sub-300 underline-offset-2 outline-none transition hover:decoration-text-strong-950 focus-visible:ring-2 focus-visible:ring-primary-base disabled:text-text-disabled-300"
             >
               <RiClockwiseLine className="size-3.5" aria-hidden="true" />
-              Test again
+              {paused ? "Resume" : "Test again"}
             </button>
           )}
         </div>
