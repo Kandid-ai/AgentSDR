@@ -7,7 +7,7 @@ const fill = (name: keyof typeof CRM_PROMPTS, variables: Parameters<typeof fillP
 describe("CRM prompts", () => {
   test("each uses only the variables the code passes", () => {
     const passed: Record<keyof typeof CRM_PROMPTS, string[]> = {
-      "crm/draft-system": ["booking_link", "calendar", "instructions", "referrals"],
+      "crm/draft-system": ["booking_link", "calendar", "case_study_link", "instructions", "referrals"],
       "crm/draft-channel-rules": ["email", "linkedin", "whatsapp"],
       "crm/draft-user": ["context_json", "revision"],
       "crm/draft-tool": [],
@@ -47,6 +47,15 @@ describe("CRM prompts", () => {
     expect(withLink.split("\n")).toHaveLength(plain.split("\n").length + 1);
     // Operator instructions mentioning the token reach the model as written.
     expect(fill("crm/draft-system", { instructions: "Offer {{booking_link}}.", booking_link: true })).toContain("Offer {{booking_link}}.");
+  });
+
+  test("the draft system prompt names the literal {{case_study_link}} only when there is a case study page", () => {
+    const plain = fill("crm/draft-system", { instructions: null, booking_link: true, case_study_link: false });
+    const withPage = fill("crm/draft-system", { instructions: null, booking_link: true, case_study_link: true });
+    expect(plain).not.toContain("case_study_link");
+    expect(withPage).toContain("write exactly {{case_study_link}} where the link goes");
+    expect(withPage).toContain("Never write the page's URL yourself");
+    expect(withPage.split("\n")).toHaveLength(plain.split("\n").length + 1);
   });
 
   test("with a calendar, the draft system prompt replaces 'cannot see a calendar' with booking rules", () => {

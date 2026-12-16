@@ -100,6 +100,7 @@ describe("mergePipelineSettings", () => {
     classificationInstructions: [block("classify")],
     callingInstructions: [block("call")],
     bookingUrl: "https://cal.com/team/demo",
+    caseStudyUrl: "https://kandid.ai/dynamic-storefront",
   };
 
   it("fills each unset field from the default pipeline", () => {
@@ -110,12 +111,14 @@ describe("mergePipelineSettings", () => {
       classificationInstructions: [],
       callingInstructions: [block("own-call")],
       bookingUrl: "  ",
+      caseStudyUrl: null,
     };
     const merged = mergePipelineSettings(own, defaults)!;
     assert.deepEqual(merged.draftInstructions, defaults.draftInstructions);
     assert.deepEqual(merged.classificationInstructions, defaults.classificationInstructions);
     assert.deepEqual(merged.callingInstructions, [block("own-call")]);
     assert.equal(merged.bookingUrl, defaults.bookingUrl);
+    assert.equal(merged.caseStudyUrl, defaults.caseStudyUrl);
   });
 
   it("keeps the pipeline's own value for every field that is not inherited", () => {

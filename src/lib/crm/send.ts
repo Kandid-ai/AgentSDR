@@ -16,6 +16,8 @@ import { whatsappMessages } from "@/lib/whatsapp/schema";
 import { crmChannelSendProvider } from "./channels";
 import { insertConversationMessageInTransaction } from "./conversations";
 import { recordBookingLinkSentInTransaction, resolveBookingLinkInTransaction } from "./bookingLink";
+import { crmCaseStudyUrl, recordCaseStudyLinkSentInTransaction, resolveCaseStudyLinkInTransaction } from "./caseStudyLink";
+import { bodyHasCodedCaseStudyLink } from "./caseStudyLinkToken";
 import { hasMeetingLinkToken, MEETING_LINK_TOKEN, replaceMeetingLinkToken } from "./calendar";
 import { finishSentMeetingAction, performDraftMeetingAction } from "./calendar.server";
 import { appendCrmEvent } from "./events";
@@ -363,11 +365,18 @@ async function prepareSend(tx: CrmTransaction, input: {
   }
   // {{booking_link}} becomes the record's own Cal.com link here, so the
   // attempt, the provider and the stored message all carry the real URL.
-  const { bodyText, bodyHtml } = await resolveBookingLinkInTransaction(tx, {
+  const bookingResolved = await resolveBookingLinkInTransaction(tx, {
     recordId: record.id,
     pipelineId: record.pipelineId,
     bodyText: draftText,
     bodyHtml: draftHtml,
+  });
+  // {{case_study_link}} likewise: the case study page with the same record code as ?c=.
+  const { bodyText, bodyHtml } = await resolveCaseStudyLinkInTransaction(tx, {
+    recordId: record.id,
+    pipelineId: record.pipelineId,
+    bodyText: bookingResolved.bodyText,
+    bodyHtml: bookingResolved.bodyHtml,
   });
   const request: CrmSendAdapterInput = {
     channel: draft.channel,
@@ -460,6 +469,14 @@ async function finishSuccessfulSend(
     // it came from {{booking_link}} or a pasted link that was given the code.
     if (record.bookingCode && prepared.request.bodyText.includes(`metadata[c]=${record.bookingCode}`)) {
       await recordBookingLinkSentInTransaction(tx, record.id, now);
+    }
+    // Same for the case study page: its link with the record's code in the sent body.
+    // (record is locked afresh here, after prepareSend committed the code, so bookingCode is the one used.)
+    if (record.bookingCode) {
+      const pageUrl = await crmCaseStudyUrl(tx, record.pipelineId);
+      if (pageUrl && bodyHasCodedCaseStudyLink(prepared.request.bodyText, pageUrl, record.bookingCode)) {
+        await recordCaseStudyLinkSentInTransaction(tx, record.id, now);
+      }
     }
     const { message } = await insertConversationMessageInTransaction(tx, {
       conversationId: conversation.id,

@@ -358,6 +358,19 @@ moves or closes the lead and adds its tasks and the person's next steps.
 Stage keys are looked up by key, in the lead's own pipeline first; a no-show of
 a lead already further along keeps its stage.
 
+**Case study link** (`src/lib/crm/caseStudyLink.ts`, pure half `caseStudyLinkToken.ts`).
+A draft may carry `{{case_study_link}}`; `sendDraft` replaces it (right after the
+booking link) with `crm_settings.case_study_url` (inherited per pipeline like
+`booking_url`; Settings, "Case study page") plus `?c=<the record's booking code>`
+— the SAME code `{{booking_link}}` uses. The public page (kandid.ai/dynamic-storefront)
+passes `c` into its Cal.com links as `metadata[c]`, so the existing Cal.com
+webhook matching books the record with no webhook change. A plain link to the
+page pasted by hand gets the code too. A send whose body links the page with the
+record's code counts in `crm_records.case_study_link_sent_count` /
+`case_study_link_first_sent_at`. The draft prompt names the token when a page is
+set (`case_study_link` flag in `crm/draft-system`). Migration:
+`scripts/add-crm-case-study-link.ts`.
+
 **Booking a time named in the thread** (`src/lib/crm/calendar.ts`,
 `calendar.server.ts`). With the Cal.com integration's API key and a booking
 page, every draft is shown the event type's real free times for 10 days

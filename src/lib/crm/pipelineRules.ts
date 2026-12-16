@@ -71,6 +71,7 @@ export type PipelineSettingsFields = {
   classificationInstructions: AiInstructionBlock[] | null;
   callingInstructions: AiInstructionBlock[] | null;
   bookingUrl: string | null;
+  caseStudyUrl: string | null;
 };
 
 /** The fields a pipeline inherits from the default pipeline when it has none of its own. */
@@ -79,6 +80,7 @@ export const INHERITED_PIPELINE_SETTINGS = [
   "classificationInstructions",
   "callingInstructions",
   "bookingUrl",
+  "caseStudyUrl",
 ] as const satisfies readonly (keyof PipelineSettingsFields)[];
 
 function isUnset(value: unknown): boolean {
@@ -90,8 +92,8 @@ function isUnset(value: unknown): boolean {
 
 /**
  * A pipeline's settings with the default pipeline's filling the gaps, field
- * by field, for the four inherited fields: instructions (draft,
- * classification, calling) and the booking URL. "Unset" is null, an empty
+ * by field, for the inherited fields: instructions (draft,
+ * classification, calling), the booking URL and the case study URL. "Unset" is null, an empty
  * list or a blank string — the settings form stores an emptied field as
  * null, and an empty list already meant "none" (calling: "the defaults").
  * Every other field is the pipeline's own; with no row of its own the

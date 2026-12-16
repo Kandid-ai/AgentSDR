@@ -350,6 +350,17 @@ describe("CRM draft referrals", () => {
   });
 });
 
+describe("CRM draft case study link", () => {
+  test("tells the model to write the literal {{case_study_link}} only when the organization has a case study page", () => {
+    const base = buildDraftPrompt(fixture()).systemPrompt;
+    const withPage = buildDraftPrompt(fixture({ caseStudyLink: true })).systemPrompt;
+    assert.doesNotMatch(base, /case_study_link/);
+    assert.equal(buildDraftPrompt(fixture({ caseStudyLink: false })).systemPrompt, base);
+    assert.match(withPage, /write exactly \{\{case_study_link\}\} where the link goes/);
+    assert.match(withPage, /Never write the page's URL yourself/);
+  });
+});
+
 describe("CRM draft booking link", () => {
   test("tells the model to write the literal {{booking_link}} only when the organization has a booking page", () => {
     const base = buildDraftPrompt(fixture()).systemPrompt;

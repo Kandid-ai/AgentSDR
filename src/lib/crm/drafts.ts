@@ -221,6 +221,7 @@ async function loadDraftSubject(
     stageChange: stageMove,
     instructions: formatAiInstructions(settings?.draftInstructions),
     bookingLink: Boolean(settings?.bookingUrl?.trim()),
+    caseStudyLink: Boolean(settings?.caseStudyUrl?.trim()),
     sender,
     now,
     meeting,

@@ -201,6 +201,12 @@ export const crmSettings = pgTable(
      * scripts/add-crm-follow-up-system.ts.
      */
     bookingUrl: text("booking_url"),
+    /**
+     * The public case study page a draft's `{{case_study_link}}` becomes, with
+     * the record's booking code as `?c=` (the page passes it to its Cal.com
+     * links as `metadata[c]`). Null: no link. scripts/add-crm-case-study-link.ts.
+     */
+    caseStudyUrl: text("case_study_url"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -355,6 +361,9 @@ export const crmRecords = pgTable(
     bookingCode: text("booking_code"),
     bookingLinkFirstSentAt: timestamp("booking_link_first_sent_at", { withTimezone: true }),
     bookingLinkSentCount: integer("booking_link_sent_count").notNull().default(0),
+    /** `{{case_study_link}}` sends (same code as the booking link). scripts/add-crm-case-study-link.ts. */
+    caseStudyLinkFirstSentAt: timestamp("case_study_link_first_sent_at", { withTimezone: true }),
+    caseStudyLinkSentCount: integer("case_study_link_sent_count").notNull().default(0),
     /** Who works this record; set from the pipeline's default owner when it enters one. */
     ownerUserId: uuid("owner_user_id"),
     /** Why it closed, beside closed_reason; kept on reopen like closed_reason. */

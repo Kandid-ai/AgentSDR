@@ -32,6 +32,8 @@ import type { CrmPipelinesResponse, CrmPipelineSummary } from "@/lib/crm/pipelin
 import { PipelineBar, StageAutomationDialog } from "./PipelineSettings";
 import { useMembers, usePipelineCategories } from "./PipelineControls";
 import { BOOKING_LINK_TOKEN, parseBookingUrl } from "@/lib/crm/bookingLinkToken";
+import { CASE_STUDY_LINK_TOKEN, parseCaseStudyUrl } from "@/lib/crm/caseStudyLinkToken";
+import { TextField } from "@/components/calls/fields";
 import {
   asList,
   asObject,
@@ -134,6 +136,87 @@ function BookingLinkSection() {
             {!saved && (
               <Callout tone="warning">
                 No booking link is set, so messages containing {BOOKING_LINK_TOKEN} cannot be sent until it is.
+              </Callout>
+            )}
+            {error && <Callout tone="error">{error}</Callout>}
+            <div className="flex items-center gap-3">
+              <Button.Root variant="primary" mode="filled" size="small" onClick={() => void save()} disabled={busy || !dirty}>
+                {busy ? "Saving…" : "Save"}
+              </Button.Root>
+              {justSaved && !error && <span role="status" className="text-paragraph-xs text-success-base">Saved</span>}
+            </div>
+          </>
+        )}
+      </FramePanel>
+    </Frame>
+  );
+}
+
+/** The pipeline's case study page: what `{{case_study_link}}` in a CRM message becomes. */
+function CaseStudyLinkSection() {
+  const [saved, setSaved] = useState<string | null>(null);
+  const [value, setValue] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [justSaved, setJustSaved] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    crmFetch<{ caseStudyUrl?: string | null }>("/settings/case-study-link")
+      .then((result) => {
+        if (!live) return;
+        const url = result.caseStudyUrl ?? null;
+        setSaved(url);
+        setValue(url ?? "");
+        setLoaded(true);
+      })
+      .catch((cause) => { if (live) { setError(errorMessage(cause)); setLoaded(true); } });
+    return () => { live = false; };
+  }, []);
+
+  const save = async () => {
+    setError("");
+    setJustSaved(false);
+    const trimmed = value.trim();
+    if (trimmed) {
+      const parsed = parseCaseStudyUrl(trimmed);
+      if (!parsed.ok) { setError(parsed.error); return; }
+    }
+    setBusy(true);
+    try {
+      const result = await crmFetch<{ caseStudyUrl?: string | null }>("/settings/case-study-link", {
+        method: "PUT",
+        body: JSON.stringify({ caseStudyUrl: trimmed || null }),
+      });
+      const url = result.caseStudyUrl ?? null;
+      setSaved(url);
+      setValue(url ?? "");
+      setJustSaved(true);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dirty = value.trim() !== (saved ?? "");
+
+  return (
+    <Frame>
+      <FrameHeader
+        title="Case study page"
+        description={<>Write {CASE_STUDY_LINK_TOKEN} in a CRM message (or let the AI draft do it) and it becomes this page with the lead&apos;s own code, so a booking made from the page shows up on their record.</>}
+      />
+      <FramePanel className="space-y-3 p-4 sm:p-4">
+        {!loaded ? (
+          <p className="text-paragraph-sm text-text-sub-600">Loading…</p>
+        ) : (
+          <>
+            <TextField label="Case study page" value={value} placeholder="https://kandid.ai/dynamic-storefront" onChange={(next) => { setValue(next); setJustSaved(false); }} />
+            {!saved && (
+              <Callout tone="warning">
+                No case study page is set, so messages containing {CASE_STUDY_LINK_TOKEN} cannot be sent until it is.
               </Callout>
             )}
             {error && <Callout tone="error">{error}</Callout>}
@@ -351,6 +434,7 @@ export default function CrmSettingsClient() {
   return (
     <div className="space-y-4">
       <BookingLinkSection />
+      <CaseStudyLinkSection />
       {pipelines.length > 0 && <PipelineBar
         pipelines={pipelines}
         selectedId={selectedId}

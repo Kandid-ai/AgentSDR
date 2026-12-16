@@ -121,6 +121,12 @@ export type DraftPromptInput = {
    */
   bookingLink?: boolean;
   /**
+   * The organization has a case study page (crm_settings.case_study_url): the
+   * prompt tells the model to write the literal `{{case_study_link}}`, which
+   * the send replaces (src/lib/crm/caseStudyLink.ts).
+   */
+  caseStudyLink?: boolean;
+  /**
    * The team's free times on its Cal.com booking page and the person's open
    * meeting (src/lib/crm/calendar.ts). With it the writer may book, move or
    * cancel a meeting the person asked for, through `meeting` in its answer.
@@ -501,7 +507,7 @@ export function buildDraftPrompt(input: DraftPromptInput, templates: DraftTempla
   }
 
   return {
-    systemPrompt: fillPrompt(templates["crm/draft-system"], { instructions: input.instructions?.trim(), booking_link: Boolean(input.bookingLink), calendar: Boolean(input.calendar), referrals: Boolean(input.referrals?.length) }),
+    systemPrompt: fillPrompt(templates["crm/draft-system"], { instructions: input.instructions?.trim(), booking_link: Boolean(input.bookingLink), case_study_link: Boolean(input.caseStudyLink), calendar: Boolean(input.calendar), referrals: Boolean(input.referrals?.length) }),
     userPrompt: fillPrompt(templates["crm/draft-user"], {
       revision: Boolean(revision),
       context_json: JSON.stringify(snapshot, null, 2),

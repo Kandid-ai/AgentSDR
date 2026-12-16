@@ -1,7 +1,7 @@
 /**
  * crm_settings for a record's pipeline, falling back field by field to the
  * default pipeline's (pipelineRules.ts mergePipelineSettings): draft,
- * classification and calling instructions and the booking URL. A new
+ * classification and calling instructions, the booking URL and the case study URL. A new
  * pipeline's row is all nulls, so it inherits until someone sets its own.
  * The Settings UI keeps editing the default pipeline's row.
  *
