@@ -78,6 +78,7 @@ import {
   type CrmChannel,
   type CrmClassificationStatus,
 } from "./schema";
+import { classifySendError, quotaRestUntil } from "@/lib/outreach/sendErrors";
 import { sendDraft, sendThroughCrmProvider, sendWhatsappThroughCrm, type CrmSendAdapter } from "./send";
 import { crmSendErrorMessage } from "./sendErrors";
 
@@ -477,6 +478,22 @@ async function takeAccountSlot(channel: CrmChannel, accountRef: string, now: Dat
 }
 
 /**
+ * Gmail refused because the mailbox is over a sending limit: rest it the same
+ * way the campaign scheduler does, so neither keeps knocking on the limit.
+ */
+async function restMailboxOverQuota(emailAddress: string, error: unknown, now: Date) {
+  const failure = classifySendError(error);
+  if (failure.kind !== "quota") return;
+  const [mailbox] = await db.select({ id: mailboxes.id, workingHours: mailboxes.workingHours }).from(mailboxes)
+    .where(and(inOrg(mailboxes), eq(mailboxes.emailAddress, emailAddress))).limit(1);
+  if (!mailbox) return;
+  const restUntil = quotaRestUntil(failure, now, mailbox.workingHours.timezone);
+  await db.update(mailboxes)
+    .set({ lastError: `Gmail sending limit reached; resting until ${restUntil.toISOString()}: ${failure.message}`, nextEmailTime: restUntil })
+    .where(and(inOrg(mailboxes), eq(mailboxes.id, mailbox.id)));
+}
+
+/**
  * WhatsApp's 10-second gap is shared with campaigns and a person's sends: if
  * one went out moments ago, wait it out and try once more rather than fail
  * the follow-up. Nothing reached WhatsApp on a refusal, so the retry is safe.
@@ -530,6 +547,7 @@ async function runOrganization(summary: AutoFollowUpRunSummary, now: Date, send:
     } catch (error) {
       summary.failed += 1;
       console.error(`[crm/autoFollowUps] Draft ${candidate.draftId} was not sent:`, crmSendErrorMessage(error));
+      if (candidate.channel === "email") await restMailboxOverQuota(candidate.accountRef, error, now);
       // A definite failure has already put the record in Problems, and an
       // uncertain one asks a person to reconcile. A refusal before sending
       // (Do Not Contact, the draft just went stale) changed nothing, so the

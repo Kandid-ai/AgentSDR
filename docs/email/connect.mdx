@@ -85,6 +85,16 @@ The page warns above about 50 a day from one Google Workspace mailbox, because d
 
 The limit is copied from the organization rule when the mailbox is added, so changing the rule later does not change mailboxes you already have. To change one mailbox, choose **Name and daily limit** in its **...** menu and set **Emails per day** (1 to 200). The dialog warns above 50. A lower limit takes effect at once; a higher one fills more of the queue from the next daily build.
 
+### When Gmail says the mailbox is over its limit
+
+Google has its own sending limits besides yours. When Gmail refuses an email because the mailbox is over one, the mailbox rests instead of trying again every few minutes, which is what gets a mailbox suspended:
+
+- If Gmail says when to try again, the mailbox waits until then.
+- If it is the daily allowance and Gmail names no time, the mailbox waits until the start of its next day in its own time zone, and at least 12 hours, because Google counts a rolling 24 hours.
+- If it is a short burst limit, the mailbox waits 15 minutes.
+
+The row shows why it is resting. The refusal does not count against the lead: it keeps its place in the queue and goes out when the mailbox sends again. Automatic CRM follow-ups from that mailbox wait too.
+
 ## Display name
 
 The display name is the name recipients see beside the address, such as "Alex from Acme". Each email goes out with the display name of the mailbox that sends it, so different mailboxes can show different people in the same campaign. Change it with **Name and daily limit** in the mailbox's **...** menu. Leave it empty to send with the address alone.
