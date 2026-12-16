@@ -9,6 +9,15 @@ Each release lists the database migrations it needs; see
 
 ## [Unreleased]
 
+### Changed
+
+- **A mailbox over Gmail's sending limit rests.** When Gmail refuses an
+  email because the mailbox is over a sending limit, the mailbox waits until
+  the time Gmail names, else until its next day (at least 12 hours), or 15
+  minutes for a short burst limit, instead of retrying every few minutes.
+  The refusal no longer counts as one of the lead's three attempts.
+  Automatic CRM follow-ups rest the mailbox the same way. No migration.
+
 ## [0.4.0] - 2026-11-22
 
 **Upgrading from 0.3.1** needs the database migrations listed under
