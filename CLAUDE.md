@@ -201,6 +201,15 @@ and turns failures into `isError` results the model can act on. Actions are
 attributed via `actorRef` = "<name> via AI assistant". Sending must stay its
 own scope and tool, annotated destructive/open-world.
 
+The MCP should cover every Action required group (Dec 2026): `crm.ts` holds
+the queue, record, draft, stage and task tools; `crmActions.ts` the rest —
+meeting answers (only on the user's word, never from a recording), referrals
+(start is `crm:send`), the WhatsApp group (`crm:send`), owner, uncertain
+sends, pause/resume/skip. Shared plumbing (`run`, scope check, errors) is in
+`tools/runtime.ts`. A new queue group or record-page feature needs its MCP
+read (in `shapeAction` / `crm_get_record`) and action, and a line in
+`docs/mcp.mdx`.
+
 The JWT signing key in `jwks` is encrypted with `BETTER_AUTH_SECRET`. The
 local dev server has its own secret but the production database, so OAuth
 tested locally leaves a key production cannot read: delete the `jwks` and

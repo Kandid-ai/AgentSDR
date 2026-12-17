@@ -121,3 +121,80 @@ export function jsonResult(value: Record<string, unknown>) {
 export function errorResult(message: string) {
   return { content: [{ type: "text" as const, text: message }], isError: true as const };
 }
+
+/** Drop keys whose value is null, undefined, "" or []: the model pays per token, and absent reads the same as empty. */
+export function compact<T extends Record<string, unknown>>(value: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const key of Object.keys(value) as Array<keyof T>) {
+    const item = value[key];
+    if (item === null || item === undefined || item === "") continue;
+    if (Array.isArray(item) && item.length === 0) continue;
+    out[key] = item;
+  }
+  return out;
+}
+
+const GROUP_EXPLANATIONS: Record<string, string> = {
+  reply: "an AI reply is drafted; a person approves and sends it",
+  follow_up: "a follow-up is drafted or due",
+  classification: "the AI's reading of their reply needs confirming",
+  task: "a task on the record is past due",
+  stuck: "it has sat in its stage past the stage's limit with nothing scheduled",
+  meeting_outcome: "the meeting is over and nobody has said what happened",
+  whatsapp_group: "the customer's WhatsApp group has not been created yet",
+  referral: "the lead named someone else to contact; a person decides",
+  problem: "a send failed or delivery is uncertain",
+};
+
+/**
+ * Why a row is in the queue, in plain words: the row's own label plus, for the
+ * groups whose label is only a name, what the group means. next_step labels
+ * already say it all ("All 3 follow-ups sent · last on 12 Dec"). `namedDate` is
+ * the day the lead named ("mid next week"), when they named one.
+ */
+export function whyInQueueText(input: { group: string | null | undefined; actionType: string; namedDate?: string | null }): string {
+  const explanation = input.group ? GROUP_EXPLANATIONS[input.group] : undefined;
+  const base = explanation ? `${input.actionType} — ${explanation}` : input.actionType;
+  return input.namedDate ? `${base} · they named ${input.namedDate.slice(0, 10)}` : base;
+}
+
+type MeetingTimes = { status?: string | null; outcome?: string | null; answer?: string | null; endAt: Date | string };
+
+/** A booked meeting whose end has passed with no answer: what the person has to answer. */
+export function meetingNeedsAnswer(meeting: MeetingTimes, now: Date = new Date()): boolean {
+  if (meeting.status !== "booked" || meeting.outcome != null || meeting.answer != null) return false;
+  return new Date(meeting.endAt).getTime() <= now.getTime();
+}
+
+/**
+ * The meetings worth showing: every upcoming one (soonest first), then the
+ * newest past ones, up to `max`. `meetings` may come in any order.
+ */
+export function pickMeetings<T extends { startAt: Date | string; endAt: Date | string; status?: string | null }>(
+  meetings: readonly T[],
+  now: Date = new Date(),
+  max = 5,
+): T[] {
+  const time = (value: Date | string) => new Date(value).getTime();
+  const upcoming = meetings
+    .filter((meeting) => meeting.status === "booked" && time(meeting.endAt) > now.getTime())
+    .sort((a, b) => time(a.startAt) - time(b.startAt));
+  const past = meetings
+    .filter((meeting) => !upcoming.includes(meeting))
+    .sort((a, b) => time(b.startAt) - time(a.startAt));
+  return [...upcoming, ...past].slice(0, max);
+}
+
+/** What we still lack to reach a referred person by email / phone. */
+export function referralMissing(referral: { email?: string | null; phone?: string | null }): Array<"email" | "phone"> {
+  const missing: Array<"email" | "phone"> = [];
+  if (!referral.email?.trim()) missing.push("email");
+  if (!referral.phone?.trim()) missing.push("phone");
+  return missing;
+}
+
+/** Pending referrals first, then started, then dismissed; the input's order (newest first) otherwise kept. */
+export function sortReferrals<T extends { status: string }>(referrals: readonly T[]): T[] {
+  const rank = (status: string) => (status === "pending" ? 0 : status === "started" ? 1 : 2);
+  return referrals.map((item, index) => ({ item, index })).sort((a, b) => rank(a.item.status) - rank(b.item.status) || a.index - b.index).map((entry) => entry.item);
+}

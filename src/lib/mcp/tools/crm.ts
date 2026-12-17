@@ -1,7 +1,7 @@
 import "server-only";
 
 import { draftRecipientView } from "@/lib/crm/draftRecipients";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { db } from "@/lib/db";
@@ -36,34 +36,52 @@ import { followUpDateError, MAX_FOLLOW_UP_DAYS } from "@/lib/crm/followUpDate";
 import { FOLLOW_UP_NOTE_MAX, FOLLOW_UP_NOTE_MIN } from "@/lib/crm/followUpNote";
 import { clearPersonDoNotContact, setPersonDoNotContact } from "@/lib/crm/policies";
 import { countCrmActionGroups, getCrmRecordWorkspace, listCrmActions, newestRunSummaries } from "@/lib/crm/queries";
-import { crmDrafts, crmRecords, crmSequenceSteps } from "@/lib/crm/schema";
+import { crmDrafts, crmPipelines, crmRecords, crmSequenceSteps, crmSubcategories } from "@/lib/crm/schema";
+import { members, users } from "@/lib/auth/schema";
+import { callRecordings } from "@/lib/meetings/schema";
+import { readStoredNotes } from "@/lib/meetings/notesRules";
+import { plainMeetingSummary } from "@/lib/crm/callHistory";
+import { describeMeetingAction } from "@/lib/crm/calendar";
+import { loadRecordWhatsappGroup } from "@/lib/calls/groups.server";
 import { sendDraft } from "@/lib/crm/send";
 import { closeAfterSend } from "@/lib/crm/sendAndClose";
 import { snoozeSequence } from "@/lib/crm/sequences";
 import { getPrompt } from "@/lib/observability/langfuse";
 import { CallApiError, getCall, listCalls } from "@/lib/calls/sessions";
-import { inOrg, runInOrganization } from "@/lib/tenancy/scope";
+import { currentOrganizationId, inOrg, runInOrganization } from "@/lib/tenancy/scope";
 import { API_SCOPES, type ApiScope } from "@/lib/publicApi/scopes";
 import type { McpCaller } from "../caller";
 import {
   ACTION_GROUP_LABELS,
+  compact,
   draftBody,
   draftNextSteps,
   errorResult,
   iso,
   jsonResult,
+  meetingNeedsAnswer,
   personName,
+  pickMeetings,
   recordUrl,
+  referralMissing,
+  sortReferrals,
   stageLabel,
   truncate,
+  whyInQueueText,
 } from "../format";
 import { appBaseUrl } from "../oauth";
+import { callerOf, CrmToolError, run, uuid } from "./runtime";
 
 /**
  * The CRM's Action required queue as MCP tools: everything a rep does there —
  * read the queue, open a lead with its whole thread, review and send the AI's
  * draft (or write their own), confirm or correct the AI's reading of a reply,
  * move a stage, snooze, close, mark Do Not Contact.
+ *
+ * The read tools carry what a rep sees in the app so the model does not decide
+ * blind: why a row is queued, the meeting that matters (with its id), the date
+ * the lead named, the owner, and on a record its meetings (with recordings and
+ * notes), referrals, "Follow up later" note, booking-link stats and WhatsApp group.
  *
  * Each tool calls the same lib functions the app's routes call, inside the
  * caller's organization, so every rule the UI obeys (Do Not Contact, sending
@@ -73,59 +91,7 @@ import { appBaseUrl } from "../oauth";
 const CATEGORY_KEYS = ["customer", "interested", "not_interested", "other"] as const;
 const CHANNELS = ["email", "linkedin", "whatsapp"] as const;
 
-/** A refusal raised by a tool itself; its message goes to the model as is. */
-export class CrmToolError extends Error {}
-
-const uuid = (label: string) => z.string().uuid(`${label} must be a UUID`);
-
-/** The caller the route put on this request (see src/app/api/mcp/route.ts). */
-function callerOf(ctx: ServerContext): McpCaller {
-  const caller = ctx.http?.authInfo?.extra?.caller as McpCaller | undefined;
-  if (!caller) throw new Error("MCP request reached a tool without an authenticated caller");
-  return caller;
-}
-
-/**
- * Runs a tool body in the caller's organization and turns every failure into
- * an `isError` result the model can read and act on — never a protocol error.
- */
-async function run(ctx: ServerContext, scope: ApiScope, body: (caller: McpCaller) => Promise<Record<string, unknown>>) {
-  const caller = callerOf(ctx);
-  // Tools outside the caller's scopes are not even listed (registerCrmTools);
-  // this is the backstop for a client calling one by name anyway.
-  if (!caller.scopes.includes(scope)) {
-    return errorResult(
-      `This connection was not given permission to ${API_SCOPES[scope].label.toLowerCase()} (scope ${scope}). Reconnect AgentSDR and allow it, or use a key that has it.`,
-    );
-  }
-  try {
-    return jsonResult(await runInOrganization(caller.organizationId, () => body(caller)));
-  } catch (error) {
-    return errorResult(await describeError(error));
-  }
-}
-
-async function describeError(error: unknown): Promise<string> {
-  if (error instanceof CrmToolError || error instanceof CallApiError) return error.message;
-  if (error instanceof z.ZodError) return error.issues.map((issue) => issue.message).join("; ");
-  const response = crmOperationErrorResponse(error);
-  const payload = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
-  if (response.status >= 500) {
-    console.error("[mcp] tool failed", error);
-    return "AgentSDR hit an internal error doing this. Try once more; if it fails again, do it in the app.";
-  }
-  const message = payload.error ?? "The request was refused.";
-  switch (payload.code) {
-    case "STALE_CONTEXT":
-      return `${message}. The record changed since you read it (a new reply, or someone else acted). Call crm_get_record again and retry with the new contextVersion.`;
-    case "NOT_FOUND":
-      return `${message}. Check the id — it must come from crm_list_records or crm_get_record in this organization.`;
-    case "PLATFORM_NOT_CONNECTED":
-      return `${message}. An admin has to connect it in AgentSDR Settings first.`;
-    default:
-      return message;
-  }
-}
+export { CrmToolError } from "./runtime";
 
 // ---------------------------------------------------------------------------
 // Shapes
@@ -162,17 +128,67 @@ function followUpsFact(run: RunSummary | null | undefined, stage?: StageQuiet) {
   };
 }
 
-function shapeAction(row: ActionRow, detailed: boolean, baseUrl: string, view: ListView) {
+/** Names for ids a page of rows carries: sub-stages the AI proposed, and the members who own records. */
+type NameLookup = { stages: Map<string, string>; owners: Map<string, string> };
+
+/** Sub-stage names by id, in this organization (sub-stages are scoped through their pipeline). */
+async function stageNamesById(ids: ReadonlyArray<string | null | undefined>): Promise<Map<string, string>> {
+  const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+  if (!unique.length) return new Map();
+  const rows = await db.select({ id: crmSubcategories.id, name: crmSubcategories.name }).from(crmSubcategories)
+    .innerJoin(crmPipelines, eq(crmPipelines.id, crmSubcategories.pipelineId))
+    .where(and(inOrg(crmPipelines), inArray(crmSubcategories.id, unique)));
+  return new Map(rows.map((row) => [row.id, row.name]));
+}
+
+/** Member names by user id, for this organization only. */
+async function ownerNamesById(ids: ReadonlyArray<string | null | undefined>): Promise<Map<string, string>> {
+  const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+  if (!unique.length) return new Map();
+  const rows = await db.select({ id: users.id, name: users.name }).from(members)
+    .innerJoin(users, eq(users.id, members.userId))
+    .where(and(eq(members.organizationId, currentOrganizationId()), inArray(members.userId, unique)));
+  return new Map(rows.map((row) => [row.id, row.name]));
+}
+
+/** The meeting that matters for a queue row: the ended one awaiting an answer, else the next upcoming. */
+function rowMeeting(row: ActionRow) {
+  if (row.dueMeeting) {
+    return compact({
+      id: row.dueMeeting.id,
+      startsAt: iso(row.dueMeeting.startAt),
+      endsAt: iso(row.dueMeeting.endAt),
+      recorded: Boolean(row.dueMeeting.recordingId),
+      needsAnswer: true,
+    });
+  }
+  if (row.nextMeeting) {
+    return compact({ id: row.nextMeeting.id, startsAt: iso(row.nextMeeting.startAt), endsAt: iso(row.nextMeeting.endAt), joinUrl: row.nextMeeting.meetingUrl });
+  }
+  return null;
+}
+
+function shapeAction(row: ActionRow, detailed: boolean, baseUrl: string, view: ListView, names: NameLookup) {
   const draft = row.draft;
   const run = row.activeRun;
   const classification = row.classification;
+  const namedDate = iso(classification?.suggestedNextActionAt);
+  const meeting = rowMeeting(row);
+  const proposedStage = classification
+    ? names.stages.get(classification.proposedSubcategoryId ?? "") ?? null
+    : null;
   return {
     recordId: row.recordId,
     contextVersion: row.record.contextVersion,
     url: recordUrl(baseUrl, row.recordId),
     action: row.actionType,
-    // Why a lead is in next_step, in plain words ("All 3 follow-ups sent · last on 12 Dec · no reply").
-    whyInQueue: row.group === "next_step" ? row.actionType : null,
+    // Why the row is here, in plain words ("All 3 follow-ups sent · last on 12 Dec · no reply").
+    whyInQueue: whyInQueueText({ group: view === "action_required" ? row.group : null, actionType: row.actionType, namedDate }),
+    ...(meeting ? { meeting } : {}),
+    // The date the lead named ("mid next week"); it becomes the next action when we answer.
+    ...(namedDate ? { namedDate } : {}),
+    ...(row.subcategory?.key === "out_of_office" ? { outOfOffice: { backOn: namedDate } } : {}),
+    ...(row.followUp ? { followUpLater: { dueAt: iso(row.followUp.dueAt), note: truncate(row.followUp.note, 300), by: row.followUp.actorRef ?? null } } : {}),
     followUps: followUpsFact(row.lastRun, row.subcategory),
     person: {
       id: row.person.id,
@@ -180,6 +196,7 @@ function shapeAction(row: ActionRow, detailed: boolean, baseUrl: string, view: L
       email: row.person.email ?? null,
       title: row.person.title ?? null,
       company: row.company?.name ?? null,
+      ...compact({ phone: row.person.phone, linkedinUrl: row.person.linkedinUrl }),
     },
     channel: row.channel,
     stage: {
@@ -189,6 +206,7 @@ function shapeAction(row: ActionRow, detailed: boolean, baseUrl: string, view: L
     },
     pipeline: { id: row.pipeline.id, name: row.pipeline.name },
     ownerUserId: row.ownerUserId,
+    ...(row.ownerUserId && names.owners.get(row.ownerUserId) ? { ownerName: names.owners.get(row.ownerUserId) } : {}),
     openTaskCount: row.openTaskCount,
     nextTask: row.nextTask,
     ...(row.stuck !== null ? { stuck: { daysInStage: row.stuck, limitDays: row.staleAfterDays } } : {}),
@@ -222,7 +240,8 @@ function shapeAction(row: ActionRow, detailed: boolean, baseUrl: string, view: L
         ? {
             id: classification.id,
             status: classification.status,
-            proposed: stageLabel(classification.proposedCategoryKey, null),
+            proposed: stageLabel(classification.proposedCategoryKey, proposedStage),
+            ...(classification.proposedSubcategoryId ? { proposedSubcategoryId: classification.proposedSubcategoryId } : {}),
             reasoning: truncate(classification.reasoning, detailed ? 1000 : 200),
           }
         : null,
@@ -242,6 +261,60 @@ function replyConversationId(workspace: Workspace): string | null {
   if (latest) return latest.conversationId;
   const onChannel = workspace.conversations.filter((conversation) => conversation.channel === workspace.activeChannel);
   return (onChannel.at(-1) ?? workspace.conversations.at(-1))?.id ?? null;
+}
+
+/** The customer WhatsApp group of a record, when it has one (or can have one); never fails the read. */
+async function whatsappGroupFact(recordId: string) {
+  try {
+    const { group, stations } = await loadRecordWhatsappGroup(recordId);
+    if (group) return compact({ status: group.status, name: group.name, pending: group.pending || undefined, inviteLink: group.inviteLink, error: truncate(group.error, 200), members: group.members.length });
+    return stations.length ? { status: "none", customerNumbers: stations.length } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One of the record's meetings as the tools show it, with its recording's notes when there is one. */
+function meetingView(
+  meeting: Workspace["meetings"][number],
+  recordings: ReadonlyMap<string, { summaryMarkdown: string | null; actionItems: Array<{ description: string; completed: boolean; assigneeName: string | null; assigneeEmail: string | null }>; aiNotes: unknown }>,
+  now: Date,
+) {
+  const recording = meeting.recordingId ? recordings.get(meeting.recordingId) : undefined;
+  const notes = recording ? readStoredNotes(recording.aiNotes) : null;
+  const summary = recording?.summaryMarkdown?.trim() ? truncate(plainMeetingSummary(recording.summaryMarkdown), 1500) : null;
+  return compact({
+    id: meeting.id,
+    startsAt: iso(meeting.startAt),
+    endsAt: iso(meeting.endAt),
+    status: meeting.status,
+    provider: meeting.provider,
+    title: meeting.title,
+    joinUrl: meeting.meetingUrl,
+    outcome: meeting.outcome,
+    answer: meeting.answer,
+    answerNotes: truncate(meeting.answerNotes, 500),
+    needsAnswer: meetingNeedsAnswer(meeting, now) || undefined,
+    recording: meeting.recordingId
+      ? compact({
+          id: meeting.recordingId,
+          url: meeting.recordingUrl,
+          summary,
+          actionItems: (recording?.actionItems ?? []).slice(0, 8).map((item) => compact({
+            text: truncate(item.description, 200),
+            done: item.completed || undefined,
+            assignee: item.assigneeName ?? item.assigneeEmail,
+          })),
+          aiNotes: notes
+            ? compact({
+                summary: summary ? null : truncate(notes.summary, 600),
+                suggestedAnswer: notes.suggestedAnswer?.answer,
+                suggestedAnswerWhy: truncate(notes.suggestedAnswer?.why, 300),
+              })
+            : null,
+        })
+      : null,
+  });
 }
 
 const KNOWLEDGE_KINDS = ["company", "product", "pricing", "faq", "case_study", "objection", "scheduling", "custom"] as const;
@@ -360,7 +433,8 @@ function registerAllCrmTools(server: McpServer) {
         "`view`: `action_required` (default) is the queue of leads waiting on the team; `open` is every open lead, including those waiting on the lead's reply or a scheduled follow-up and those whose follow-ups have all gone out (`pipelineStage`); `closed` is closed records. For \"show me the interested leads\" or to find a person, use `open`; if `search` finds nothing there, try `closed`.",
         "Narrow with `pipeline` (a pipeline id from crm_list_stages; default every pipeline), `owner` (`me`, `unassigned` or a user id), `stage` (customer, interested, not_interested, other), `subcategoryId` (a sub-stage such as \"Demo booked\", ids from crm_list_stages), `channel` and, in the queue, `group`.",
         "Each item says what is needed or what it is waiting on (`action`), who the lead is, their latest reply, the AI's draft if there is one (id + revision, needed to edit or send it) and the record's contextVersion. Use crm_get_record for the whole conversation.",
-        "Queue groups: reply = an AI reply draft to approve; follow_up = a follow-up draft to approve or a follow-up that is due; classification = confirm the AI's reading of a reply; next_step = no sequence, decide what's next; meeting_outcome = did they show up to a meeting; referral = the lead named someone else to talk to (see `referral` on the item: a person decides in the app whether to start outreach to them); task = a task on the record is past due (see `nextTask`; crm_list_tasks / crm_complete_task); stuck = the record has been in its stage longer than the stage's stuck limit and nothing is scheduled (see `stuck`, days in stage: move it, add a task with crm_add_task, or close it); problem = a send failed or delivery is uncertain. next_step = a lead with nothing planned (no task, draft, follow-up or booked meeting) where nothing has happened for the number of days its stage allows, in any pipeline, whoever wrote last. `whyInQueue` says why in words and `followUps` says where its follow-ups stand (sent of total, whether the sequence finished and what happens then): read it before choosing between a follow-up date, the Long-term loop or a stage move.",
+        "Queue groups: reply = an AI reply draft to approve; follow_up = a follow-up draft to approve or a follow-up that is due; classification = confirm the AI's reading of a reply; next_step = no sequence, decide what's next; meeting_outcome = did they show up to a meeting; referral = the lead named someone else to talk to (see `referral` on the item: a person decides in the app whether to start outreach to them); task = a task on the record is past due (see `nextTask`; crm_list_tasks / crm_complete_task); stuck = the record has been in its stage longer than the stage's stuck limit and nothing is scheduled (see `stuck`, days in stage: move it, add a task with crm_add_task, or close it); problem = a send failed or delivery is uncertain. whatsapp_group = the customer's WhatsApp group is still to be created. next_step = nothing is planned (no task, draft, active follow-up or upcoming meeting) and nothing has happened (our message, their reply, a stage change) for the quiet days of the lead's stage (\"Remind me after\", per stage), or their reply is still unanswered; it applies in any pipeline.",
+        "`whyInQueue` says why a row is there in words and `followUps` says where its follow-ups stand (sent of total, whether the sequence finished and what happens then): read both before choosing between a follow-up date, the Long-term loop or a stage move. `meeting` is the meeting that matters (for meeting_outcome the ended one needing an answer, with its id and whether it was recorded; otherwise the next upcoming one with its join link). `namedDate` is the day the lead named in their reply (\"mid next week\"); `outOfOffice.backOn` is their return day; `followUpLater` is the rep's own note and date; `classification.proposed` names the sub-stage the AI proposes.",
       ].join("\n"),
       inputSchema: z.object({
         view: z.enum(LIST_VIEWS).default("action_required").describe("`action_required` (the queue), `open` (every open lead) or `closed`."),
@@ -411,6 +485,11 @@ function registerAllCrmTools(server: McpServer) {
           queue ? countCrmActionGroups({ pipelineId: input.pipeline, owner }) : null,
         ]);
         const detailed = input.detail === "detailed";
+        const [stages, owners] = await Promise.all([
+          stageNamesById(page.actions.map((row) => row.classification?.proposedSubcategoryId)),
+          ownerNamesById(page.actions.map((row) => row.ownerUserId)),
+        ]);
+        const names: NameLookup = { stages, owners };
         return {
           view,
           total: page.total,
@@ -422,7 +501,7 @@ function registerAllCrmTools(server: McpServer) {
               }
             : {}),
           ...(view === "open" && page.stageCounts ? { countsByPipelineStage: page.stageCounts } : {}),
-          items: page.actions.map((row) => shapeAction(row, detailed, baseUrl, view)),
+          items: page.actions.map((row) => shapeAction(row, detailed, baseUrl, view, names)),
           nextOffset: page.hasMore ? page.nextOffset : null,
           listUrl: `${baseUrl}/crm/${queue ? "actions" : "pipeline"}`,
         };
@@ -434,7 +513,7 @@ function registerAllCrmTools(server: McpServer) {
     {
       title: "Get lead record",
       description: [
-        "Everything about one CRM record (a lead's relationship): the person and company (including imported custom fields), stage, the AI's latest classification, the open draft in full, the active sequence, the conversation across email, LinkedIn and WhatsApp (newest messages last), and recent calls.",
+        "Everything about one CRM record (a lead's relationship): the person and company (including imported custom fields), stage, owner, the AI's latest classification (with its sub-stage and the date the lead named), the open draft in full (including a meeting it would book and a redirected recipient), the active sequence, the \"Follow up later\" note, meetings (upcoming and recent, with their ids, answers and, when recorded, the summary, action items and AI notes), referrals (pending first, with what is missing), booking-link stats, the customer WhatsApp group, the conversation across email, LinkedIn and WhatsApp (newest messages last), and recent calls.",
         "Read this before drafting, editing or sending a reply. Returns `contextVersion` (for stage changes) and `draft.id` + `draft.revision` (for draft changes).",
         "`stage.daysInStage` is how long it has been in its stage (`stuckAfterDays`: the stage's limit, if any). `dealFields` are the organization's deal fields for this record's pipeline (Store URL, Plan, Monthly value, …) with their values; change them with crm_update_fields.",
         SERVER_URL_NOTE,
@@ -461,6 +540,22 @@ function registerAllCrmTools(server: McpServer) {
           : null;
         const activeRun = workspace.runs.find((row) => row.run.status === "active" || row.run.status === "paused") ?? null;
         const conversationNames = new Map(workspace.conversations.map((conversation) => [conversation.id, conversation.accountLabel]));
+        const now = new Date();
+        const shownMeetings = pickMeetings(workspace.meetings, now, 5);
+        const recordingIds = shownMeetings.flatMap((meeting) => (meeting.recordingId ? [meeting.recordingId] : []));
+        const [recordingRows, stageNames, ownerNames, whatsappGroup] = await Promise.all([
+          recordingIds.length
+            ? db.select({ id: callRecordings.id, summaryMarkdown: callRecordings.summaryMarkdown, actionItems: callRecordings.actionItems, aiNotes: callRecordings.aiNotes })
+              .from(callRecordings).where(and(inOrg(callRecordings), inArray(callRecordings.id, recordingIds)))
+            : Promise.resolve([]),
+          stageNamesById([workspace.classification?.proposedSubcategoryId, workspace.classification?.appliedSubcategoryId]),
+          ownerNamesById([workspace.ownerUserId]),
+          whatsappGroupFact(workspace.id),
+        ]);
+        const recordingById = new Map(recordingRows.map((row) => [row.id, row]));
+        const classificationStage = workspace.classification
+          ? stageNames.get(workspace.classification.appliedSubcategoryId ?? workspace.classification.proposedSubcategoryId ?? "") ?? null
+          : null;
         return {
           recordId: workspace.id,
           contextVersion: workspace.contextVersion,
@@ -471,6 +566,32 @@ function registerAllCrmTools(server: McpServer) {
           closedReason: workspace.closedReason ?? null,
           pipeline: { id: workspace.pipeline.id, name: workspace.pipeline.name, aiMovesStages: workspace.pipeline.aiMovesStages },
           ownerUserId: workspace.ownerUserId ?? null,
+          ...(workspace.ownerUserId && ownerNames.get(workspace.ownerUserId) ? { ownerName: ownerNames.get(workspace.ownerUserId) } : {}),
+          ...(workspace.followUp
+            ? { followUpLater: { dueAt: iso(workspace.followUp.dueAt), note: truncate(workspace.followUp.note, 500), by: workspace.followUp.actorRef ?? null } }
+            : {}),
+          ...(shownMeetings.length ? { meetings: shownMeetings.map((meeting) => meetingView(meeting, recordingById, now)) } : {}),
+          ...(workspace.bookingLinkSentCount > 0
+            ? { bookingLink: { sentCount: workspace.bookingLinkSentCount, firstSentAt: iso(workspace.bookingLinkFirstSentAt) } }
+            : {}),
+          ...(workspace.referrals.length
+            ? {
+                referrals: sortReferrals(workspace.referrals).map((referral) => compact({
+                  id: referral.id,
+                  status: referral.status,
+                  name: referral.name,
+                  email: referral.email,
+                  phone: referral.phone,
+                  linkedinUrl: referral.linkedinUrl,
+                  role: referral.role,
+                  companyName: referral.companyName,
+                  quote: truncate(referral.context, 300),
+                  anonymous: referral.anonymous || undefined,
+                  missing: referral.status === "pending" ? referralMissing(referral) : undefined,
+                })),
+              }
+            : {}),
+          ...(whatsappGroup ? { whatsappGroup } : {}),
           openTasks: workspace.tasks.map((task) => ({ id: task.id, title: task.title, dueAt: task.dueAt, assigneeUserId: task.assigneeUserId, notes: truncate(task.notes, 500) })),
           stage: {
             categoryKey: workspace.categoryKey,
@@ -509,6 +630,9 @@ function registerAllCrmTools(server: McpServer) {
                 id: workspace.classification.id,
                 status: workspace.classification.status,
                 category: workspace.classification.category,
+                ...(classificationStage ? { subStage: classificationStage } : {}),
+                ...(workspace.classification.proposedSubcategoryId ? { proposedSubcategoryId: workspace.classification.proposedSubcategoryId } : {}),
+                ...(workspace.classification.suggestedNextActionAt ? { suggestedNextActionAt: iso(workspace.classification.suggestedNextActionAt) } : {}),
                 reasoning: truncate(workspace.classification.reason, 2000),
                 needsConfirmation: workspace.aiChanged,
               }
@@ -522,7 +646,12 @@ function registerAllCrmTools(server: McpServer) {
                 conversationId: draft.conversationId,
                 sendsFrom: conversationNames.get(draft.conversationId) ?? null,
                 // Who it goes to: the person, or a new contact the thread handed us to with the person copied.
-                ...(draft.channel === "email" ? (({ to, cc }) => ({ to, cc }))(draftRecipientView(draft, person.email ?? null)) : {}),
+                ...(draft.channel === "email"
+                  ? (({ to, cc, redirected }) => ({ to, cc, ...(redirected ? { redirectedToNewContact: true } : {}) }))(draftRecipientView(draft, person.email ?? null))
+                  : {}),
+                ...(draft.meetingAction
+                  ? { meetingAction: { ...draft.meetingAction, summary: `Sending this ${describeMeetingAction(draft.meetingAction).replace(/^./, (c) => c.toLowerCase())}` } }
+                  : {}),
                 step: draftStep ? { name: draftStep.name, type: draftStep.stepType, position: draftStep.position } : null,
                 subject: draft.subject ?? null,
                 body: draftBody(draft),

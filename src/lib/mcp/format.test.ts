@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { draftBody, draftNextSteps, errorResult, iso, jsonResult, personName, recordUrl, stageLabel, truncate } from "./format";
+import { compact, meetingNeedsAnswer, pickMeetings, referralMissing, sortReferrals, whyInQueueText, draftBody, draftNextSteps, errorResult, iso, jsonResult, personName, recordUrl, stageLabel, truncate } from "./format";
 
 describe("truncate", () => {
   test("keeps short text, trimmed", () => {
@@ -60,5 +60,55 @@ describe("results", () => {
     expect(iso(new Date("2026-01-02T03:04:05Z"))).toBe("2026-01-02T03:04:05.000Z");
     expect(iso("not a date")).toBeNull();
     expect(recordUrl("https://app.agentsdr.ai", "abc")).toBe("https://app.agentsdr.ai/crm/records/abc");
+  });
+});
+
+describe("compact", () => {
+  test("drops null, undefined, empty string and empty array only", () => {
+    expect(compact({ a: null, b: undefined, c: "", d: [], e: 0, f: false, g: [1], h: "x" })).toEqual({ e: 0, f: false, g: [1], h: "x" });
+  });
+});
+
+describe("whyInQueueText", () => {
+  test("explains a group whose label is only a name", () => {
+    expect(whyInQueueText({ group: "task", actionType: "Task due: Call them" })).toContain("Task due: Call them — ");
+  });
+  test("next_step labels stand alone", () => {
+    expect(whyInQueueText({ group: "next_step", actionType: "All 3 follow-ups sent" })).toBe("All 3 follow-ups sent");
+  });
+  test("no group (open/closed view) is just the label; a named date is appended", () => {
+    expect(whyInQueueText({ group: null, actionType: "Awaiting their reply", namedDate: "2026-12-24T00:00:00.000Z" })).toBe("Awaiting their reply · they named 2026-12-24");
+  });
+});
+
+describe("meetings", () => {
+  const now = new Date("2026-12-17T12:00:00Z");
+  test("needs an answer only when booked, over and unanswered", () => {
+    const base = { status: "booked", outcome: null, answer: null, endAt: "2026-12-17T11:00:00Z" };
+    expect(meetingNeedsAnswer(base, now)).toBe(true);
+    expect(meetingNeedsAnswer({ ...base, endAt: "2026-12-17T13:00:00Z" }, now)).toBe(false);
+    expect(meetingNeedsAnswer({ ...base, answer: "no_show" }, now)).toBe(false);
+    expect(meetingNeedsAnswer({ ...base, status: "cancelled" }, now)).toBe(false);
+  });
+  test("pickMeetings: upcoming soonest first, then newest past, capped", () => {
+    const m = (id: string, start: string, end: string, status = "booked") => ({ id, startAt: start, endAt: end, status });
+    const picked = pickMeetings([
+      m("old", "2026-12-01T10:00:00Z", "2026-12-01T11:00:00Z"),
+      m("later", "2026-12-30T10:00:00Z", "2026-12-30T11:00:00Z"),
+      m("recent", "2026-12-16T10:00:00Z", "2026-12-16T11:00:00Z"),
+      m("soon", "2026-12-18T10:00:00Z", "2026-12-18T11:00:00Z"),
+    ], now, 3);
+    expect(picked.map((x) => x.id)).toEqual(["soon", "later", "recent"]);
+  });
+});
+
+describe("referrals", () => {
+  test("missing email / phone", () => {
+    expect(referralMissing({ email: null, phone: " " })).toEqual(["email", "phone"]);
+    expect(referralMissing({ email: "a@b.c", phone: "+91" })).toEqual([]);
+  });
+  test("pending first, order otherwise kept", () => {
+    const sorted = sortReferrals([{ status: "dismissed", n: 1 }, { status: "pending", n: 2 }, { status: "started", n: 3 }, { status: "pending", n: 4 }]);
+    expect(sorted.map((x) => x.n)).toEqual([2, 4, 3, 1]);
   });
 });

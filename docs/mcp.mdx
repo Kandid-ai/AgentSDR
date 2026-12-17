@@ -62,9 +62,9 @@ Every connection carries scopes, and the assistant only sees the tools those all
 
 | Scope | Lets the assistant | Tools |
 |---|---|---|
-| `crm:read` (always) | See the queue and every lead record (conversations, details, calls), and the team's writing instructions and Knowledge | `crm_list_records`, `crm_get_record`, `crm_get_call`, `crm_list_stages`, `crm_list_tasks`, `crm_get_writing_guide`, `crm_get_knowledge` |
-| `crm:write` | Edit and rewrite drafts, write new ones, confirm or correct classifications, move stages (including into another pipeline), snooze, schedule a follow-up for a date (with a note, which the AI drafts the follow-up from when the day comes), add and complete tasks, set deal fields, close (with an outcome: lost, churned or not a lead) or reopen, set Do Not Contact | `crm_update_draft`, `crm_regenerate_draft`, `crm_write_draft`, `crm_discard_draft`, `crm_review_classification`, `crm_move_stage`, `crm_snooze`, `crm_schedule_follow_up`, `crm_add_task`, `crm_complete_task`, `crm_update_fields`, `crm_close_record`, `crm_set_do_not_contact` |
-| `crm:send` | Send messages to leads by email, LinkedIn or WhatsApp | `crm_send_draft` |
+| `crm:read` (always) | See the queue and every lead record (conversations, details, calls, meetings with their recordings and AI notes, referrals, the WhatsApp group), the team's members, writing instructions and Knowledge | `crm_list_records`, `crm_get_record`, `crm_get_call`, `crm_list_stages`, `crm_list_tasks`, `crm_list_members`, `crm_list_referrals`, `crm_get_meeting_answer_options`, `crm_get_writing_guide`, `crm_get_knowledge` |
+| `crm:write` | Edit and rewrite drafts, write new ones, confirm or correct classifications, move stages (including into another pipeline), snooze, pause, resume or skip a sequence, schedule a follow-up for a date (with a note, which the AI drafts the follow-up from when the day comes), add and complete tasks, set deal fields, change the owner, answer "What happened in the meeting?", edit, add or dismiss referrals, settle a send whose delivery is uncertain, close (with an outcome: lost, churned or not a lead) or reopen, set Do Not Contact | `crm_update_draft`, `crm_regenerate_draft`, `crm_write_draft`, `crm_discard_draft`, `crm_review_classification`, `crm_move_stage`, `crm_snooze`, `crm_sequence`, `crm_schedule_follow_up`, `crm_add_task`, `crm_complete_task`, `crm_update_fields`, `crm_set_owner`, `crm_answer_meeting`, `crm_update_referral`, `crm_reconcile_send`, `crm_close_record`, `crm_set_do_not_contact` |
+| `crm:send` | Send messages to leads by email, LinkedIn or WhatsApp (and "Send and close"), start outreach to a referral, create the customer's WhatsApp group | `crm_send_draft`, `crm_start_referral`, `crm_whatsapp_group` |
 
 When you connect, the consent screen lists what the app asked for. Untick **Work the CRM** or **Send messages** to give it less. For example, a read-only assistant can summarise and draft in the chat but cannot change or send anything. API keys get the same choice when they are created.
 
@@ -73,11 +73,16 @@ When you connect, the consent screen lists what the app asked for. Untick **Work
 - It works in **one organization**: the one you chose when connecting.
 - It follows every rule the app follows: Do Not Contact, sending limits and hours, and the stage sequences. Sending a reply or moving a stage starts that stage's follow-ups, exactly as it does in the app.
 - **Sending is real.** The server tells the assistant to show you the exact text and wait for a yes before it sends, unless you told it to send without asking. If you never want it to send, withhold **Send messages**.
+- **Send and close.** When a reply ends the conversation (a last thank-you, a final no), ask for it to be sent and closed: the lead closes right after the message goes out, so no follow-ups start. If they write again it comes back. It is never used on an interested lead.
+- **Only you answer a meeting.** The assistant shows you what the recording and AI notes suggest, then records what you say happened. It never answers from the recording alone.
+- **Starting outreach is sending.** Starting a referral enrolls the person in a campaign, and creating a WhatsApp group messages real people, so both need **Send messages** and the assistant confirms with you first.
 - Each record comes with a link that opens it in AgentSDR.
 
 ## Finding leads
 
 `crm_list_records` reads the **Action required** queue by default. Ask for a stage ("show me the interested leads") or a person and the assistant switches to all **open** leads: the queue, leads waiting on a reply or a scheduled follow-up, and leads whose follow-ups have all gone out. Closed records are a separate view. Every list can be narrowed by pipeline, owner ("mine", unassigned, or a teammate), stage, sub-stage, channel and search (name, email or company). `crm_list_stages` names every pipeline and its stages; `crm_list_tasks` lists a record's tasks, or the open ones due across the team.
+
+Each queue item says in plain words why it is there (`whyInQueue`, as the app's row does), where its follow-ups stand, the meeting that matters (the one waiting for an answer, or the next one), a referral to review, the date the lead named ("mid next week") and any "Follow up later" note. `crm_get_record` adds the whole conversation, meetings with Fathom summaries, action items and AI notes, every referral, the WhatsApp group, deal fields, tasks and what sending the draft will do (for example "Sending this books Thu 3 pm").
 
 ## Writing like your team
 
@@ -115,6 +120,9 @@ Before it writes or rewrites a message, the assistant reads `crm_get_writing_gui
 - *Find Priya from Acme and tell me where the deal stands.*
 - *Everyone who said "not now": snooze their follow-up by a month.*
 - *What did Rahul say on our last call? Write a follow-up that picks up from there.*
+- *Go through the meetings waiting for an answer. Show me what each recording suggests and I'll tell you what happened.*
+- *Review the referrals: fill in what's missing and start the ones with an email in the Referral campaign.*
+- *Neha said thanks and wished us luck. Send a short thank-you and close the lead.*
 
 ## Self-hosting notes
 

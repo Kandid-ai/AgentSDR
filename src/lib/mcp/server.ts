@@ -4,6 +4,7 @@ import { createMcpHandler, McpServer, type McpRequestContext } from "@modelconte
 import type { McpCaller } from "./caller";
 import { appBaseUrl } from "./oauth";
 import { registerCrmTools } from "./tools/crm";
+import { registerCrmActionTools } from "./tools/crmActions";
 
 /**
  * AgentSDR's MCP server: AI assistants (Claude, Claude Desktop, Claude Code,
@@ -56,6 +57,7 @@ function buildServer(context: McpRequestContext): McpServer {
     { instructions: MCP_INSTRUCTIONS },
   );
   registerCrmTools(server, caller?.scopes ?? []);
+  registerCrmActionTools(server, caller?.scopes ?? []);
   return server;
 }
 

@@ -44,25 +44,35 @@ describe("AgentSDR MCP server", () => {
     const names = tools.map((tool) => tool.name).sort();
     expect(names).toEqual([
       "crm_add_task",
+      "crm_answer_meeting",
       "crm_close_record",
       "crm_complete_task",
       "crm_discard_draft",
       "crm_get_call",
       "crm_get_knowledge",
+      "crm_get_meeting_answer_options",
       "crm_get_record",
       "crm_get_writing_guide",
+      "crm_list_members",
       "crm_list_records",
+      "crm_list_referrals",
       "crm_list_stages",
       "crm_list_tasks",
       "crm_move_stage",
+      "crm_reconcile_send",
       "crm_regenerate_draft",
       "crm_review_classification",
       "crm_schedule_follow_up",
       "crm_send_draft",
+      "crm_sequence",
       "crm_set_do_not_contact",
+      "crm_set_owner",
       "crm_snooze",
+      "crm_start_referral",
       "crm_update_draft",
       "crm_update_fields",
+      "crm_update_referral",
+      "crm_whatsapp_group",
       "crm_write_draft",
     ]);
     for (const tool of tools) {
@@ -75,14 +85,20 @@ describe("AgentSDR MCP server", () => {
     expect(readOnly).toEqual([
       "crm_get_call",
       "crm_get_knowledge",
+      "crm_get_meeting_answer_options",
       "crm_get_record",
       "crm_get_writing_guide",
+      "crm_list_members",
       "crm_list_records",
+      "crm_list_referrals",
       "crm_list_stages",
       "crm_list_tasks",
     ]);
     // Sending reaches outside AgentSDR and cannot be taken back.
     expect(byName.get("crm_send_draft")!.annotations).toMatchObject({ destructiveHint: true, openWorldHint: true });
+    for (const name of ["crm_start_referral", "crm_whatsapp_group"]) {
+      expect(byName.get(name)!.annotations).toMatchObject({ destructiveHint: true, openWorldHint: true });
+    }
     expect(Object.keys(byName.get("crm_send_draft")!.inputSchema.properties ?? {})).toContain("revision");
   });
 
@@ -91,9 +107,12 @@ describe("AgentSDR MCP server", () => {
     expect((result!.tools as Tool[]).map((tool) => tool.name).sort()).toEqual([
       "crm_get_call",
       "crm_get_knowledge",
+      "crm_get_meeting_answer_options",
       "crm_get_record",
       "crm_get_writing_guide",
+      "crm_list_members",
       "crm_list_records",
+      "crm_list_referrals",
       "crm_list_stages",
       "crm_list_tasks",
     ]);
