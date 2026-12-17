@@ -196,8 +196,12 @@ export async function getOrCreateCrmRecordForCall(
   input: {
     personId: string;
     pipelineId?: string;
-    /** A call, or a meeting on a connected calendar (src/lib/meetings/matching.ts), which earns a record the same way. */
-    cause: "first_call" | "first_meeting";
+    /**
+     * A call, or a meeting on a connected calendar (src/lib/meetings/matching.ts),
+     * which earns a record the same way; or a phone-only referral a person turned
+     * into a lead with a call task (referrals.ts createLeadFromReferral).
+     */
+    cause: "first_call" | "first_meeting" | "referral";
     actorType: CrmEventActor;
     actorRef?: string | null;
   },

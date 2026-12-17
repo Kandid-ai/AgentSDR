@@ -9,12 +9,13 @@ import { addWhatsappGroupMembers, createRecordWhatsappGroup, loadRecordWhatsappG
 import { answerMeeting, getMeetingAnswerContext } from "@/lib/crm/meetingAnswer";
 import { MEETING_ANSWER_DEFINITIONS, MEETING_ANSWERS, parseMeetingAnswerRequest } from "@/lib/crm/meetingAnswerRules";
 import { setRecordOwner } from "@/lib/crm/operations";
-import { createManualReferral, dismissReferral, listRecordReferrals, listReferralTargets, startReferral, updateReferral } from "@/lib/crm/referrals";
+import { createLeadFromReferral, createManualReferral, dismissReferral, listRecordReferrals, listReferralTargets, startReferral, updateReferral } from "@/lib/crm/referrals";
 import { crmDrafts, crmMeetings, crmRecords, crmSendAttempts } from "@/lib/crm/schema";
 import { reconcileDeliveryUncertain } from "@/lib/crm/send";
 import { pauseSequence, resumeSequence, skipCurrentSequenceStep } from "@/lib/crm/sequences";
 import { inOrg } from "@/lib/tenancy/scope";
 import type { ApiScope } from "@/lib/publicApi/scopes";
+import { referralCanCreateLead } from "@/lib/crm/referralTypes";
 import { iso, recordUrl } from "../format";
 import { appBaseUrl } from "../oauth";
 import { definedFields, REFERRAL_CHANNEL_KEYS, resolveOwnerInput, resolveReferralCampaigns } from "./crmActionsRules";
@@ -34,6 +35,7 @@ export const CRM_ACTION_TOOL_SCOPES = {
   crm_list_referrals: "crm:read",
   crm_update_referral: "crm:write",
   crm_start_referral: "crm:send",
+  crm_create_lead_from_referral: "crm:write",
   crm_whatsapp_group: "crm:send",
   crm_list_members: "crm:read",
   crm_set_owner: "crm:write",
@@ -163,7 +165,8 @@ function registerAllCrmActionTools(server: McpServer) {
       title: "List a record's referrals and the campaigns they can join",
       description: [
         "Read the people a lead pointed us to (queue group referral): each referral's id, status (pending / started / dismissed), what we know (name, email, phone, LinkedIn, role, company), the sentence that names them, and for a pending one which channels are possible and which email options (same mailbox, same thread, Cc/Bcc the referrer) are available.",
-        "Also returns the campaigns each channel can enroll them in, with the `suggested` (Referral) one. Use crm_update_referral to fix or dismiss, crm_start_referral to start outreach.",
+        "`kind`: person; team (only a team was named, no specific person yet); shared_address (a shared inbox like marketing@: starting it does not stop asking the referrer for a specific person); replacement (took over from someone who left); out_of_office (named in an out-of-office notice). A started referral with `leadCreatedAt` was made a lead with a call task instead of a campaign.",
+        "Also returns the campaigns each channel can enroll them in, with the `suggested` (Referral) one. Use crm_update_referral to fix or dismiss, crm_start_referral to start outreach (email / LinkedIn), crm_create_lead_from_referral for one we can only phone (`canCreateLead`).",
       ].join("\n"),
       inputSchema: z.object({ recordId: uuid("recordId").describe("The referrer's record.") }),
       annotations: READ,
@@ -185,6 +188,9 @@ function registerAllCrmActionTools(server: McpServer) {
             companyName: referral.companyName,
             context: referral.context,
             anonymous: referral.anonymous,
+            kind: referral.kind,
+            ...(referral.leadCreatedAt ? { leadCreatedAt: referral.leadCreatedAt } : {}),
+            canCreateLead: referral.status === "pending" ? referralCanCreateLead(referral) : undefined,
             possibleChannels: REFERRAL_CHANNEL_KEYS.filter((channel) =>
               channel === "email" ? referral.email : channel === "linkedin" ? referral.linkedinUrl : referral.phone,
             ),
@@ -294,6 +300,32 @@ function registerAllCrmActionTools(server: McpServer) {
           person: result.person,
           results: result.results,
           ...withUrl(result.referral.crmRecordId),
+        };
+      }),
+  );
+
+  tools["crm_create_lead_from_referral"] = server.registerTool(
+    "crm_create_lead_from_referral",
+    {
+      title: "Make a phone-only referral a lead with a call task",
+      description: [
+        "For a pending referral we can only phone (a phone number, no email, no LinkedIn profile; `canCreateLead` in crm_list_referrals): adds them as a lead (their existing record in any pipeline, else a new one) with a task \"Call <them> — referred by <referrer>\" due now, which puts their record in the queue (group task). Nothing is sent and no campaign is joined; a person calls them.",
+        "Refused for a referral with an email or LinkedIn profile (use crm_start_referral), one already decided, Do Not Contact, or a lead that is closed. Only on the user's word.",
+      ].join("\n"),
+      inputSchema: z.object({ referralId: uuid("referralId").describe("From crm_list_referrals.") }),
+      annotations: WRITE,
+    },
+    async (input, ctx) =>
+      run(ctx, "crm:write", async (caller) => {
+        const result = await createLeadFromReferral(input.referralId, caller.actorRef);
+        return {
+          referralId: result.referral.id,
+          status: result.referral.status,
+          person: result.person,
+          recordId: result.recordId,
+          taskId: result.taskId,
+          url: recordUrl(baseUrl, result.recordId),
+          referrerRecordId: result.referral.crmRecordId,
         };
       }),
   );

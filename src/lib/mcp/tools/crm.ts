@@ -591,6 +591,8 @@ function registerAllCrmTools(server: McpServer) {
                   companyName: referral.companyName,
                   quote: truncate(referral.context, 300),
                   anonymous: referral.anonymous || undefined,
+                  kind: referral.kind !== "person" ? referral.kind : undefined,
+                  leadCreatedAt: referral.leadCreatedAt ?? undefined,
                   missing: referral.status === "pending" ? referralMissing(referral) : undefined,
                 })),
               }

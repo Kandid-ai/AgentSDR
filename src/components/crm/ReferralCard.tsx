@@ -2,17 +2,22 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { RiAddLine, RiArrowRightUpLine, RiCheckLine, RiCloseCircleLine, RiMailLine, RiPhoneLine, RiLinkedinLine, RiPencilLine, RiSendPlaneLine, RiUserSharedLine } from "@remixicon/react";
+import { RiAddLine, RiArrowRightUpLine, RiCheckLine, RiCloseCircleLine, RiMailLine, RiPhoneLine, RiLinkedinLine, RiPencilLine, RiSendPlaneLine, RiUserAddLine, RiUserSharedLine } from "@remixicon/react";
 import { Frame, FrameHeader, FramePanel } from "@/components/analytics/kit/Frame";
 import { cn } from "@/utils/cn";
 import {
   REFERRAL_CHANNELS,
   REFERRAL_CHANNEL_LABELS,
+  referralCanCreateLead,
   referralChannelAvailable,
+  referralDefaultChannels,
+  referralDefaultEmailChoice,
+  referralKindHint,
   referralStartFor,
   type Referral,
   type ReferralChannel,
   type ReferralChannelResult,
+  type ReferralCreateLeadResponse,
   type ReferralCreateRequest,
   type ReferralEmailChoice,
   type ReferralStartRequest,
@@ -61,6 +66,16 @@ export function ReferralChips({ referral }: { referral: Pick<Referral, "email" |
   );
 }
 
+/** What kind of referral it is (team only, shared inbox, …); nothing for a plain person. */
+export function ReferralKindHint({ referral }: { referral: Partial<Pick<Referral, "kind">> }) {
+  const hint = referralKindHint(referral.kind);
+  if (!hint) return null;
+  return <span className="inline-flex items-center rounded-md bg-warning-lighter px-1.5 py-0.5 text-paragraph-xs text-warning-base">{hint}</span>;
+}
+
+/** Shown beside "Create lead": what it does. */
+const CREATE_LEAD_HINT = "Adds them as a lead with a call task";
+
 function ReferralFields({ fields, onChange }: { fields: Fields; onChange: (next: Fields) => void }) {
   const set = (key: keyof Fields) => (event: React.ChangeEvent<HTMLInputElement>) => onChange({ ...fields, [key]: event.target.value });
   return (
@@ -104,17 +119,17 @@ function PendingReferral({ referral, others, targets, targetsError, onChanged }:
   const [editing, setEditing] = useState(false);
   const [fields, setFields] = useState<Fields>(() => fieldsOf(referral));
   const [chosen, setChosen] = useState<Partial<Record<ReferralChannel, string>>>({});
+  // Only what the person changed; otherwise referralDefaultChannels decides (email / LinkedIn when the referral has them, never WhatsApp or AI call).
   const [off, setOff] = useState<Partial<Record<ReferralChannel, boolean>>>({});
+  // Phone only: "Create lead" (a call task) instead of a campaign, unless the person asks for a campaign.
+  const canCreateLead = referralCanCreateLead(referral);
+  const [useCampaign, setUseCampaign] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  // How the email goes out: every option the referral allows starts ticked.
+  // How the email goes out: every option the referral allows starts ticked, but a
+  // shared inbox or a replacement gets a new thread (referralDefaultEmailChoice).
   const emailOptions = referral.emailOptions ?? null;
-  const [emailChoice, setEmailChoice] = useState<ReferralEmailChoice>(() => ({
-    sameMailbox: Boolean(emailOptions?.mailbox),
-    sameThread: Boolean(emailOptions?.threadSubject),
-    ccReferrer: Boolean(emailOptions?.referrerEmail),
-    bccReferrer: false,
-  }));
+  const [emailChoice, setEmailChoice] = useState<ReferralEmailChoice>(() => referralDefaultEmailChoice(referral));
   const copyMode = emailChoice.ccReferrer ? "cc" : emailChoice.bccReferrer ? "bcc" : "none";
   const referrerFirst = emailOptions?.referrerName?.split(/\s+/)[0] ?? "the referrer";
 
@@ -152,7 +167,9 @@ function PendingReferral({ referral, others, targets, targetsError, onChanged }:
     });
   };
 
-  const selected = REFERRAL_CHANNELS.filter((channel) => referralChannelAvailable(referral, channel) && !off[channel] && chosen[channel]);
+  const defaults = referralDefaultChannels(referral);
+  const isOff = (channel: ReferralChannel) => off[channel] ?? !defaults.includes(channel);
+  const selected = REFERRAL_CHANNELS.filter((channel) => referralChannelAvailable(referral, channel) && !isOff(channel) && chosen[channel]);
   // Only a name (e.g. "reach out to Harshini"): no channel can start until a detail is added, so ask for one in place.
   const reachable = REFERRAL_CHANNELS.some((channel) => referralChannelAvailable(referral, channel));
   const label = referralLabel(referral);
@@ -191,6 +208,11 @@ function PendingReferral({ referral, others, targets, targetsError, onChanged }:
       waiting ? `${waiting} still need${waiting === 1 ? "s" : ""} a contact detail` : "",
     ].filter(Boolean).join(", ");
   });
+  const createLead = () => void run(async () => {
+    const response = await crmFetch<ReferralCreateLeadResponse>(`/referrals/${referral.id}/create-lead`, { method: "POST", body: "{}" });
+    return `${response.person.name ?? label} added as a lead with a call task`;
+  });
+  const showChannels = !canCreateLead || useCampaign;
   const dismiss = () => void run(async () => {
     await crmFetch<Referral>(`/referrals/${referral.id}/dismiss`, { method: "POST", body: "{}" });
     return "Referral dismissed";
@@ -202,6 +224,7 @@ function PendingReferral({ referral, others, targets, targetsError, onChanged }:
         <div className="min-w-0 space-y-1">
           <p className="truncate text-label-sm text-text-strong-950">{label}{referral.companyName ? <span className="text-text-sub-600"> · {referral.companyName}</span> : null}</p>
           <ReferralChips referral={referral} />
+          <ReferralKindHint referral={referral} />
           {referral.anonymous && <p className="text-paragraph-xs text-warning-base">Asked not to be named to them.</p>}
         </div>
         {!editing && <button type="button" className={cn(secondaryButtonClass, "h-7 px-2 text-label-xs")} onClick={startEditing}><RiPencilLine className="size-3.5" aria-hidden="true" />Edit</button>}
@@ -225,13 +248,20 @@ function PendingReferral({ referral, others, targets, targetsError, onChanged }:
             <input className={inputClass} placeholder="LinkedIn URL" aria-label="LinkedIn URL" value={fields.linkedinUrl} onChange={setDetail("linkedinUrl")} />
           </div>
         </div>
+      ) : !showChannels ? (
+        <div className="space-y-1 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200">
+          <p className="text-paragraph-xs text-text-sub-600">Only a phone number for {label}: a person calls them. The call task is due now.</p>
+          <button type="button" className="text-paragraph-xs text-text-sub-600 underline-offset-2 hover:text-text-strong-950 hover:underline" onClick={() => setUseCampaign(true)}>
+            Use a WhatsApp or AI call campaign instead
+          </button>
+        </div>
       ) : (
         <div className="space-y-2 rounded-lg bg-bg-weak-50 p-2.5 ring-1 ring-inset ring-stroke-soft-200">
           {targetsError && <p className="text-paragraph-xs text-error-base">{targetsError}</p>}
           {REFERRAL_CHANNELS.map((channel) => {
             const available = referralChannelAvailable(referral, channel);
             const options = targets?.[channel] ?? [];
-            const checked = available && !off[channel] && Boolean(chosen[channel]);
+            const checked = available && !isOff(channel) && Boolean(chosen[channel]);
             return (
               <div key={channel} className={cn("grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-2", !available && "opacity-50")}>
                 <label className="flex items-center gap-2 text-label-sm text-text-strong-950">
@@ -318,20 +348,26 @@ function PendingReferral({ referral, others, targets, targetsError, onChanged }:
       {error && <p role="alert" className="text-paragraph-xs text-error-base">{error}</p>}
       {!editing && (
         <div className="flex flex-wrap items-center gap-2">
-          {reachable ? (
+          {canCreateLead && (
+            <button type="button" disabled={busy} className={showChannels ? secondaryButtonClass : primaryButtonClass} onClick={createLead} title={CREATE_LEAD_HINT}>
+              <RiUserAddLine className="size-4" aria-hidden="true" />Create lead
+            </button>
+          )}
+          {reachable && showChannels ? (
             <button type="button" disabled={busy || !selected.length} className={primaryButtonClass} onClick={start}>
               <RiSendPlaneLine className="size-4" aria-hidden="true" />{together ? `Start outreach to all ${alongside.length + 1}` : `Start outreach to ${label}`}
             </button>
-          ) : (
+          ) : reachable ? null : (
             <button type="button" disabled={busy || !hasDetail} className={primaryButtonClass} onClick={save}>
               <RiCheckLine className="size-4" aria-hidden="true" />Save details
             </button>
           )}
           <button type="button" disabled={busy} className={dangerButtonClass} onClick={dismiss}><RiCloseCircleLine className="size-4" aria-hidden="true" />Dismiss</button>
-          {reachable && !selected.length && <span className="text-paragraph-xs text-text-sub-600">Pick a campaign for at least one channel.</span>}
+          {canCreateLead && !showChannels && <span className="text-paragraph-xs text-text-sub-600">{CREATE_LEAD_HINT}.</span>}
+          {reachable && showChannels && !selected.length && <span className="text-paragraph-xs text-text-sub-600">Pick a campaign for at least one channel.</span>}
         </div>
       )}
-      {!editing && reachable && alongside.length > 0 && (
+      {!editing && reachable && showChannels && alongside.length > 0 && (
         <label className="flex items-start gap-2 text-paragraph-xs text-text-strong-950">
           <input type="checkbox" className="mt-0.5" checked={withOthers} onChange={(event) => setWithOthers(event.target.checked)} />
           <span>Also start {alongside.map(referralLabel).join(", ")} <span className="text-text-sub-600">with these campaigns and email settings, each as their own lead</span></span>
@@ -342,11 +378,12 @@ function PendingReferral({ referral, others, targets, targetsError, onChanged }:
 }
 
 function StartedReferral({ referral }: { referral: Referral }) {
-  const results = REFERRAL_CHANNELS.flatMap((channel) => { const result = referral.channels?.[channel]; return result ? [[channel, result] as const] : []; });
+  // "Create lead" enrolled nobody: say so instead of per-channel results.
+  const results = referral.leadCreatedAt ? [] : REFERRAL_CHANNELS.flatMap((channel) => { const result = referral.channels?.[channel]; return result ? [[channel, result] as const] : []; });
   return (
     <div className="space-y-1.5 px-4 py-3">
       <div className="flex items-center justify-between gap-3">
-        <p className="flex min-w-0 items-center gap-1.5 truncate text-label-sm text-text-strong-950"><RiCheckLine className="size-4 shrink-0 text-success-base" aria-hidden="true" />{referralLabel(referral)} <span className="text-text-sub-600">· outreach started</span></p>
+        <p className="flex min-w-0 items-center gap-1.5 truncate text-label-sm text-text-strong-950"><RiCheckLine className="size-4 shrink-0 text-success-base" aria-hidden="true" />{referralLabel(referral)} <span className="text-text-sub-600">· {referral.leadCreatedAt ? "Lead created" : "outreach started"}</span></p>
         {referral.referredPersonId && <Link href="/leads" className="inline-flex shrink-0 items-center gap-0.5 text-label-xs text-primary-base hover:underline">View lead<RiArrowRightUpLine className="size-3.5" aria-hidden="true" /></Link>}
       </div>
       {results.length > 0 && <ul className="space-y-0.5 pl-5.5">{results.map(([channel, result]) => <ResultLine key={channel} channel={channel} result={result} />)}</ul>}
@@ -429,7 +466,8 @@ export function ReferralCard({ recordId, referrals, onChanged }: { recordId: str
 
 /**
  * The Action required row's version: who was referred and how to reach them,
- * Start outreach (opens the record, where campaigns are picked) and Dismiss.
+ * Start outreach (opens the record, where campaigns are picked) and Dismiss;
+ * for a referral with only a phone number, Create lead (a call task) instead.
  */
 export function ReferralRowTools({ referral, href, busy, onMutate }: {
   referral: ReferralSummary;
@@ -440,15 +478,25 @@ export function ReferralRowTools({ referral, href, busy, onMutate }: {
   const label = referralLabel(referral);
   // A reply that copies in several people has a referral each; all start from the record.
   const others = Math.max(0, (referral.pendingCount ?? 1) - 1);
+  // Only a phone number: make them a lead with a call task right here; several referrals start from the record.
+  const createLead = others === 0 && referralCanCreateLead(referral);
   return (
     <div className="space-y-1.5">
       <div className="min-w-0">
         <p className="flex items-center gap-1.5 truncate text-label-sm text-text-strong-950"><RiUserSharedLine className="size-4 shrink-0 text-text-soft-400" aria-hidden="true" />{label}{others > 0 && <span className="shrink-0 text-text-sub-600">+{others} more</span>}</p>
-        <div className="mt-1"><ReferralChips referral={referral} /></div>
+        <div className="mt-1 flex flex-wrap items-center gap-1.5"><ReferralChips referral={referral} /><ReferralKindHint referral={referral} /></div>
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Link href={href} className={cn(primaryButtonClass, "h-8")}>{others > 0 ? `Start outreach (${others + 1})` : "Start outreach"}</Link>
+      <div className="flex flex-wrap items-center gap-2">
+        {createLead ? (
+          <>
+            <button type="button" disabled={busy} className={cn(primaryButtonClass, "h-8")} title={CREATE_LEAD_HINT} onClick={() => void onMutate(`/referrals/${referral.id}/create-lead`, {}, "POST", `${label} added as a lead with a call task`)}>Create lead</button>
+            <Link href={href} className={cn(secondaryButtonClass, "h-8")}>Open</Link>
+          </>
+        ) : (
+          <Link href={href} className={cn(primaryButtonClass, "h-8")}>{others > 0 ? `Start outreach (${others + 1})` : "Start outreach"}</Link>
+        )}
         <button type="button" disabled={busy} className={dangerButtonClass} onClick={() => void onMutate(`/referrals/${referral.id}/dismiss`, {}, "POST", "Referral dismissed")}>Dismiss</button>
+        {createLead && <span className="text-paragraph-xs text-text-sub-600">{CREATE_LEAD_HINT}.</span>}
       </div>
     </div>
   );

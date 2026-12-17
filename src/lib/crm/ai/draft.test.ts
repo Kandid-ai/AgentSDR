@@ -331,15 +331,22 @@ describe("CRM draft on the person's other channel", () => {
 
 describe("CRM draft referrals", () => {
   const referral = {
-    name: "Asha Rao", role: "Head of Growth", company: "Acme", known: [], missing: ["email", "phone"],
-    referrerAnonymous: false, outreach: "not_started",
+    name: "Asha Rao", role: "Head of Growth", company: "Acme", kind: "person", known: [], ask: "email_or_phone",
+    profileNotFound: false, referrerAnonymous: false, outreach: "not_started",
   } as const;
 
-  test("the snapshot names who was referred and what is missing, and the prompt says to ask the referrer", () => {
-    const prompt = buildDraftPrompt(fixture({ referrals: [{ ...referral, known: [], missing: ["email", "phone"] }] }));
-    assert.deepEqual(prompt.snapshot.referrals, [{ ...referral, known: [], missing: ["email", "phone"] }]);
+  test("the snapshot names who was referred and what to ask, and the prompt says to ask the referrer exactly that", () => {
+    const prompt = buildDraftPrompt(fixture({ referrals: [{ ...referral, known: [] }] }));
+    assert.deepEqual(prompt.snapshot.referrals, [{ ...referral, known: [] }]);
     assert.match(prompt.systemPrompt, /write to the person who referred us/);
-    assert.match(prompt.systemPrompt, /never ask for a detail that is already known/);
+    assert.match(prompt.systemPrompt, /never ask for a detail that is already known/i);
+    assert.match(prompt.systemPrompt, /a_specific_person_with_email_or_phone/);
+  });
+
+  test("an unreadable contact alone turns the referral rules on", () => {
+    const prompt = buildDraftPrompt(fixture({ unreadableContact: "attachment" }));
+    assert.equal(prompt.snapshot.unreadableContact, "attachment");
+    assert.match(prompt.systemPrompt, /could not open the attachment/);
   });
 
   test("without referrals nothing changes", () => {

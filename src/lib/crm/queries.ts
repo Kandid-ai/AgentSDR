@@ -453,7 +453,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
   // and how many are pending in all: a reply that copies in three people has three.
   const pendingReferralsRead = db.selectDistinctOn([crmReferrals.crmRecordId], {
     recordId: crmReferrals.crmRecordId, id: crmReferrals.id, name: crmReferrals.name, email: crmReferrals.email,
-    phone: crmReferrals.phone, linkedinUrl: crmReferrals.linkedinUrl, role: crmReferrals.role, status: crmReferrals.status,
+    phone: crmReferrals.phone, linkedinUrl: crmReferrals.linkedinUrl, role: crmReferrals.role, status: crmReferrals.status, kind: crmReferrals.kind,
     pendingCount: sql<number>`(count(*) over (partition by ${crmReferrals.crmRecordId}))::int`,
   }).from(crmReferrals)
     .where(and(inOrg(crmReferrals), inArray(crmReferrals.crmRecordId, pageRecordIds), eq(crmReferrals.status, "pending")))

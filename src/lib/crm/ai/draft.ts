@@ -9,7 +9,7 @@ import { codeTemplates, type PromptTemplates } from "@/lib/prompts/templates";
 import { resolveTemplates } from "@/lib/prompts/templates.server";
 import { crmChannelLabel } from "../channels";
 import type { DraftCalendar, DraftMeetingOutput } from "../calendar";
-import type { DraftReferral } from "../draftReferrals";
+import type { DraftReferral, UnreadableContact } from "../draftReferrals";
 import type { CrmChannel } from "../schema";
 import type {
   ClassificationCompanyProfile,
@@ -144,6 +144,8 @@ export type DraftPromptInput = {
    * person who referred us: it thanks them and asks for what is missing.
    */
   referrals?: readonly DraftReferral[] | null;
+  /** The referrer sent a contact as a LinkedIn profile card or an attachment, which the writer cannot read. */
+  unreadableContact?: UnreadableContact | null;
 };
 
 /** What the caller adds to the draft's Langfuse trace (record ids; never secrets). */
@@ -481,6 +483,7 @@ export function buildDraftPrompt(input: DraftPromptInput, templates: DraftTempla
   if (input.meeting) snapshot.meeting = { ...input.meeting };
   if (input.calendar) snapshot.calendar = input.calendar;
   if (input.referrals?.length) snapshot.referrals = input.referrals.map((referral) => ({ ...referral }));
+  if (input.unreadableContact) snapshot.unreadableContact = input.unreadableContact;
   if (input.switchedChannel && input.switchedChannel.from !== input.switchedChannel.to) {
     if (input.switchedChannel.to !== input.channel) throw new Error("CRM draft switchedChannel.to must be the draft's channel");
     snapshot.switchedChannel = { from: input.switchedChannel.from, to: input.switchedChannel.to };
@@ -507,7 +510,7 @@ export function buildDraftPrompt(input: DraftPromptInput, templates: DraftTempla
   }
 
   return {
-    systemPrompt: fillPrompt(templates["crm/draft-system"], { instructions: input.instructions?.trim(), booking_link: Boolean(input.bookingLink), case_study_link: Boolean(input.caseStudyLink), calendar: Boolean(input.calendar), referrals: Boolean(input.referrals?.length) }),
+    systemPrompt: fillPrompt(templates["crm/draft-system"], { instructions: input.instructions?.trim(), booking_link: Boolean(input.bookingLink), case_study_link: Boolean(input.caseStudyLink), calendar: Boolean(input.calendar), referrals: Boolean(input.referrals?.length || input.unreadableContact) }),
     userPrompt: fillPrompt(templates["crm/draft-user"], {
       revision: Boolean(revision),
       context_json: JSON.stringify(snapshot, null, 2),

@@ -76,7 +76,8 @@ describe("CRM prompts", () => {
     const referred = fill("crm/draft-system", { instructions: null, referrals: true });
     expect(plain).not.toContain("referrals lists");
     expect(referred).toContain("referrals lists the people the person's latest message points us to");
-    expect(referred).toContain("never ask for a detail that is already known");
+    expect(referred).toContain("Never ask for a detail that is already known");
+    expect(referred).toContain("for exactly what each referral's ask says and nothing more");
     expect(referred).not.toContain("{{#");
   });
 

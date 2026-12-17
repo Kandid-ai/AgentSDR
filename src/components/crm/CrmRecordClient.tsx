@@ -93,6 +93,8 @@ const eventLabels: Record<string, string> = {
   "referral.updated": "Referral edited",
   "referral.started": "Outreach started to referral",
   "referral.dismissed": "Referral dismissed",
+  "referral.lead_created": "Lead created for referral",
+  "referral.received": "Came as a referral",
   "record.created": "CRM record created",
   "reply.received": "Reply received",
   "message.recorded": "Message sent outside AgentSDR",

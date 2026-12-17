@@ -47,6 +47,7 @@ describe("AgentSDR MCP server", () => {
       "crm_answer_meeting",
       "crm_close_record",
       "crm_complete_task",
+      "crm_create_lead_from_referral",
       "crm_discard_draft",
       "crm_get_call",
       "crm_get_knowledge",
@@ -99,6 +100,8 @@ describe("AgentSDR MCP server", () => {
     for (const name of ["crm_start_referral", "crm_whatsapp_group"]) {
       expect(byName.get(name)!.annotations).toMatchObject({ destructiveHint: true, openWorldHint: true });
     }
+    // A call task for a phone-only referral contacts nobody.
+    expect(byName.get("crm_create_lead_from_referral")!.annotations).toMatchObject({ destructiveHint: false, openWorldHint: false });
     expect(Object.keys(byName.get("crm_send_draft")!.inputSchema.properties ?? {})).toContain("revision");
   });
 

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
+  isSharedAddress,
   newCcParticipants,
+  newToParticipants,
   parseReferralCreate,
   parseReferralStart,
   parseReferralUpdate,
@@ -123,7 +125,7 @@ describe("validateExtractedReferrals", () => {
     const resolved = "Please connect with @Asha Menon for further discussions.\n\n[Mentioned: Asha Menon — https://www.linkedin.com/in/asha-menon-123]";
     const [referral] = validateExtractedReferrals([{ name: "Asha Menon", linkedinUrl: "https://www.linkedin.com/in/asha-menon-123" }], context(resolved));
     expect(referral.linkedinUrl).toBe("https://www.linkedin.com/in/asha-menon-123");
-    const unresolved = "Please connect with @Asha Menon.\n\n[Mentioned: Asha Menon — https://www.linkedin.com/in/ACoAAExample0Provider0Id0Only]";
+    const unresolved = "Please connect with @Asha Menon.\n\n[Mentioned: Asha Menon — profile not found]";
     const [nameOnly] = validateExtractedReferrals([{ name: "Asha Menon", linkedinUrl: "https://www.linkedin.com/in/ACoAAExample0Provider0Id0Only" }], context(unresolved));
     expect(nameOnly.name).toBe("Asha Menon");
     expect(nameOnly.linkedinUrl).toBeNull();
@@ -223,7 +225,7 @@ describe("merge fields and suggestions", () => {
 });
 
 describe("matchExistingReferral", () => {
-  const blank: ValidReferral = { name: null, email: null, phone: null, linkedinUrl: null, role: null, companyName: null, context: null, anonymous: false };
+  const blank: ValidReferral = { name: null, email: null, phone: null, linkedinUrl: null, role: null, companyName: null, context: null, anonymous: false, kind: "person" };
   const row = (over: Partial<ExistingReferral>): ExistingReferral => ({
     id: "r1", status: "pending", name: null, email: null, phone: null, linkedinUrl: null, role: null, companyName: null, context: null, ...over,
   });
@@ -266,5 +268,82 @@ describe("matchExistingReferral", () => {
   test("same first name with different details are different people", () => {
     expect(matchExistingReferral({ ...blank, name: "Rahul Gupta" }, [row({ name: "Rahul Sharma" })])).toEqual({ kind: "new" });
     expect(matchExistingReferral({ ...blank, name: "Rahul", phone: "+911111111111" }, [row({ name: "Rahul", phone: "+912222222222" })])).toEqual({ kind: "new" });
+  });
+});
+
+describe("referral kinds and the wider trigger (Dec 2026)", () => {
+  const base = { subcategoryKey: null, text: "Thanks, not now.", own, newCc: [] as string[] };
+
+  test("every 'not me' stage is read, not only a different point of contact", () => {
+    for (const key of ["will_share_contact", "left_company", "did_not_connect_to_different_poc"]) {
+      expect(shouldExtractReferrals({ ...base, subcategoryKey: key })).toBe(true);
+    }
+    expect(shouldExtractReferrals({ ...base, subcategoryKey: "interested" })).toBe(false);
+  });
+
+  test("someone newly written TO is read (we were moved to Bcc)", () => {
+    expect(shouldExtractReferrals({ ...base, newTo: ["ravi@brand.in"] })).toBe(true);
+    expect(shouldExtractReferrals({ ...base, newTo: ["sales@us.example.com"] })).toBe(false);
+    const earlier = [{ from: "sales@us.example.com", to: ["priya@brand.in"], cc: [] }];
+    expect(newToParticipants({ to: ["Ravi@brand.in", "priya@brand.in"] }, earlier)).toEqual(["ravi@brand.in"]);
+  });
+
+  test("words that point elsewhere, and contact labels, are read", () => {
+    expect(shouldExtractReferrals({ ...base, text: "Interested! Also please loop in Priya." })).toBe(true);
+    expect(shouldExtractReferrals({ ...base, text: "You should speak to our marketing team." })).toBe(true);
+    expect(shouldExtractReferrals({ ...base, text: "Rahul handles this for us" })).toBe(true);
+    expect(shouldExtractReferrals({ ...base, text: "Here you go\n\n[Attachment: rahul.vcf]" })).toBe(true);
+    expect(shouldExtractReferrals({ ...base, text: "[Shared a LinkedIn profile — link not visible]" })).toBe(true);
+    expect(shouldExtractReferrals({ ...base, text: "Sounds good, send me the deck." })).toBe(false);
+  });
+
+  test("a shared inbox is recognised by its local part", () => {
+    expect(isSharedAddress("marketing@acme.com")).toBe(true);
+    expect(isSharedAddress("Info+web@acme.com")).toBe(true);
+    expect(isSharedAddress("customer.care@acme.com")).toBe(true);
+    expect(isSharedAddress("priya.sharma@acme.com")).toBe(false);
+    expect(isSharedAddress("rahul@acme.com")).toBe(false);
+  });
+
+  test("a shared address is kind shared_address, whatever the AI said", () => {
+    const [referral] = validateExtractedReferrals([{ name: null, email: "marketing@brand.in", kind: "person" }], context("Write to marketing@brand.in"));
+    expect(referral).toMatchObject({ email: "marketing@brand.in", kind: "shared_address" });
+  });
+
+  test("a team with no person is kept by its role, and only when the reply says it", () => {
+    const [team] = validateExtractedReferrals([{ name: null, role: "marketing team", kind: "team" }], context("Please speak to our marketing team."));
+    expect(team).toMatchObject({ name: null, role: "marketing team", kind: "team" });
+    expect(validateExtractedReferrals([{ name: null, role: "finance team", kind: "team" }], context("Please speak to our marketing team."))).toEqual([]);
+    // A role with no name that is not a team is still dropped.
+    expect(validateExtractedReferrals([{ name: null, role: "marketing team", kind: "person" }], context("Please speak to our marketing team."))).toEqual([]);
+  });
+
+  test("a 'team' with a person or a detail is a person", () => {
+    const [referral] = validateExtractedReferrals([{ name: "Priya", role: "marketing", kind: "team" }], context("Speak to Priya in marketing"));
+    expect(referral.kind).toBe("person");
+  });
+
+  test("the replacement kind is kept; an out-of-office reading wins over the AI", () => {
+    const [replacement] = validateExtractedReferrals([{ name: "Neha", email: "neha@brand.in", kind: "replacement" }], context("I've moved on, Neha (neha@brand.in) took over."));
+    expect(replacement.kind).toBe("replacement");
+    const [ooo] = validateExtractedReferrals([{ name: "Neha", email: "neha@brand.in", kind: "person" }], context("I am away. For urgent matters contact neha@brand.in", { outOfOffice: true }));
+    expect(ooo.kind).toBe("out_of_office");
+  });
+
+  test("unknown kinds from the model become person", () => {
+    const [referral] = validateExtractedReferrals([{ name: "Arjun", email: "arjun@toldyouso.in", kind: "boss" }], context("arjun@toldyouso.in"));
+    expect(referral.kind).toBe("person");
+  });
+
+  test("a person answers the record's one pending team referral", () => {
+    const blank: ValidReferral = { name: null, email: null, phone: null, linkedinUrl: null, role: null, companyName: null, context: null, anonymous: false, kind: "person" };
+    const team: ExistingReferral = { id: "t1", status: "pending", name: null, email: null, phone: null, linkedinUrl: null, role: "marketing team", companyName: null, context: "our marketing team", kind: "team" };
+    expect(matchExistingReferral({ ...blank, name: "Priya", email: "priya@x.in", context: "it's Priya" }, [team])).toEqual({
+      kind: "pending", id: "t1", fill: { name: "Priya", email: "priya@x.in", kind: "person", context: "it's Priya" },
+    });
+    // Two waiting teams: no guess.
+    expect(matchExistingReferral({ ...blank, name: "Priya" }, [team, { ...team, id: "t2" }])).toEqual({ kind: "new" });
+    // Another team is not an answer.
+    expect(matchExistingReferral({ ...blank, role: "sales team", kind: "team" }, [team])).toEqual({ kind: "new" });
   });
 });

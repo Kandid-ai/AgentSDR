@@ -24,6 +24,8 @@ export const CRM_CLOSE_REASONS: Record<CrmCloseOutcome, readonly string[]> = {
     "Didn't install",
     "Trial lapsed",
     "Uninstalled",
+    // The lead pointed us to a colleague (a referral); the conversation goes on with them, on their own record.
+    "Referred us to someone else",
   ],
   churned: ["Not using it", "Price", "Missing feature", "Switched tool", "Business closed"],
   discarded: ["Not a lead", "Duplicate", "Spam"],

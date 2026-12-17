@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { messageParticipants } from "./participants";
 import { PERSON_RECIPIENTS, resolveDraftRecipients, type DraftRecipients } from "./draftRecipients";
 import { formatAiInstructions } from "./ai/instructions";
@@ -19,7 +19,8 @@ import {
 } from "./repository";
 import { draftInOrg, lockCrmRecord } from "./records";
 import { describeMeetingAction } from "./calendar";
-import { draftReferralsFrom } from "./draftReferrals";
+import { draftReferralsFrom, unreadableContactIn } from "./draftReferrals";
+import { ASK_FOR_CONTACT_STAGE_KEYS } from "./referralRules";
 import {
   openMeetingStartAtInTransaction,
   releaseStepRunDraftLinks,
@@ -85,25 +86,44 @@ async function withDraftCalendar(prepared: PreparedDraft): Promise<PreparedDraft
  */
 async function withDraftReferrals(prepared: PreparedDraft): Promise<PreparedDraft> {
   if (prepared.promptInput.sequenceStep.stepType !== "reply") return prepared;
-  const rows = await db.select({
-    name: crmReferrals.name,
-    email: crmReferrals.email,
-    phone: crmReferrals.phone,
-    linkedinUrl: crmReferrals.linkedinUrl,
-    role: crmReferrals.role,
-    companyName: crmReferrals.companyName,
-    anonymous: crmReferrals.anonymous,
-    status: crmReferrals.status,
-  }).from(crmReferrals)
-    .innerJoin(crmRecords, eq(crmRecords.id, crmReferrals.crmRecordId))
-    .where(and(
-      inOrg(crmRecords),
-      eq(crmRecords.id, prepared.draft.crmRecordId),
-      eq(crmReferrals.sourceMessageId, crmRecords.latestInboundMessageId),
-    ))
-    .orderBy(asc(crmReferrals.createdAt));
-  const referrals = draftReferralsFrom(rows);
-  return referrals.length ? { ...prepared, promptInput: { ...prepared.promptInput, referrals } } : prepared;
+  const [record] = await db.select({ latestInboundMessageId: crmRecords.latestInboundMessageId }).from(crmRecords)
+    .where(and(inOrg(crmRecords), eq(crmRecords.id, prepared.draft.crmRecordId))).limit(1);
+  const messageId = record?.latestInboundMessageId;
+  if (!messageId) return prepared;
+  // The referrals this message named, and the earlier ones it completed (a
+  // number sent after the name fills in the first message's referral).
+  const [rows, [message]] = await Promise.all([
+    db.select({
+      name: crmReferrals.name,
+      email: crmReferrals.email,
+      phone: crmReferrals.phone,
+      linkedinUrl: crmReferrals.linkedinUrl,
+      role: crmReferrals.role,
+      companyName: crmReferrals.companyName,
+      anonymous: crmReferrals.anonymous,
+      status: crmReferrals.status,
+      kind: crmReferrals.kind,
+      leadCreatedAt: crmReferrals.leadCreatedAt,
+    }).from(crmReferrals)
+      .where(and(
+        inOrg(crmReferrals),
+        eq(crmReferrals.crmRecordId, prepared.draft.crmRecordId),
+        or(eq(crmReferrals.sourceMessageId, messageId), eq(crmReferrals.lastMessageId, messageId)),
+      ))
+      .orderBy(asc(crmReferrals.createdAt)),
+    db.select({ channel: crmConversationMessages.channel, text: crmConversationMessages.bodyText })
+      .from(crmConversationMessages).where(eq(crmConversationMessages.id, messageId)).limit(1),
+  ]);
+  const referrals = draftReferralsFrom(rows, { channel: message?.channel ?? null, text: message?.text ?? null });
+  // A contact sent as a card or a file is only worth mentioning when the reply
+  // is about someone else to talk to and we did not get a usable detail.
+  const aboutAReferral = referrals.length > 0
+    || ASK_FOR_CONTACT_STAGE_KEYS.includes(prepared.promptInput.acceptedClassification.subcategoryKey ?? "");
+  const unreadableContact = aboutAReferral && !referrals.some((referral) => referral.known.length > 0)
+    ? unreadableContactIn(message?.text ?? null)
+    : null;
+  if (!referrals.length && !unreadableContact) return prepared;
+  return { ...prepared, promptInput: { ...prepared.promptInput, referrals, unreadableContact } };
 }
 
 function scalarAttributes(raw: Record<string, unknown> | null | undefined) {

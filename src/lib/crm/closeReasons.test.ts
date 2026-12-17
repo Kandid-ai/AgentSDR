@@ -24,6 +24,13 @@ describe("parseCrmClose", () => {
       expect(CRM_CLOSE_REASONS[outcome].length).toBeGreaterThan(0);
     }
   });
+
+  test("a lead who referred us elsewhere can be closed as lost, and no reason is offered under two outcomes", () => {
+    expect(CRM_CLOSE_REASONS.lost).toContain("Referred us to someone else");
+    expect(parseCrmClose({ outcome: "lost", reason: "Referred us to someone else" }).ok).toBe(true);
+    const all = CRM_CLOSE_OUTCOMES.flatMap((outcome) => CRM_CLOSE_REASONS[outcome].filter((reason) => reason !== "Price"));
+    expect(new Set(all).size).toBe(all.length);
+  });
 });
 
 describe("parseSendClose", () => {

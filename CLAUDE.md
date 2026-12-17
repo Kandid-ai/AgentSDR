@@ -518,6 +518,30 @@ who was referred, what we know and what is `missing` (email / phone). The
 writer thanks them, asks only for what is missing, and does not address the
 referred person (the campaign does) unless they are copied in on the thread.
 
+**What a referral reply asks, and its kinds** (17 Dec 2026; email and
+LinkedIn only, a person still starts every referral). The reply to the
+referrer asks ONCE for what `referralAsk` (`draftReferrals.ts`, pure) decides
+— never the model, and no follow-up chases it: a phone → nothing (only the
+name if missing; the box offers **Create lead**: the person gets a record with
+a due "Call …" task, no campaign, `createLeadFromReferral`); an email →
+nothing on email, the phone on LinkedIn; a LinkedIn profile → email or phone;
+a name only → email or phone (on LinkedIn, or the profile); a team →
+a specific person; a shared inbox (`isSharedAddress`, marketing@) → a specific
+person, and starting it does not end the referrer's ask-for-contact
+follow-ups. `crm_referrals.kind` (person / team / shared_address /
+replacement / out_of_office) sets the box's defaults (email only with an
+email, LinkedIn only with a profile, never WhatsApp; a new thread for a shared
+inbox or a replacement). A reply is read for referrals on any "not me" stage,
+a new To or Cc, a contact label (`[Mentioned: … — profile not found]`,
+`[Shared a LinkedIn profile …]`, `[Attachment: …]`) or wording that points
+elsewhere; a contact we cannot read makes the reply say so
+(`unreadableContact`). `last_message_id` lets the reply to a later message
+see the referral it completed. A started referral whose campaign ended
+unanswered, with no phone, gets one "Follow up later" on the referrer's quiet
+record asking for the number (`referralReask.ts`, with `crm-nothing-left`).
+`referralScenarios.test.ts` runs every scenario; migration
+`scripts/add-crm-referral-kind.ts`.
+
 **"Not me" replies** (`src/lib/crm/wrongPersonStages.ts`, Dec 2026) land by
 what the person will do, because each needs different follow-ups: Connected
 to Different POC (named someone, even a first name: the referral flow), Will

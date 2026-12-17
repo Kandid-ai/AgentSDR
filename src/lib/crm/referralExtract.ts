@@ -8,7 +8,9 @@ import "server-only";
  * classification: a cheap check decides whether the reply is worth a model
  * call (the classifier read "connected to a different point of contact", or
  * the text carries an email, phone number or LinkedIn profile that is not the
- * sender's or ours, or someone new is copied in), the model proposes contacts
+ * sender's or ours, someone new is copied in or written to, a contact label
+ * (an @mention, a profile card, an attachment) or words that point elsewhere
+ * ("speak to", "loop in")), the model proposes contacts
  * through the app's BYOK structured-call runtime (traced as `crm-referral-
  * extract`), and referralRules.validateExtractedReferrals keeps only what the
  * message itself supports. Idempotent per message: a message that already has
@@ -34,6 +36,8 @@ import { lockCrmRecord } from "./records";
 import { withCrmTransaction } from "./repository";
 import {
   newCcParticipants,
+  newToParticipants,
+  OUT_OF_OFFICE_KEY,
   parseExtractionOutput,
   referralExtractionJsonSchema,
   shouldExtractReferrals,
@@ -121,8 +125,11 @@ export async function extractReferralsForMessage(
     ourAddresses,
   };
   const newCc = newCcParticipants(participants ? { cc: participants.cc } : undefined, earlierParticipants);
+  // Written TO someone new with us kept in Bcc: they handed us over.
+  const newTo = newToParticipants(participants ? { to: participants.to } : undefined, earlierParticipants)
+    .filter((address) => !ourAddresses.includes(address));
 
-  if (!shouldExtractReferrals({ subcategoryKey, text, own, newCc })) return { ...base, skipped: "not_worth_reading" };
+  if (!shouldExtractReferrals({ subcategoryKey, text, own, newCc, newTo })) return { ...base, skipped: "not_worth_reading" };
 
   const [system, userTemplate, tool] = await Promise.all([
     getPromptTemplate("crm/referral-extract-system"),
@@ -138,6 +145,7 @@ export async function extractReferralsForMessage(
       text: text.slice(0, MAX_TEXT_CHARS),
       participants: participants ?? null,
       newlyCopiedIn: newCc,
+      newlyAddressed: newTo,
     },
     classifiedAs: subcategoryKey,
   }, null, 2);
@@ -162,6 +170,7 @@ export async function extractReferralsForMessage(
     participants: participants ? [...(participants.from ? [participants.from] : []), ...participants.to, ...participants.cc] : [],
     own,
     phoneCountry: await organizationPhoneCountry(),
+    outOfOffice: subcategoryKey === OUT_OF_OFFICE_KEY,
   });
   if (!valid.length) return { ...base, skipped: null };
 

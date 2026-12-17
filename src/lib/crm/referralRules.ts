@@ -14,7 +14,7 @@ import {
   assertObject,
   parseUuid,
 } from "./categories";
-import type { Referral, ReferralChannel, ReferralEmailChoice, ReferralUpdateRequest, ReferralCreateRequest, ReferralStartRequest } from "./referralTypes";
+import type { Referral, ReferralChannel, ReferralEmailChoice, ReferralKind, ReferralUpdateRequest, ReferralCreateRequest, ReferralStartRequest } from "./referralTypes";
 import { REFERRAL_CHANNELS } from "./referralTypes";
 
 export const CONNECTED_TO_DIFFERENT_POC_KEY = "connected_to_different_poc";
@@ -33,6 +33,38 @@ export const ASK_FOR_CONTACT_STAGE_KEYS: readonly string[] = [
   WILL_SHARE_CONTACT_KEY,
   "left_company",
 ];
+
+/** The classifier's out-of-office reading: a contact it names is kind "out_of_office". */
+export const OUT_OF_OFFICE_KEY = "out_of_office";
+
+/**
+ * Words that point us to someone else ("speak to", "loop in", "handles
+ * this", "my manager"). Cheap: they only decide whether the AI reads a reply
+ * that carries no contact detail and was not classified as a referral.
+ */
+const POINTS_ELSEWHERE_PATTERN = /\b(?:(?:speak|talk|reach out|get in touch|connect|write|chat)\s+(?:to|with)|loop(?:ing|ed)?\s+in|cc(?:'?d|ed)?|copied|forward(?:ed|ing)?\s+(?:this|it|your)|handles?\s+(?:this|that|it|our|all)|in charge of|responsible for|(?:right|best|better)\s+person|point of contact|poc|my\s+(?:colleague|manager|boss|partner|founder|co-?founder|team)|our\s+(?:founder|co-?founder|ceo|cmo|coo|head|manager|marketing|growth|ecommerce|e-commerce|brand)\s*(?:team|head|manager|person)?)\b/i;
+
+/** Labels the webhooks write for a contact the AI cannot read (inboundText.ts, gmail.ts). */
+const CONTACT_LABEL_PATTERN = /\[(?:Mentioned:|Shared a LinkedIn profile|Attachment|File)/i;
+
+/**
+ * Team inboxes: an address whose local part names a function, not a person.
+ * Outreach to one goes on a new thread, and the referrer is still asked for a
+ * specific person (draftReferrals.ts).
+ */
+const SHARED_LOCAL_PARTS = new Set([
+  "info", "hello", "hi", "contact", "contactus", "enquiry", "enquiries", "inquiry", "inquiries", "marketing", "sales",
+  "support", "help", "helpdesk", "team", "admin", "office", "partnerships", "partnership", "partners", "partner",
+  "business", "bd", "bizdev", "careers", "jobs", "hr", "media", "press", "pr", "care", "customercare", "customer",
+  "cs", "service", "services", "accounts", "ops", "operations", "growth", "brand", "collab", "collabs",
+  "collaborations", "collaboration", "ecommerce", "ecom", "digital", "social", "ads", "orders", "feedback", "mail",
+  "connect", "founders", "management", "general", "queries", "query",
+]);
+
+export function isSharedAddress(email: string): boolean {
+  const local = email.toLowerCase().split("@")[0]?.split("+")[0]?.replace(/[._-]/g, "") ?? "";
+  return SHARED_LOCAL_PARTS.has(local);
+}
 
 const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}/gi;
 const PHONE_PATTERN = /\+?\d[\d\s().-]{7,}\d/g;
@@ -113,13 +145,19 @@ export type ReferralTriggerInput = {
   own: ReferralOwnIdentity;
   /** Addresses copied on the reply that no earlier message of the thread carried. */
   newCc: readonly string[];
+  /**
+   * Addresses the reply is written TO that no earlier message carried: the
+   * referrer wrote to the new contact and kept us in Bcc ("moving you to Bcc").
+   */
+  newTo?: readonly string[];
 };
 
 /** True when the reply is worth the AI's read. Cheap: no model call. */
 export function shouldExtractReferrals(input: ReferralTriggerInput): boolean {
-  if (input.subcategoryKey === CONNECTED_TO_DIFFERENT_POC_KEY) return true;
+  if (input.subcategoryKey && ASK_FOR_CONTACT_STAGE_KEYS.includes(input.subcategoryKey)) return true;
   const own = input.own;
-  if (input.newCc.some((email) => email !== own.email && !isOurAddress(email, own))) return true;
+  if ([...input.newCc, ...(input.newTo ?? [])].some((email) => email !== own.email && !isOurAddress(email, own))) return true;
+  if (CONTACT_LABEL_PATTERN.test(input.text) || POINTS_ELSEWHERE_PATTERN.test(input.text)) return true;
   if (emailsIn(input.text).some((email) => email !== own.email && !isOurAddress(email, own))) return true;
   const ownTail = own.phone ? phoneTail(own.phone) : null;
   if (phonesIn(input.text).some((phone) => phoneTail(phone) !== ownTail)) return true;
@@ -140,6 +178,14 @@ export function newCcParticipants(
   return [...new Set(latest.cc.map((address) => address.toLowerCase()))].filter((address) => !seen.has(address));
 }
 
+/** Addresses the latest inbound is written to that no earlier message of the thread carried (from, to or cc). */
+export function newToParticipants(
+  latest: { to: readonly string[] } | undefined,
+  earlier: readonly { from: string | null; to: readonly string[]; cc: readonly string[] }[],
+): string[] {
+  return latest ? newCcParticipants({ cc: latest.to }, earlier) : [];
+}
+
 // --- validating what the AI read -----------------------------------------------
 
 /** One contact as the AI answers it: every field nullable. */
@@ -152,6 +198,7 @@ export type ExtractedReferral = {
   companyName?: string | null;
   context?: string | null;
   anonymous?: boolean | null;
+  kind?: string | null;
 };
 
 export type ValidReferral = {
@@ -163,6 +210,7 @@ export type ValidReferral = {
   companyName: string | null;
   context: string | null;
   anonymous: boolean;
+  kind: ReferralKind;
 };
 
 export type ReferralValidationContext = {
@@ -173,7 +221,22 @@ export type ReferralValidationContext = {
   own: ReferralOwnIdentity;
   /** The organization's default phone country, for numbers written without a +. */
   phoneCountry?: string;
+  /** The reply was read as an out-of-office notice: whoever it names is that kind of contact. */
+  outOfOffice?: boolean;
 };
+
+const AI_KINDS: readonly ReferralKind[] = ["person", "team", "replacement", "out_of_office"];
+
+const GENERIC_TEAM_WORDS = new Set(["team", "teams", "department", "dept", "folks", "people", "group", "the", "our", "and", "for", "who", "guys"]);
+
+/** A role or team the AI read is believed when one of its telling words ("marketing", not "team") is written in the reply. */
+function roleAppearsIn(role: string, text: string): boolean {
+  const haystack = text.toLowerCase();
+  const words = role.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 2);
+  const telling = words.filter((word) => !GENERIC_TEAM_WORDS.has(word));
+  if (!telling.length) return haystack.includes(role.toLowerCase().trim());
+  return telling.some((word) => haystack.includes(word));
+}
 
 function clip(value: string | null | undefined, max: number): string | null {
   const clean = value?.replace(/\s+/g, " ").trim();
@@ -247,24 +310,32 @@ export function validateExtractedReferrals(items: readonly ExtractedReferral[], 
     }
 
     if (reject) continue;
-    if (!email && !phone && !linkedinUrl) {
-      if (!name || !nameAppearsIn(name, text)) continue;
-      if (ownName && name.toLowerCase() === ownName) continue;
+    const role = clip(item.role, MAX_NAME);
+    let kind: ReferralKind = AI_KINDS.includes(item.kind as ReferralKind) ? item.kind as ReferralKind : "person";
+    const nameBelieved = Boolean(name && nameAppearsIn(name, text) && !(ownName && name.toLowerCase() === ownName));
+    if (!email && !phone && !linkedinUrl && !nameBelieved) {
+      // Only a team ("speak to our marketing team"): kept without a name, so
+      // the referrer is asked for a specific person.
+      if (kind !== "team" || !role || !roleAppearsIn(role, text)) continue;
     }
-    if (!name && !email && !phone && !linkedinUrl) continue;
+    if (kind === "team" && (nameBelieved || email || phone || linkedinUrl)) kind = "person";
+    if (context.outOfOffice) kind = "out_of_office";
+    if (email && isSharedAddress(email)) kind = "shared_address";
+    const keptName = email || phone || linkedinUrl ? name : nameBelieved ? name : null;
 
-    const key = email ?? (phone ? `p:${phoneTail(phone)}` : linkedinUrl ?? `n:${name?.toLowerCase()}`);
+    const key = email ?? (phone ? `p:${phoneTail(phone)}` : linkedinUrl ?? (keptName ? `n:${keptName.toLowerCase()}` : `r:${role?.toLowerCase()}`));
     if (seen.has(key)) continue;
     seen.add(key);
     kept.push({
-      name,
+      name: keptName,
       email,
       phone,
       linkedinUrl,
-      role: clip(item.role, MAX_NAME),
+      role,
       companyName: clip(item.companyName, MAX_NAME),
       context: clip(item.context, MAX_CONTEXT),
       anonymous: item.anonymous === true,
+      kind,
     });
   }
   return kept;
@@ -289,6 +360,7 @@ export function parseExtractionOutput(text: string): ExtractedReferral[] {
       companyName: str("companyName"),
       context: str("context"),
       anonymous: r.anonymous === true,
+      kind: str("kind"),
     }];
   });
 }
@@ -306,7 +378,7 @@ export function referralExtractionJsonSchema(): Record<string, unknown> {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["name", "email", "phone", "linkedinUrl", "role", "companyName", "context", "anonymous"],
+          required: ["name", "email", "phone", "linkedinUrl", "role", "companyName", "context", "anonymous", "kind"],
           properties: {
             name: nullableText,
             email: nullableText,
@@ -316,6 +388,7 @@ export function referralExtractionJsonSchema(): Record<string, unknown> {
             companyName: nullableText,
             context: nullableText,
             anonymous: { type: "boolean" },
+            kind: { type: "string", enum: [...AI_KINDS] },
           },
         },
       },
@@ -482,12 +555,14 @@ type ReferralRowShape = {
   companyName: string | null;
   context: string | null;
   anonymous: boolean;
+  kind?: Referral["kind"] | null;
   status: Referral["status"];
   source: Referral["source"];
   referredPersonId: string | null;
   channels: Record<string, unknown> | null;
   decidedBy: string | null;
   decidedAt: Date | null;
+  leadCreatedAt?: Date | null;
   createdAt: Date;
 };
 
@@ -505,12 +580,14 @@ export function referralFromRow(row: ReferralRowShape): Referral {
     companyName: row.companyName,
     context: row.context,
     anonymous: row.anonymous,
+    kind: row.kind ?? "person",
     status: row.status,
     source: row.source,
     referredPersonId: row.referredPersonId,
     channels: row.channels as Referral["channels"],
     decidedBy: row.decidedBy,
     decidedAt: row.decidedAt?.toISOString() ?? null,
+    leadCreatedAt: row.leadCreatedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -533,6 +610,7 @@ export type ExistingReferral = {
   role: string | null;
   companyName: string | null;
   context: string | null;
+  kind?: ReferralKind | null;
 };
 
 export type ReferralMatch =
@@ -541,7 +619,7 @@ export type ReferralMatch =
   /** Already decided (started or dismissed): store nothing, ask nothing. */
   | { kind: "decided"; id: string }
   /** Still pending: fill in what it lacks (empty when it adds nothing). */
-  | { kind: "pending"; id: string; fill: Partial<Pick<ValidReferral, "name" | "email" | "phone" | "linkedinUrl" | "role" | "companyName" | "context">> };
+  | { kind: "pending"; id: string; fill: Partial<Pick<ValidReferral, "name" | "email" | "phone" | "linkedinUrl" | "role" | "companyName" | "context" | "kind">> };
 
 function nameTokens(name: string | null): string[] {
   return (name ?? "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
@@ -597,6 +675,16 @@ export function matchExistingReferral(item: ValidReferral, existing: readonly Ex
     const waiting = existing.filter((candidate) => candidate.status === "pending" && candidate.name && !hasDetail(candidate));
     if (waiting.length === 1) row = waiting[0];
   }
+  // "Speak to our marketing team" then "it's Priya, priya@…": the person
+  // answers the record's one pending team referral instead of adding another.
+  let upgradesTeam = false;
+  if (!row && item.kind !== "team" && (item.name || hasDetail(item))) {
+    const teams = existing.filter((candidate) => candidate.status === "pending" && candidate.kind === "team" && !candidate.name && !hasDetail(candidate));
+    if (teams.length === 1) {
+      row = teams[0];
+      upgradesTeam = true;
+    }
+  }
   if (!row) return { kind: "new" };
   if (row.status !== "pending") return { kind: "decided", id: row.id };
 
@@ -608,5 +696,9 @@ export function matchExistingReferral(item: ValidReferral, existing: readonly Ex
   if (item.role && !row.role) fill.role = item.role;
   if (item.companyName && !row.companyName) fill.companyName = item.companyName;
   if (item.context && !row.context) fill.context = item.context;
+  if (upgradesTeam) {
+    fill.kind = item.kind;
+    if (item.context) fill.context = item.context;
+  }
   return { kind: "pending", id: row.id, fill };
 }
