@@ -63,7 +63,10 @@ function candidateWhere(now: Date): SQL {
     and not exists (select 1 from crm_drafts d where d.crm_record_id = r.id
       and d.status in ('generating', 'awaiting_review', 'failed', 'delivery_uncertain'))
     and not exists (select 1 from crm_meetings m where m.crm_record_id = r.id
-      and m.status = 'booked' and m.outcome is null and m.answer is null and m.start_at > ${at}::timestamptz)`;
+      and m.status = 'booked' and m.outcome is null and m.answer is null and m.start_at > ${at}::timestamptz)
+    -- A referral still waiting for a person's decision is pending: never close
+    -- (or loop) the referrer before someone has decided on the person they named.
+    and not exists (select 1 from crm_referrals rf where rf.crm_record_id = r.id and rf.status = 'pending')`;
 }
 
 const FROM_SQL = sql`

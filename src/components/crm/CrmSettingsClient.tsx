@@ -774,13 +774,12 @@ function WhenNothingPendingCell({ item, name, disabled, onSaved }: { item: Categ
       setSaving(false);
     }
   };
-  const option = WHEN_QUIET_OPTIONS.find((candidate) => candidate.value === savedWhen) ?? WHEN_QUIET_OPTIONS[1];
   return (
     <div>
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
         <Select.Root size="xsmall" value={savedWhen} disabled={disabled || saving} onValueChange={(value) => { if (value !== savedWhen) void patch({ whenQuiet: value }); }}>
           <Select.Trigger aria-label={`${name}: what happens when nothing is pending`} className="w-auto min-w-40">
-            <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", option.dot)} />
+            {/* The chosen option shows with its own dot; no second dot here. */}
             <Select.Value />
           </Select.Trigger>
           <Select.Content>
