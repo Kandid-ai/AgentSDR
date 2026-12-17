@@ -9,6 +9,14 @@ Each release lists the database migrations it needs; see
 
 ## [Unreleased]
 
+### Added
+
+- **Sending domains check.** Email → Mailboxes shows, for each domain the
+  mailboxes send from, whether MX, SPF (one record, including Google), DKIM
+  (Google's `google` selector) and DMARC are set up, with what to change.
+  Read live from DNS (`GET /api/outreach/domains/check`); nothing stored.
+  No migration.
+
 ## [0.4.0] - 2026-11-22
 
 **Upgrading from 0.3.1** needs the database migrations listed under
