@@ -38,6 +38,7 @@ import { clearPersonDoNotContact, setPersonDoNotContact } from "@/lib/crm/polici
 import { countCrmActionGroups, getCrmRecordWorkspace, listCrmActions, newestRunSummaries } from "@/lib/crm/queries";
 import { crmDrafts, crmRecords, crmSequenceSteps } from "@/lib/crm/schema";
 import { sendDraft } from "@/lib/crm/send";
+import { closeAfterSend } from "@/lib/crm/sendAndClose";
 import { snoozeSequence } from "@/lib/crm/sequences";
 import { getPrompt } from "@/lib/observability/langfuse";
 import { CallApiError, getCall, listCalls } from "@/lib/calls/sessions";
@@ -835,6 +836,7 @@ function registerAllCrmTools(server: McpServer) {
         "Send an open draft to the lead now, from the mailbox / LinkedIn account / WhatsApp number of its conversation. This really sends a message and cannot be undone.",
         "Unless the user has told you to send without asking, show them the final text and get a yes first.",
         "Optionally pass `body` (and `subject`) to send an edited version in one step. Sending starts the stage's follow-ups, like sending from the app. Do Not Contact and sending limits are enforced.",
+        "Pass `close` (outcome + reason) only when the user chose \"Send and close\": the conversation is over (a last thank-you, a final no), so the lead is closed right after the message goes out and no follow-ups run. A new reply from them reopens it. Never on an interested lead.",
         "Retrying with the same draftId + revision never sends twice.",
       ].join("\n"),
       inputSchema: z.object({
@@ -844,11 +846,24 @@ function registerAllCrmTools(server: McpServer) {
         subject: z.string().trim().max(998).optional().describe("Email only."),
         cc: z.array(z.string().email()).max(20).optional().describe("Email only."),
         bcc: z.array(z.string().email()).max(20).optional().describe("Email only."),
+        close: z.object({
+          outcome: z.enum(CRM_CLOSE_OUTCOMES).describe("lost, churned or discarded (not a lead)."),
+          reason: z.string().trim().min(1).max(CRM_CLOSE_REASON_MAX_LENGTH).describe("Why, e.g. \"Not a fit\" or \"Left company, referred us\"."),
+        }).optional().describe("Send and close: close the lead once the message is sent, so no follow-ups start."),
       }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
     async (input, ctx) =>
       run(ctx, "crm:send", async (caller) => {
+        if (input.close) {
+          // The same rule as crm_close_record, checked before anything is sent.
+          const [current] = await db.select({ categoryKey: crmRecords.categoryKey }).from(crmDrafts)
+            .innerJoin(crmRecords, eq(crmRecords.id, crmDrafts.crmRecordId))
+            .where(and(inOrg(crmRecords), eq(crmDrafts.id, input.draftId))).limit(1);
+          if (current?.categoryKey === "interested") {
+            throw new CrmToolError("This lead showed interest. Closing an interested lead needs a person — send without `close`, then loop it, set a follow-up date, or move its stage.");
+          }
+        }
         let revision = input.revision;
         if (input.body !== undefined || input.subject !== undefined) {
           const [current] = await db.select({ aiBodyText: crmDrafts.aiBodyText, editedBodyText: crmDrafts.editedBodyText })
@@ -873,9 +888,13 @@ function registerAllCrmTools(server: McpServer) {
             ccEmails: input.cc,
             bccEmails: input.bcc,
           });
+          const close = input.close
+            ? await closeAfterSend({ draftId: input.draftId, attemptStatus: attempt.status, ...input.close, actorRef: caller.actorRef })
+            : null;
           return {
             sent: attempt.status === "sent",
             attemptStatus: attempt.status,
+            ...(close ? { closed: close.closed, closeError: close.error } : {}),
             error: attempt.error ?? null,
             draftId: input.draftId,
             revision,

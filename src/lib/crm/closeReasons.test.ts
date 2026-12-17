@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CRM_CLOSE_OUTCOMES, CRM_CLOSE_OUTCOME_LABELS, CRM_CLOSE_REASONS, CRM_CLOSE_REASON_MAX_LENGTH, parseCrmClose } from "./closeReasons";
+import { CRM_CLOSE_OUTCOMES, CRM_CLOSE_OUTCOME_LABELS, CRM_CLOSE_REASONS, CRM_CLOSE_REASON_MAX_LENGTH, parseCrmClose, parseSendClose } from "./closeReasons";
 
 describe("parseCrmClose", () => {
   test("an outcome and a trimmed reason", () => {
@@ -23,5 +23,20 @@ describe("parseCrmClose", () => {
       expect(CRM_CLOSE_OUTCOME_LABELS[outcome]).toBeTruthy();
       expect(CRM_CLOSE_REASONS[outcome].length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("parseSendClose", () => {
+  test("absent is a plain send", () => {
+    expect(parseSendClose(undefined)).toEqual({ ok: true, close: null });
+    expect(parseSendClose(null)).toEqual({ ok: true, close: null });
+  });
+
+  test("present, it must be a whole close", () => {
+    expect(parseSendClose({ outcome: "lost", reason: " Not a fit " })).toEqual({ ok: true, close: { outcome: "lost", reason: "Not a fit" } });
+    expect(parseSendClose({ outcome: "lost" }).ok).toBe(false);
+    expect(parseSendClose({ reason: "Spam" }).ok).toBe(false);
+    expect(parseSendClose("lost").ok).toBe(false);
+    expect(parseSendClose(["lost", "x"]).ok).toBe(false);
   });
 });

@@ -49,3 +49,17 @@ export function parseCrmClose(input: { outcome?: unknown; reason?: unknown }):
   }
   return { ok: true, outcome: input.outcome, reason };
 }
+
+/**
+ * "Send and close": the optional `close` of a draft send. Absent means a plain
+ * send (follow-ups start as usual); present, it must be a valid close.
+ */
+export function parseSendClose(value: unknown):
+  | { ok: true; close: { outcome: CrmCloseOutcome; reason: string } | null }
+  | { ok: false; error: string } {
+  if (value === undefined || value === null) return { ok: true, close: null };
+  if (typeof value !== "object" || Array.isArray(value)) return { ok: false, error: "close must be an object with outcome and reason" };
+  const parsed = parseCrmClose(value as { outcome?: unknown; reason?: unknown });
+  if (!parsed.ok) return { ok: false, error: `close: ${parsed.error}` };
+  return { ok: true, close: { outcome: parsed.outcome, reason: parsed.reason } };
+}

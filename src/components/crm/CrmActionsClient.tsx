@@ -61,7 +61,7 @@ import { RowsSkeleton } from "./CrmSkeletons";
 import { ReferralRowTools } from "./ReferralCard";
 import type { ReferralSummary } from "@/lib/crm/referralTypes";
 import { WhatsappGroupRowTools } from "./WhatsappGroupBox";
-import { CategoryDot, ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, HoverPreview, HoverPreviewProvider, FollowUpDialog, followUpSuccessMessage, InlineDraftEditor, MeetingOutcomeTools, UpcomingMeetingBadge, RegenerateDraftDialog, humanize, type RowMutation, type StageChangeExtra } from "./ActionRowTools";
+import { CategoryDot, ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, SEND_AND_CLOSE_SUCCESS, HoverPreview, HoverPreviewProvider, FollowUpDialog, followUpSuccessMessage, InlineDraftEditor, MeetingOutcomeTools, UpcomingMeetingBadge, RegenerateDraftDialog, humanize, type RowMutation, type StageChangeExtra } from "./ActionRowTools";
 import { asList, asObject, CATEGORY_LABELS, crmFetch, displayName, errorMessage, formatDate, relativeDate, timeAgo } from "./crm-utils";
 import { OWNER_ME, OWNER_UNASSIGNED, RowMetaContext, memberName, pipelineFieldsOf, useMembers, usePipelineCategories, usePipelines, useRowMeta, type RowMeta } from "./PipelineControls";
 import { ChangeOwnerDialog, MovePipelineDialog, NextStepControl, NextStepDue, OwnerControl } from "./RowPipelineTools";
@@ -366,7 +366,7 @@ export function editableDraft(action: Action) {
   return draft.id && (draft.status === "awaiting_review" || draft.status === "failed") ? draft : null;
 }
 
-type Notice = { tone: "success" | "error"; text: string };
+type Notice = { tone: "success" | "error" | "warning"; text: string };
 
 /**
  * The rows carry their own edits: every mutation posts, then re-reads just
@@ -400,11 +400,13 @@ export function useRowMutations({ onActionsChange, pipeline, onMutated, onRowGon
     setBusyIds((old) => new Set(old).add(id));
     setNotice(null);
     try {
-      await crmFetch(path, { method, body: JSON.stringify(body) });
+      const result = await crmFetch(path, { method, body: JSON.stringify(body) });
+      // "Send and close": the message went out, but the lead may still be open.
+      const closeError = closeFailure(result);
       // Say it worked as soon as it has, not after the row is re-read too.
-      setNotice({ tone: "success", text: success });
+      setNotice(closeError ? { tone: "warning", text: `Reply sent, but the lead could not be closed: ${closeError}` } : { tone: "success", text: success });
       const fresh = await refreshRow(id);
-      if (!fresh) setNotice({ tone: "success", text: `${success} — this contact no longer needs attention.` });
+      if (!fresh && !closeError) setNotice({ tone: "success", text: `${success} — this contact no longer needs attention.` });
       onMutated?.();
       return true;
     } catch (cause) {
@@ -477,10 +479,16 @@ function usePublishRecordQueue(actions: Action[], hasMore = false, loadMore?: ()
   useEffect(() => () => withdrawRecordQueue(published.current), []);
 }
 
+/** The send route's `close` result when a "Send and close" sent but could not close; null otherwise. */
+export function closeFailure(result: unknown): string | null {
+  const close = asObject(asObject(result).close);
+  return close.closed === false ? String(close.error ?? "unknown error") : null;
+}
+
 export function NoticeBar({ notice, onDismiss, className }: { notice: Notice | null; onDismiss: () => void; className?: string }) {
   if (!notice) return null;
-  return <div role="status" className={cn("flex items-center gap-2 px-4 py-2 text-paragraph-sm", notice.tone === "error" ? "bg-error-lighter text-error-dark" : "bg-success-lighter text-success-dark", className)}>
-    {notice.tone === "error" ? <RiCloseLine className="size-4 shrink-0" aria-hidden="true" /> : <RiCheckLine className="size-4 shrink-0" aria-hidden="true" />}
+  return <div role="status" className={cn("flex items-center gap-2 px-4 py-2 text-paragraph-sm", notice.tone === "error" ? "bg-error-lighter text-error-dark" : notice.tone === "warning" ? "bg-warning-lighter text-warning-dark" : "bg-success-lighter text-success-dark", className)}>
+    {notice.tone !== "success" ? <RiCloseLine className="size-4 shrink-0" aria-hidden="true" /> : <RiCheckLine className="size-4 shrink-0" aria-hidden="true" />}
     <span className="min-w-0 flex-1 truncate">{notice.text}</span>
     <button type="button" onClick={onDismiss} className="text-label-xs opacity-70 hover:opacity-100">Dismiss</button>
   </div>;
@@ -1032,10 +1040,13 @@ function ActionRow({ action, categories, busy, editing, pipeline, columns, dealF
     if (window.getSelection()?.toString()) return;
     onOpen();
   };
+  const [sendCloseOpen, setSendCloseOpen] = useState(false);
   const sendTitle = sendable ? "Send this draft as written" : "This draft cannot be sent as-is; edit it first";
   const companyColumn = columns.includes("company");
   // Hover the text for the whole draft (with Edit and Send there too).
-  const draftPreview = <HoverPreview
+  const draftPreview = <>
+    <CloseLeadDialog open={sendCloseOpen} onOpenChange={setSendCloseOpen} mode="send" name={row.name} onConfirm={(outcome, reason) => editable ? onMutate(`/drafts/${String(editable.id)}/send`, { revision: Number(editable.revision ?? 1), close: { outcome, reason } }, "POST", SEND_AND_CLOSE_SUCCESS) : Promise.resolve(false)} />
+    <HoverPreview
     className="min-w-0"
     title={String(row.draft.subject ?? "").trim() || (row.draftFull ? "Draft reply" : "")}
     meta={row.draftState.label}
@@ -1045,10 +1056,11 @@ function ActionRow({ action, categories, busy, editing, pipeline, columns, dealF
     actions={editable && <>
       <button type="button" className={cn(secondaryButtonClass, "h-8")} onClick={onToggleEdit}><RiPencilLine className="size-4" aria-hidden="true" />{editing ? "Close editor" : "Edit"}</button>
       <button type="button" className={cn(primaryButtonClass, "h-8")} disabled={!sendable} onClick={() => sendDraft(row, onMutate)} title={sendTitle}><RiSendPlaneLine className="size-4" aria-hidden="true" />Send</button>
+      <button type="button" className={cn(secondaryButtonClass, "h-8")} disabled={!sendable} onClick={() => setSendCloseOpen(true)} title="Send this draft as written, then close the lead">Send and close</button>
     </>}
     >
     <DraftSummary row={row} />
-  </HoverPreview>;
+  </HoverPreview></>;
 
   const cell = (key: ListColumnKey) => {
     if (!isStaticListColumnKey(key)) {

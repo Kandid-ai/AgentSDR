@@ -32,7 +32,7 @@ import { daysBetween, followUpDateError, followUpDueIn, followUpDueOn, FOLLOW_UP
 import { describeMeetingAction, type CrmDraftMeetingAction } from "@/lib/crm/calendar";
 import { CRM_CLOSE_OUTCOMES, CRM_CLOSE_OUTCOME_LABELS, CRM_CLOSE_REASONS, CRM_CLOSE_REASON_MAX_LENGTH, type CrmCloseOutcome } from "@/lib/crm/closeReasons";
 import { MeetingAnswerDialog } from "@/components/meetings/MeetingAnswerDialog";
-import { asList, asObject, CATEGORY_COLOR, categoryColor, formatDate } from "./crm-utils";
+import { asList, asObject, CATEGORY_COLOR, categoryColor, displayName, formatDate } from "./crm-utils";
 
 type Data = Record<string, unknown>;
 
@@ -542,6 +542,7 @@ export function RegenerateDraftDialog({ open, onOpenChange, onSubmit, busy }: {
 }
 
 export const CLOSE_LEAD_SUCCESS = "Lead closed — it comes back if they reply";
+export const SEND_AND_CLOSE_SUCCESS = "Reply sent and lead closed";
 
 /**
  * "Close lead": an outcome (lost, churned, not a lead) and a reason, both
@@ -549,14 +550,17 @@ export const CLOSE_LEAD_SUCCESS = "Lead closed — it comes back if they reply";
  * stops follow-ups and tasks; a new reply reopens it, and the Closed view can
  * reopen it by hand.
  */
-export function CloseLeadDialog({ open, onOpenChange, onConfirm, name }: {
+export function CloseLeadDialog({ open, onOpenChange, onConfirm, name, mode = "close" }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Resolves true when the lead was closed; the dialog closes itself then. */
   onConfirm: (outcome: CrmCloseOutcome, reason: string) => Promise<boolean>;
   /** The lead's name, for the title; omitted reads "this lead". */
   name?: string | null;
+  /** "send": the same choice, but confirming sends the reply first and then closes ("Send and close"). */
+  mode?: "close" | "send";
 }) {
+  const sending = mode === "send";
   const [working, setWorking] = useState(false);
   const [outcome, setOutcome] = useState<CrmCloseOutcome | null>(null);
   const [reason, setReason] = useState("");
@@ -579,9 +583,11 @@ export function CloseLeadDialog({ open, onOpenChange, onConfirm, name }: {
     <div className="contents" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
     <Modal.Root open={open} onOpenChange={(next) => { if (!working) onOpenChange(next); }}>
       <Modal.Content size="max-w-md">
-        <Modal.Header icon={RiCloseCircleLine}>
-          <Modal.Title>Close {name?.trim() || "this lead"}?</Modal.Title>
-          <Modal.Description>It leaves Action required, its draft is thrown away and no follow-ups or tasks continue. If they reply again it comes back; you can also reopen it from Closed.</Modal.Description>
+        <Modal.Header icon={sending ? RiSendPlaneLine : RiCloseCircleLine}>
+          <Modal.Title>{sending ? "Send and close" : "Close"} {name?.trim() || "this lead"}?</Modal.Title>
+          <Modal.Description>{sending
+            ? "The reply goes out now, then the lead is closed: no follow-ups or tasks continue. If they reply again it comes back."
+            : "It leaves Action required, its draft is thrown away and no follow-ups or tasks continue. If they reply again it comes back; you can also reopen it from Closed."}</Modal.Description>
         </Modal.Header>
         <Modal.Body className="space-y-3">
           <div role="radiogroup" aria-label="Outcome" className="grid grid-cols-3 gap-2">
@@ -601,8 +607,8 @@ export function CloseLeadDialog({ open, onOpenChange, onConfirm, name }: {
         </Modal.Body>
         <Modal.Footer>
           <Modal.Close asChild><button type="button" className={secondaryButtonClass} disabled={working} autoFocus>Cancel</button></Modal.Close>
-          <button type="button" className={dangerButtonClass} disabled={working || !valid} onClick={() => void confirm()}>
-            <RiCloseCircleLine className="size-4" aria-hidden="true" />{working ? "Closing…" : "Close lead"}
+          <button type="button" className={sending ? primaryButtonClass : dangerButtonClass} disabled={working || !valid} onClick={() => void confirm()}>
+            {sending ? <RiSendPlaneLine className="size-4" aria-hidden="true" /> : <RiCloseCircleLine className="size-4" aria-hidden="true" />}{working ? (sending ? "Sending…" : "Closing…") : (sending ? "Send and close" : "Close lead")}
           </button>
         </Modal.Footer>
       </Modal.Content>
@@ -731,6 +737,7 @@ export function InlineDraftEditor({ action, onMutate, onClose, busy }: { action:
   const [body, setBody] = useState(initialBody);
   const [subject, setSubject] = useState(initialSubject);
   const [regenerateOpen, setRegenerateOpen] = useState(false);
+  const [sendCloseOpen, setSendCloseOpen] = useState(false);
   // Set on the click itself, so the button changes on the next frame rather
   // than waiting for the row's busy flag to come back through the parent.
   const [sending, setSending] = useState(false);
@@ -784,6 +791,8 @@ export function InlineDraftEditor({ action, onMutate, onClose, busy }: { action:
           <button type="button" disabled={!ready} aria-busy={sending || undefined} className={primaryButtonClass} onClick={() => void send()}>
             <SendButtonContent sending={sending} label={dirty ? "Save & send" : "Approve & send"} />
           </button>
+          <button type="button" disabled={!ready} className={secondaryButtonClass} onClick={() => setSendCloseOpen(true)}>Send and close</button>
+          <CloseLeadDialog open={sendCloseOpen} onOpenChange={setSendCloseOpen} mode="send" name={displayName({ ...action, ...record })} onConfirm={(outcome, reason) => onMutate(`/drafts/${draftId}/send`, { ...payload, close: { outcome, reason } }, "POST", SEND_AND_CLOSE_SUCCESS)} />
           <button type="button" disabled={!draftId || !dirty || busy || !body.trim()} className={secondaryButtonClass} onClick={() => void onMutate(`/drafts/${draftId}`, payload, "PATCH", "Draft saved")}>
             <RiSaveLine className="size-4" aria-hidden="true" />Save
           </button>

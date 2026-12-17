@@ -50,7 +50,7 @@ import {
 } from "./CrmLayout";
 import { RecordBody } from "./CrmSkeletons";
 import { asList, asObject, crmFetch, displayName, errorMessage, formatDate, relativeDate } from "./crm-utils";
-import { ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, FollowUpDialog, followUpSuccessMessage, DraftMeetingChip, RegenerateDraftDialog, SendButtonContent, humanize } from "./ActionRowTools";
+import { ClassificationPicker, CLOSE_LEAD_SUCCESS, CloseLeadDialog, SEND_AND_CLOSE_SUCCESS, FollowUpDialog, followUpSuccessMessage, DraftMeetingChip, RegenerateDraftDialog, SendButtonContent, humanize } from "./ActionRowTools";
 import { ReferralCard } from "./ReferralCard";
 import { DealFieldsCard } from "./DealFieldsCard";
 import { WhatsappGroupCard } from "./WhatsappGroupCard";
@@ -169,6 +169,7 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
   const [error, setError] = useState("");
   const [workspaceRef, workspaceHeight] = useWorkspaceHeight<HTMLDivElement>(Boolean(data.id));
   const [notice, setNotice] = useState("");
+  const [warning, setWarning] = useState("");
   // Bumped after a call starts so the Calls card below refetches without the
   // rest of the page reloading.
   const [callsRefreshKey, setCallsRefreshKey] = useState(0);
@@ -203,13 +204,18 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
   /** `onError`, when given, takes a failure's message instead of the page (a dialog showing it itself). */
   const mutate = async (path: string, body: Data = {}, method = "POST", success = "Changes saved", onError?: (message: string) => void): Promise<boolean> => {
     setNotice("");
+    setWarning("");
     setError("");
     try {
-      await crmFetch(path, { method, body: JSON.stringify(body) });
-      setNotice(success);
+      const result = await crmFetch(path, { method, body: JSON.stringify(body) });
+      // "Send and close": the message went out, but the lead may still be open.
+      const closeResult = asObject(asObject(result).close);
+      const closeError = closeResult.closed === false ? String(closeResult.error ?? "unknown error") : "";
+      if (!closeError) setNotice(success);
       // A list under the pop-up holding this record re-reads its row.
       announceRecordChanged(recordId);
       await load();
+      if (closeError) setWarning(`Reply sent, but the lead could not be closed: ${closeError}`);
       return true;
     } catch (cause) {
       if (onError) onError(errorMessage(cause));
@@ -317,6 +323,7 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
       />
 
       {notice && <div role="status" className="flex items-center gap-2 rounded-xl bg-success-lighter px-4 py-2.5 text-paragraph-sm text-success-dark ring-1 ring-inset ring-success-light"><RiCheckLine className="size-4 shrink-0" aria-hidden="true" /><span className="min-w-0 flex-1">{notice}</span><button type="button" onClick={() => setNotice("")} className="text-label-xs opacity-70 hover:opacity-100">Dismiss</button></div>}
+      {warning && <div role="status" className="flex items-center gap-2 rounded-xl bg-warning-lighter px-4 py-2.5 text-paragraph-sm text-warning-dark ring-1 ring-inset ring-warning-light"><RiErrorWarningLine className="size-4 shrink-0" aria-hidden="true" /><span className="min-w-0 flex-1">{warning}</span><button type="button" onClick={() => setWarning("")} className="text-label-xs opacity-70 hover:opacity-100">Dismiss</button></div>}
       {error && <ErrorState message={error} onRetry={() => void load()} />}
       {text(followUp.note) && <div className="flex items-start gap-2 rounded-xl bg-bg-weak-50 px-4 py-2.5 text-paragraph-sm text-text-sub-600 ring-1 ring-inset ring-stroke-soft-200"><RiCalendarScheduleLine className="mt-0.5 size-4 shrink-0 text-text-soft-400" aria-hidden="true" /><p className="min-w-0 flex-1"><span className="text-label-sm text-text-strong-950">Follow up {followUp.dueAt ? `on ${formatDate(followUp.dueAt)}` : "later"}:</span> {text(followUp.note)}{text(followUp.actorRef) ? <span className="text-text-soft-400"> — {text(followUp.actorRef)}</span> : null}</p></div>}
 
@@ -780,6 +787,7 @@ function ReplyComposer({ record, personEmail, draft, conversations, citations, u
   const [reconciliationNote, setReconciliationNote] = useState("");
   const [providerMessageId, setProviderMessageId] = useState("");
   const [regenerateOpen, setRegenerateOpen] = useState(false);
+  const [sendCloseOpen, setSendCloseOpen] = useState(false);
   // From the click until the send and the reload after it finish: the button
   // shows a spinner and cannot be pressed twice.
   const [sending, setSending] = useState(false);
@@ -892,6 +900,8 @@ function ReplyComposer({ record, personEmail, draft, conversations, citations, u
                 <RegenerateDraftDialog open={regenerateOpen} onOpenChange={setRegenerateOpen} onSubmit={async (feedback) => { await onAction(`/drafts/${String(draft.id)}/regenerate`, { feedback }, "POST", "Draft rewritten with your notes"); return true; }} />
                 <button type="button" disabled={!ready || sending} className={secondaryButtonClass} onClick={() => void onAction(`/drafts/${String(draft.id)}`, { subject: requestSubject, body, revision }, "PATCH", "Draft saved")}><RiSaveLine className="size-4" aria-hidden="true" />Save</button>
                 <button type="button" disabled={!ready || sending} aria-busy={sending || undefined} className={primaryButtonClass} onClick={() => void send()}><SendButtonContent sending={sending} label="Approve & send" /></button>
+                <button type="button" disabled={!ready || sending || stale} className={secondaryButtonClass} onClick={() => setSendCloseOpen(true)}>Send and close</button>
+                <CloseLeadDialog open={sendCloseOpen} onOpenChange={setSendCloseOpen} mode="send" name={displayName(record)} onConfirm={(outcome, reason) => onAction(`/drafts/${String(draft.id)}/send`, { subject: requestSubject, body, revision, close: { outcome, reason } }, "POST", SEND_AND_CLOSE_SUCCESS)} />
               </> : <button type="button" disabled={!ready} className={primaryButtonClass} onClick={() => void onAction(`/records/${String(record.id)}/draft`, { conversationId, subject: requestSubject, bodyText: body, bodyHtml: null }, "POST", "Draft created and ready for review")}><RiSaveLine className="size-4" aria-hidden="true" />Create draft</button>}
             </div>
           </div>
