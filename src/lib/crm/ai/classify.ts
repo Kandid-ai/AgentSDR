@@ -8,6 +8,7 @@ import { codeTemplates, type PromptTemplates } from "@/lib/prompts/templates";
 import { resolveTemplates } from "@/lib/prompts/templates.server";
 import { buildClassificationContext } from "../context";
 import { classificationApplicationDecision } from "../stateMachine";
+import { pickFallbackStage } from "../fallbackStage";
 import type {
   ClassifyCrmReplyInput,
   ClassificationCompletion,
@@ -179,8 +180,10 @@ export function validateClassifierOutput(
   if (value.subcategoryKey !== null && typeof value.subcategoryKey !== "string") {
     throw new Error("CRM classifier subcategoryKey must be a string or null");
   }
+  // No sub-stage fits: the category's fallback ("Interested › Other"), so no
+  // record is left with a category alone (fallbackStage.ts).
   const subcategory = value.subcategoryKey === null
-    ? null
+    ? pickFallbackStage([...subcategoryByKey.values()], categoryKey)
     : subcategoryByKey.get(value.subcategoryKey);
   if (value.subcategoryKey !== null && !subcategory) {
     throw new Error(`CRM classifier returned unknown subcategory key: ${value.subcategoryKey}`);

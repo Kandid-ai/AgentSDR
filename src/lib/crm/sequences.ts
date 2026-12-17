@@ -954,6 +954,37 @@ export async function rescheduleMeetingStepsInTransaction(
     .where(and(inOrg(crmSequenceRuns), eq(crmSequenceRuns.crmRecordId, record.id), eq(crmSequenceRuns.status, "active")))
     .limit(1).for("update");
   if (!run) return;
+  if (meetingStartAt) {
+    // The run began before the meeting was known (the reply was moved to
+    // Meeting Booked and its run started, then Cal.com or the calendar
+    // reported the booking): its reminders were skipped for lack of a
+    // meeting. Bring back the ones not yet reached whose time is still
+    // ahead; the run's current step and anything before it stay as they are.
+    const skippedReminders = await tx.select({ stepRun: crmSequenceStepRuns, step: crmSequenceSteps })
+      .from(crmSequenceStepRuns)
+      .innerJoin(crmSequenceSteps, eq(crmSequenceSteps.id, crmSequenceStepRuns.sequenceStepId))
+      .where(and(
+        eq(crmSequenceStepRuns.sequenceRunId, run.id),
+        eq(crmSequenceStepRuns.status, "skipped"),
+        eq(crmSequenceSteps.timing, "before_meeting"),
+        sql`${crmSequenceSteps.position} > ${run.currentStepPosition}`,
+      ))
+      .orderBy(asc(crmSequenceSteps.position))
+      .for("update", { of: crmSequenceStepRuns });
+    const revivedAt = new Date();
+    for (const { stepRun, step } of skippedReminders) {
+      const dueAt = stepDueAt(step, { previousAt: revivedAt, meetingStartAt, now: revivedAt });
+      if (!dueAt) continue;
+      await tx.update(crmSequenceStepRuns).set({
+        status: "scheduled",
+        dueAt,
+        draftId: null,
+        lastError: null,
+        expectedContextVersion: record.contextVersion,
+        updatedAt: revivedAt,
+      }).where(eq(crmSequenceStepRuns.id, stepRun.id));
+    }
+  }
   const pending = await tx.select({ stepRun: crmSequenceStepRuns, step: crmSequenceSteps })
     .from(crmSequenceStepRuns)
     .innerJoin(crmSequenceSteps, eq(crmSequenceSteps.id, crmSequenceStepRuns.sequenceStepId))

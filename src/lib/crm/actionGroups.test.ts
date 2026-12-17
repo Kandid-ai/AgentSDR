@@ -83,6 +83,24 @@ describe("crmActionGroupSql", () => {
   });
 });
 
+describe("no reply after our message", () => {
+  test("an AI-run record we wrote to last, quiet for its stage's days with nothing scheduled, is in the queue as next_step", () => {
+    const { sql } = new PgDialect().sqlToQuery(crmActionableSql(crmRecords));
+    expect(sql).toContain("ai_pipeline.ai_moves_stages = true");
+    expect(sql).toContain("quiet.last_outbound_at > coalesce(quiet.last_inbound_at, '-infinity'::timestamptz)");
+    expect(sql).toContain("quiet_stage.quiet_after_days is not null");
+    expect(sql).toContain("quiet.last_outbound_at <= now() - make_interval(days => quiet_stage.quiet_after_days)");
+    expect(sql).toContain("quiet.next_action_at is null");
+    expect(sql).toContain("quiet_call.started_at > now() - make_interval(days => quiet_stage.quiet_after_days)");
+    expect(sql).toContain("quiet_run.status = 'active'");
+    expect(sql).toContain("ooo.key = 'out_of_office'");
+    expect(sql).toContain("quiet_policy.do_not_contact");
+    expect(sql).toContain("dnc_stage.key = 'do_not_contact'");
+    const group = new PgDialect().sqlToQuery(crmActionGroupSql(crmRecords)).sql;
+    expect(group.indexOf("else 'next_step'")).toBeGreaterThan(group.lastIndexOf("then 'follow_up'"));
+  });
+});
+
 describe("action groups", () => {
   test("every group has a label, in the client list and the MCP list", () => {
     for (const group of CRM_ACTION_GROUPS) {

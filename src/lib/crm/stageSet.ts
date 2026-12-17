@@ -1,7 +1,7 @@
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { afterStageWrittenInTransaction } from "./operations";
 import { setPersonDoNotContactInTransaction } from "./policies";
-import { setRecordClassificationInTransaction, transitionWorkflowInTransaction, type CrmRecord } from "./records";
+import { resolveStageSubcategoryId, setRecordClassificationInTransaction, transitionWorkflowInTransaction, type CrmRecord } from "./records";
 import type { CrmTransaction } from "./repository";
 import { crmDrafts, type CrmCategoryKey } from "./schema";
 import { interruptActiveSequenceRunInTransaction } from "./sequences";
@@ -36,6 +36,8 @@ export async function setStageWithoutReplyInTransaction(
     workflowReason: string;
   },
 ): Promise<void> {
+  // Only a category given: its fallback sub-stage ("Interested › Other").
+  input = { ...input, subcategoryId: await resolveStageSubcategoryId(tx, { ...input, pipelineId: record.pipelineId }) };
   const changed = record.categoryKey !== input.categoryKey || record.subcategoryId !== input.subcategoryId;
   const updated = await setRecordClassificationInTransaction(tx, {
     recordId: record.id,

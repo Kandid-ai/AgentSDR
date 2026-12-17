@@ -138,6 +138,19 @@ describe("CRM classifier output validation", () => {
       null,
     );
   });
+
+  test("no sub-stage chosen goes to the category's Other sub-stage, held for review", () => {
+    const input = fixture({
+      subcategories: [
+        ...fixture().subcategories,
+        { id: "subcategory-interested-other", categoryKey: "interested", key: "interested_other", name: "Other", reviewRequired: true },
+      ],
+    });
+    const validated = validateClassifierOutput(output({ categoryKey: "interested", subcategoryKey: null }), input);
+    assert.equal(validated.subcategoryKey, "interested_other");
+    assert.equal(validated.subcategoryId, "subcategory-interested-other");
+    assert.equal(validated.subcategoryReviewRequired, true);
+  });
 });
 
 describe("CRM classification policy", () => {

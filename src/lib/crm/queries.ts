@@ -652,6 +652,12 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
               // A human-run pipeline: no AI decides what comes next there.
               : !row.pipeline.aiMovesStages && !nextTask && !draft
                 ? "Add a next step"
+              // An AI-run record we wrote to last, with no reply (crmNoReplyNeedsNextStepSql):
+              // idle/waiting, nothing scheduled, and it still reached the queue as next_step.
+              : row.pipeline.aiMovesStages && row.group === "next_step" && !nextTask && !draft && !run
+                && (row.record.workflowState === "idle" || row.record.workflowState === "waiting")
+                && row.record.lastOutboundAt
+                ? `No reply in ${Math.max(1, Math.floor((Date.now() - row.record.lastOutboundAt.getTime()) / 86_400_000))} days: pick a next step`
               : !run
                 ? "No sequence assigned"
                 : "Human review";

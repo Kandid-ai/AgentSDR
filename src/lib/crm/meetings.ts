@@ -46,9 +46,10 @@ import { calendarEventDecision, type CalendarEventDecision } from "@/lib/meeting
 import { moveRecordStageInTransaction } from "./operations";
 import { findPeopleCrmRecord, lockCrmRecord, type CrmRecord } from "./records";
 import { type CrmExecutor, type CrmTransaction, withCrmTransaction } from "./repository";
-import { crmMeetings, crmRecords, crmSubcategories, type CrmCategoryKey, type CrmMeetingProvider } from "./schema";
+import { crmMeetings, crmRecords, crmSequenceRuns, crmSequenceStepRuns, crmSequenceSteps, crmSubcategories, type CrmCategoryKey, type CrmMeetingProvider } from "./schema";
+import { isPersonDoNotContact } from "./policies";
 import { setStageWithoutReplyInTransaction } from "./stageSet";
-import { rescheduleMeetingStepsInTransaction } from "./sequences";
+import { rescheduleMeetingStepsInTransaction, startFollowUpsInTransaction } from "./sequences";
 import type { StageMoveNext } from "./stageMove";
 
 /**
@@ -257,8 +258,69 @@ async function bookMeetingInTransaction(
     const move = await tryMoveStage(tx, record, target, { note: options.note ?? bookingNote("booked", meeting.startAt, source.via), source: "integration", actorRef: source.actorRef, next: options.next });
     if (move.moved) return { meetingId: inserted.id, stageMoved: true };
   }
+  // The reminders of a run that finished before the meeting existed (every
+  // reminder skipped, the run over): start them again, timed from it.
+  if (target && record.subcategoryId === target.id) await tryRestartRemindersForLateMeeting(tx, record, meeting.startAt, source);
   await rescheduleMeetingStepsInTransaction(tx, record.id, meeting.startAt);
   return { meetingId: inserted.id, stageMoved: false };
+}
+
+class NoReminderToStart extends Error {}
+
+/**
+ * A record already at Meeting Booked whose stage run ended before its meeting
+ * was known (the reply was sent, every 'before_meeting' step skipped for lack
+ * of a meeting, the run completed, the record idle): starts the stage's
+ * follow-ups again so the reminders are timed from the new meeting. Only for
+ * a record that is idle (or waiting with nothing due), whose latest run is a
+ * completed run of this very stage, and only when the restart really
+ * schedules a reminder — otherwise it is rolled back, so an idle record never
+ * gets chased again by a booking. In a savepoint; a refusal never fails the
+ * booking.
+ */
+async function tryRestartRemindersForLateMeeting(
+  tx: CrmTransaction,
+  record: CrmRecord,
+  meetingStartAt: Date,
+  source: MeetingSource,
+): Promise<void> {
+  if (meetingStartAt.getTime() <= Date.now()) return;
+  if (!record.latestInboundMessageId || !record.subcategoryId) return;
+  const quiet = record.workflowState === "idle" || (record.workflowState === "waiting" && !record.nextActionAt);
+  if (!quiet) return;
+  try {
+    await tx.transaction(async (savepoint) => {
+      const [latest] = await savepoint.select().from(crmSequenceRuns)
+        .where(and(inOrg(crmSequenceRuns), eq(crmSequenceRuns.crmRecordId, record.id)))
+        .orderBy(desc(crmSequenceRuns.createdAt))
+        .limit(1);
+      if (!latest || latest.status !== "completed" || latest.subcategoryId !== record.subcategoryId) throw new NoReminderToStart();
+      if (await isPersonDoNotContact(savepoint, record.personId)) throw new NoReminderToStart();
+      const started = await startFollowUpsInTransaction(savepoint, {
+        recordId: record.id,
+        conversationId: latest.conversationId,
+        triggerMessageId: record.latestInboundMessageId!,
+        expectedContextVersion: record.contextVersion,
+        actorType: "ai",
+        actorRef: source.actorRef,
+      });
+      const run = started.sequenceRun?.run;
+      if (!run || run.status !== "active") throw new NoReminderToStart();
+      const [reminder] = await savepoint.select({ id: crmSequenceStepRuns.id })
+        .from(crmSequenceStepRuns)
+        .innerJoin(crmSequenceSteps, eq(crmSequenceSteps.id, crmSequenceStepRuns.sequenceStepId))
+        .where(and(
+          eq(crmSequenceStepRuns.sequenceRunId, run.id),
+          eq(crmSequenceStepRuns.status, "scheduled"),
+          eq(crmSequenceSteps.timing, "before_meeting"),
+        ))
+        .limit(1);
+      if (!reminder) throw new NoReminderToStart();
+    });
+  } catch (error) {
+    if (error instanceof NoReminderToStart) return;
+    console.warn(`[crm-meetings] record ${record.id}: reminders were not restarted: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /** Moves a meeting to new times (a reschedule); steps timed before the meeting follow its start. */

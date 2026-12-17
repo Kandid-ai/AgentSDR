@@ -27,6 +27,7 @@ import {
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 import { ensureCrmDefaults } from "./defaults";
 import { pickPersonRecord } from "./pipelineRules";
+import { pickFallbackStage } from "./fallbackStage";
 import { db } from "@/lib/db";
 
 export type CrmRecord = typeof crmRecords.$inferSelect;
@@ -260,6 +261,28 @@ async function upsertCrmRecord(
   return { record: existing, created: false };
 }
 
+/**
+ * The sub-stage a stage write actually sets: the one given, or — given only a
+ * category — that category's fallback sub-stage in the pipeline
+ * (fallbackStage.ts), so no classified record is left without one. Null only
+ * when there is no category or nothing in the pipeline to fall back to.
+ */
+export async function resolveStageSubcategoryId(
+  executor: CrmExecutor,
+  input: { pipelineId: string; categoryKey: CrmCategoryKey | null; subcategoryId: string | null },
+): Promise<string | null> {
+  if (input.subcategoryId || !input.categoryKey) return input.subcategoryId;
+  const stages = await executor
+    .select({ id: crmSubcategories.id, key: crmSubcategories.key, categoryKey: crmSubcategories.categoryKey })
+    .from(crmSubcategories)
+    .where(and(
+      eq(crmSubcategories.pipelineId, input.pipelineId),
+      eq(crmSubcategories.categoryKey, input.categoryKey),
+      eq(crmSubcategories.active, true),
+    ));
+  return pickFallbackStage(stages, input.categoryKey)?.id ?? null;
+}
+
 async function validateSubcategory(
   tx: CrmTransaction,
   input: {
@@ -395,15 +418,16 @@ export async function setRecordClassificationInTransaction(
     contextVersion: input.expectedContextVersion,
     latestInboundMessageId: input.latestInboundMessageId,
   });
-  await validateSubcategory(tx, { ...input, pipelineId: record.pipelineId });
+  const subcategoryId = await resolveStageSubcategoryId(tx, { ...input, pipelineId: record.pipelineId });
+  await validateSubcategory(tx, { ...input, subcategoryId, pipelineId: record.pipelineId });
 
   const nextContextVersion = record.contextVersion + 1;
   const [updated] = await tx
     .update(crmRecords)
     .set({
       categoryKey: input.categoryKey,
-      subcategoryId: input.subcategoryId,
-      stageEnteredAt: stageEnteredAtOnWrite(input.subcategoryId),
+      subcategoryId,
+      stageEnteredAt: stageEnteredAtOnWrite(subcategoryId),
       categorySource: input.source,
       categoryLocked: input.categoryKey === "customer",
       workflowState: "action_required",
@@ -435,9 +459,9 @@ export async function setRecordClassificationInTransaction(
       .update(crmClassifications)
       .set({
         appliedCategoryKey: input.categoryKey,
-        appliedSubcategoryId: input.subcategoryId,
+        appliedSubcategoryId: subcategoryId,
         status: classification.proposedCategoryKey === input.categoryKey
-          && classification.proposedSubcategoryId === input.subcategoryId
+          && classification.proposedSubcategoryId === subcategoryId
           ? "accepted"
           : "overridden",
         acknowledgedAt: new Date(),
@@ -489,7 +513,15 @@ export type RecordAiClassificationInput = ClassificationTarget & {
   model?: string | null;
   request?: Record<string, unknown> | null;
   response?: Record<string, unknown> | null;
+  /** When the reply says to follow up ("mid next week"), as the classifier read it. */
+  suggestedNextActionAt?: string | null;
 };
+
+function suggestedNextActionAtOf(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const at = new Date(value);
+  return Number.isNaN(at.getTime()) ? null : at;
+}
 
 export async function recordAiClassificationInTransaction(
   tx: CrmTransaction,
@@ -585,6 +617,7 @@ export async function recordAiClassificationInTransaction(
         model: input.model,
         request: input.request,
         response: input.response,
+        suggestedNextActionAt: suggestedNextActionAtOf(input.suggestedNextActionAt),
         error: null,
         updatedAt: new Date(),
       };
@@ -657,6 +690,7 @@ export async function recordAiClassificationInTransaction(
       model: input.model,
       request: input.request,
       response: input.response,
+      suggestedNextActionAt: suggestedNextActionAtOf(input.suggestedNextActionAt),
       error: null,
       updatedAt: new Date(),
     };

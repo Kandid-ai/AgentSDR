@@ -11,6 +11,7 @@ import {
   MEETING_REQUESTED_GUIDANCE,
 } from "./callRequested";
 import { seedFollowUpTemplateInTransaction } from "./followUpTemplate";
+import { NO_REPLY_NEXT_STEP_DAYS, QUIET_RULE_OFF_STAGE_KEYS } from "./actionGroups";
 import { crmPipelines, crmSettings, crmStageTasks, crmSubcategories, type CrmCategoryKey } from "./schema";
 
 /**
@@ -30,12 +31,21 @@ export const DEFAULT_PIPELINE_NAME = "Default";
 
 export type DefaultSubcategory = {
   categoryKey: CrmCategoryKey;
+  /** Defaults to slugifySubcategoryKey(name); set when two stages share a name ("Other"). */
+  key?: string;
   name: string;
   description: string;
   classificationGuidance: string;
   sortOrder: number;
   stageRank: number | null;
+  /** A person confirms the AI's reading before it applies (crm_subcategories.review_required). */
+  reviewRequired?: boolean;
 };
+
+/** A default stage's "Bring back after N quiet days": off for the stages nobody chases. */
+export function defaultQuietAfterDays(entry: Pick<DefaultSubcategory, "key" | "name">): number | null {
+  return QUIET_RULE_OFF_STAGE_KEYS.includes(defaultSubcategoryKey(entry)) ? null : NO_REPLY_NEXT_STEP_DAYS;
+}
 
 /**
  * Stage tasks a new organization's stages start with (crm_stage_tasks), by
@@ -45,6 +55,11 @@ export type DefaultSubcategory = {
 export const DEFAULT_STAGE_TASKS: Readonly<Record<string, ReadonlyArray<{ title: string; dueAfterMinutes: number }>>> = {
   [CALL_REQUESTED_STAGE_KEY]: [{ title: CALL_TASK_TITLE, dueAfterMinutes: CALL_TASK_DUE_MINUTES }],
 };
+
+/** A default stage's key: its own, else slugified from its name. */
+export function defaultSubcategoryKey(entry: Pick<DefaultSubcategory, "key" | "name">): string {
+  return entry.key ?? slugifySubcategoryKey(entry.name);
+}
 
 export const DEFAULT_SUBCATEGORIES: readonly DefaultSubcategory[] = [
   {
@@ -160,6 +175,29 @@ export const DEFAULT_SUBCATEGORIES: readonly DefaultSubcategory[] = [
     stageRank: 5,
   },
   {
+    // The fallback when no other Interested sub-stage fits (fallbackStage.ts).
+    // Held for review: a person picks the real stage, whose sequence then
+    // runs; left here, the lead comes back to Action required after a few
+    // quiet days (actionGroups.server.ts crmNoReplyNeedsNextStepSql).
+    categoryKey: "interested",
+    key: "interested_other",
+    name: "Other",
+    description: "Interested, but no other Interested sub-stage fits yet; a person decides the next step.",
+    classificationGuidance: "Use only when the reply shows interest and no other Interested subcategory fits. Prefer a specific subcategory whenever the intent is reasonably clear.",
+    sortOrder: 95,
+    stageRank: null,
+    reviewRequired: true,
+  },
+  {
+    categoryKey: "not_interested",
+    key: "not_interested_other",
+    name: "Other",
+    description: "Not interested, and no other Not interested sub-stage fits.",
+    classificationGuidance: "Use only when the reply declines and no other Not interested subcategory fits. Prefer a specific subcategory whenever the intent is reasonably clear.",
+    sortOrder: 95,
+    stageRank: null,
+  },
+  {
     categoryKey: "customer",
     name: "Customer",
     description: "The person represents an active customer relationship and is requesting billing or account follow-up.",
@@ -236,12 +274,14 @@ export async function ensureCrmDefaults(): Promise<{ pipelineId: string; created
       .values(DEFAULT_SUBCATEGORIES.map((entry) => ({
         pipelineId: pipeline.id,
         categoryKey: entry.categoryKey,
-        key: slugifySubcategoryKey(entry.name),
+        key: defaultSubcategoryKey(entry),
         name: entry.name,
         description: entry.description,
         classificationGuidance: entry.classificationGuidance,
         sortOrder: entry.sortOrder,
         stageRank: entry.stageRank,
+        reviewRequired: entry.reviewRequired ?? false,
+        quietAfterDays: defaultQuietAfterDays(entry),
       })))
       .onConflictDoNothing()
       .returning({ id: crmSubcategories.id, key: crmSubcategories.key });

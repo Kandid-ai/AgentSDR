@@ -130,6 +130,13 @@ export const crmSubcategories = pgTable(
      * NULL = no limit. scripts/add-crm-deal-fields.ts.
      */
     staleAfterDays: integer("stale_after_days"),
+    /**
+     * "Bring back after N quiet days": a record here with nothing scheduled
+     * returns to Action required N days after our last unanswered message
+     * (actionGroups.server.ts crmNoReplyNeedsNextStepSql). NULL = never.
+     * scripts/add-crm-fallback-stages-and-lead-dates.ts.
+     */
+    quietAfterDays: integer("quiet_after_days").default(3),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -140,6 +147,7 @@ export const crmSubcategories = pgTable(
       name: "crm_subcategories_pipeline_fk",
     }).onDelete("restrict"),
     check("crm_subcategories_stale_after_days_chk", sql`${table.staleAfterDays} IS NULL OR ${table.staleAfterDays} > 0`),
+    check("crm_subcategories_quiet_after_days_chk", sql`${table.quietAfterDays} IS NULL OR ${table.quietAfterDays} > 0`),
     foreignKey({
       columns: [table.handoffSubcategoryId],
       foreignColumns: [table.id],
@@ -580,6 +588,8 @@ export const crmClassifications = pgTable(
     request: jsonb("request").$type<Record<string, unknown> | null>(),
     response: jsonb("response").$type<Record<string, unknown> | null>(),
     error: text("error"),
+    /** The follow-up date the reply names, as the classifier read it (start of that day); the send keeps it as the next action. */
+    suggestedNextActionAt: timestamp("suggested_next_action_at", { withTimezone: true }),
     acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

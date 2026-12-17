@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { leadNamedFollowUpAt } from "./leadNamedFollowUp";
 import { db } from "@/lib/db";
 import { inboxContacts, inboxMessages } from "@/lib/inbox/schema";
 import { people } from "@/lib/leads/schema";
@@ -35,6 +36,7 @@ import { draftInOrg, lockCrmRecord } from "./records";
 import { inOrg } from "@/lib/tenancy/scope";
 import {
   crmClassifications,
+  crmSubcategories,
   crmConversationMessages,
   crmConversations,
   crmDrafts,
@@ -420,6 +422,31 @@ async function prepareSend(tx: CrmTransaction, input: {
   return { attemptId: attempt.id, draftId: draft.id, personId: record.personId, request };
 }
 
+/**
+ * The day this reply asked us to follow up on (leadNamedFollowUp.ts), from
+ * its applied reading; null for none, a held or stale reading, or an
+ * out-of-office notice (that flow keeps its own return day).
+ */
+async function leadNamedFollowUpAtInTransaction(
+  tx: CrmTransaction,
+  recordId: string,
+  messageId: string | null,
+  now: Date,
+): Promise<Date | null> {
+  if (!messageId) return null;
+  const [reading] = await tx.select({
+    status: crmClassifications.status,
+    suggestedNextActionAt: crmClassifications.suggestedNextActionAt,
+    stageKey: crmSubcategories.key,
+  }).from(crmClassifications)
+    .leftJoin(crmSubcategories, eq(crmSubcategories.id, crmClassifications.appliedSubcategoryId))
+    .where(and(eq(crmClassifications.crmRecordId, recordId), eq(crmClassifications.messageId, messageId)))
+    .orderBy(desc(crmClassifications.createdAt)).limit(1);
+  if (!reading || !["auto_applied", "accepted", "overridden"].includes(reading.status)) return null;
+  if (reading.stageKey === "out_of_office") return null;
+  return leadNamedFollowUpAt(reading.suggestedNextActionAt, now);
+}
+
 async function finishSuccessfulSend(
   prepared: PreparedSend,
   result: NormalizedCrmSendResult,
@@ -576,6 +603,7 @@ async function finishSuccessfulSend(
     await tx.update(crmDrafts).set({ status: "sent", updatedAt: now }).where(eq(crmDrafts.id, draft.id));
 
     let nextActionAt: Date | null = null;
+    let nextStepRunId: string | null = null;
     let workflowState = record.workflowState;
     if (draft.sequenceStepRunId) {
       const [scope] = await tx.select({ stepRun: crmSequenceStepRuns, run: crmSequenceRuns, step: crmSequenceSteps })
@@ -600,6 +628,7 @@ async function finishSuccessfulSend(
           });
           if (next) {
             nextActionAt = next.dueAt;
+            nextStepRunId = next.stepRunId;
             workflowState = "waiting";
           } else {
             await tx.update(crmSequenceRuns).set({ status: "completed", updatedAt: now })
@@ -636,6 +665,24 @@ async function finishSuccessfulSend(
         ne(crmDrafts.id, draft.id),
         inArray(crmDrafts.status, ["generating", "awaiting_review", "failed"]),
       ));
+    }
+    // The reply named when to follow up ("let me get back to you mid next
+    // week"): nothing comes before that day. With nothing scheduled the
+    // record waits for it (and reaches Action required on the day); a
+    // follow-up due sooner moves to it. Only from this reply's applied
+    // reading — out-of-office has its own return-day flow (outOfOffice.ts).
+    if (record.contextVersion === draft.expectedContextVersion && (workflowState === "idle" || workflowState === "waiting")) {
+      const leadNamedAt = await leadNamedFollowUpAtInTransaction(tx, record.id, draft.replyForMessageId ?? record.latestInboundMessageId, now);
+      if (leadNamedAt && (!nextActionAt || nextActionAt < leadNamedAt)) {
+        if (nextActionAt && nextStepRunId) {
+          await tx.update(crmSequenceStepRuns).set({ dueAt: leadNamedAt, updatedAt: now })
+            .where(eq(crmSequenceStepRuns.id, nextStepRunId));
+        }
+        if (!nextActionAt || nextStepRunId) {
+          nextActionAt = leadNamedAt;
+          workflowState = "waiting";
+        }
+      }
     }
     await tx.update(crmRecords).set({
       workflowState,

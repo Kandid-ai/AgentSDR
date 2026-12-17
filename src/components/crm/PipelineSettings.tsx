@@ -193,6 +193,9 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
   const savedStale = typeof stage.staleAfterDays === "number" ? stage.staleAfterDays : null;
   const [stale, setStale] = useState(savedStale === null ? "" : String(savedStale));
   const [staleSaved, setStaleSaved] = useState<number | null>(savedStale);
+  const savedQuiet = typeof stage.quietAfterDays === "number" ? stage.quietAfterDays : null;
+  const [quiet, setQuiet] = useState(savedQuiet === null ? "" : String(savedQuiet));
+  const [quietSaved, setQuietSaved] = useState<number | null>(savedQuiet);
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState("1");
@@ -229,6 +232,16 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
     try {
       await crmFetch(`/subcategories/${stageId}`, { method: "PATCH", body: JSON.stringify({ staleAfterDays: staleParsed.value }) });
       setStaleSaved(staleParsed.value);
+      await onChanged();
+    } catch (cause) { setError(errorMessage(cause)); }
+  };
+  const quietParsed = quiet.trim() === "" ? ({ ok: true, value: null } as const) : parseStaleAfterDays(Number(quiet));
+  const saveQuiet = async () => {
+    if (!quietParsed.ok || quietParsed.value === quietSaved) return;
+    setError("");
+    try {
+      await crmFetch(`/subcategories/${stageId}`, { method: "PATCH", body: JSON.stringify({ quietAfterDays: quietParsed.value }) });
+      setQuietSaved(quietParsed.value);
       await onChanged();
     } catch (cause) { setError(errorMessage(cause)); }
   };
@@ -276,6 +289,17 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
             <span className="text-paragraph-sm text-text-sub-600">days</span>
           </div>
           <p className={cn("text-paragraph-xs", staleParsed.ok ? "text-text-sub-600" : "text-error-base")}>{staleParsed.ok ? "Past this, the record shows in Action required as \u201cStuck in this stage for N days\u201d until it moves, gets a task due later, or is closed. Empty = no limit." : staleParsed.error}</p>
+        </div>
+
+        <div className="space-y-1.5">
+          <p className="text-label-sm text-text-strong-950">Bring back when they go quiet after</p>
+          <div className="flex items-center gap-2">
+            <Input.Root size="xsmall" className="w-20" hasError={!quietParsed.ok}>
+              <Input.Wrapper><Input.Input type="number" min={1} max={STALE_AFTER_DAYS_MAX} step={1} value={quiet} placeholder="Off" aria-label="Bring back when they go quiet after days" onChange={(event) => setQuiet(event.target.value)} onBlur={() => void saveQuiet()} /></Input.Wrapper>
+            </Input.Root>
+            <span className="text-paragraph-sm text-text-sub-600">days</span>
+          </div>
+          <p className={cn("text-paragraph-xs", quietParsed.ok ? "text-text-sub-600" : "text-error-base")}>{quietParsed.ok ? "When we wrote last, they have not replied for this long and nothing is scheduled (no follow-up, task or meeting), the lead comes back to Action required as \u201cNo reply in N days: pick a next step\u201d. Empty = never." : quietParsed.error.replace("staleAfterDays", "Days")}</p>
         </div>
 
         <div className="space-y-2">

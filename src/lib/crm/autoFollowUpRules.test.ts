@@ -207,3 +207,29 @@ describe("followUpGapPassed", () => {
     expect(followUpGapPassed(minutesAgo(29), 30, now)).toBe(false);
   });
 });
+
+describe("reminders for a meeting that has started", () => {
+  const inMinutes = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+
+  test("a reminder before its meeting still goes out", () => {
+    expect(autoFollowUpVerdict(candidate({ stepTiming: "before_meeting", reminderMeetingStartAt: inMinutes(60) }), now))
+      .toEqual({ verdict: "send" });
+  });
+
+  test("a reminder whose meeting has started is discarded, never sent", () => {
+    expect(autoFollowUpVerdict(candidate({ stepTiming: "before_meeting", reminderMeetingStartAt: inMinutes(-1) }), now))
+      .toEqual({ verdict: "discard_reminder" });
+    expect(autoFollowUpVerdict(candidate({ stepTiming: "before_meeting", reminderMeetingStartAt: now }), now))
+      .toEqual({ verdict: "discard_reminder" });
+  });
+
+  test("a reminder with no open meeting is discarded", () => {
+    expect(autoFollowUpVerdict(candidate({ stepTiming: "before_meeting", reminderMeetingStartAt: null }), now))
+      .toEqual({ verdict: "discard_reminder" });
+  });
+
+  test("an ordinary follow-up ignores the meeting", () => {
+    expect(autoFollowUpVerdict(candidate({ stepTiming: "after_previous", reminderMeetingStartAt: inMinutes(-60) }), now))
+      .toEqual({ verdict: "send" });
+  });
+});

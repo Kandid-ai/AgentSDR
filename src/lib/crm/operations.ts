@@ -7,6 +7,7 @@ import {
   acknowledgeClassificationInTransaction,
   findClassificationInOrg,
   lockCrmRecord,
+  resolveStageSubcategoryId,
   setRecordClassificationInTransaction,
   stageEnteredAtOnWrite,
   type CrmRecord,
@@ -69,8 +70,10 @@ export function applyHumanClassification(input: ApplyHumanClassificationInput) {
   return withCrmTransaction((tx) => applyHumanClassificationInTransaction(tx, input));
 }
 
-export async function applyHumanClassificationInTransaction(tx: CrmTransaction, input: ApplyHumanClassificationInput) {
-  const before = await lockCrmRecord(tx, input.recordId);
+export async function applyHumanClassificationInTransaction(tx: CrmTransaction, given: ApplyHumanClassificationInput) {
+  const before = await lockCrmRecord(tx, given.recordId);
+  // Only a category given: its fallback sub-stage ("Interested › Other").
+  const input = { ...given, subcategoryId: await resolveStageSubcategoryId(tx, { ...given, pipelineId: before.pipelineId }) };
   if (!before.latestInboundMessageId) {
     throw new CrmConflictError("CRM record has no inbound message to classify");
   }
@@ -546,8 +549,10 @@ export function moveRecordStage(input: MoveRecordStageInput) {
   return withCrmTransaction((tx) => moveRecordStageInTransaction(tx, input));
 }
 
-export async function moveRecordStageInTransaction(tx: CrmTransaction, input: MoveRecordStageInput) {
-  const before = await lockCrmRecord(tx, input.recordId);
+export async function moveRecordStageInTransaction(tx: CrmTransaction, given: MoveRecordStageInput) {
+  const before = await lockCrmRecord(tx, given.recordId);
+  // Only a category given: its fallback sub-stage ("Interested › Other").
+  const input = { ...given, subcategoryId: await resolveStageSubcategoryId(tx, { ...given, pipelineId: before.pipelineId }) };
   if (!before.latestInboundMessageId) {
     throw new CrmConflictError("CRM record has no inbound message to continue from");
   }

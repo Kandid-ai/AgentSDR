@@ -20,8 +20,7 @@
 import postgres from "postgres";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "../src/lib/db";
-import { slugifySubcategoryKey } from "../src/lib/crm/categories";
-import { DEFAULT_SUBCATEGORIES } from "../src/lib/crm/defaults";
+import { DEFAULT_SUBCATEGORIES, defaultSubcategoryKey } from "../src/lib/crm/defaults";
 import { planFollowUpTemplate, seedFollowUpTemplateInTransaction } from "../src/lib/crm/followUpTemplate";
 import { crmPipelines, crmSequences, crmSubcategories, crmSubcategorySequenceAssignments } from "../src/lib/crm/schema";
 import { runInOrganization, inOrg } from "../src/lib/tenancy/scope";
@@ -65,21 +64,22 @@ async function process_(tx: Tx, organization: { id: string; name: string }) {
 
   // 1. Missing stages.
   const missing = DEFAULT_SUBCATEGORIES.filter((entry) => {
-    const key = slugifySubcategoryKey(entry.name);
+    const key = defaultSubcategoryKey(entry);
     return (NEW_KEYS as readonly string[]).includes(key) && !byKey.has(key);
   });
-  console.log(`  stages to add: ${missing.map((entry) => slugifySubcategoryKey(entry.name)).join(", ") || "none"}`);
+  console.log(`  stages to add: ${missing.map((entry) => defaultSubcategoryKey(entry)).join(", ") || "none"}`);
   if (apply) {
     for (const entry of missing) {
       await tx.insert(crmSubcategories).values({
         pipelineId: pipeline.id,
         categoryKey: entry.categoryKey,
-        key: slugifySubcategoryKey(entry.name),
+        key: defaultSubcategoryKey(entry),
         name: entry.name,
         description: entry.description,
         classificationGuidance: entry.classificationGuidance,
         sortOrder: entry.sortOrder,
         stageRank: entry.stageRank,
+        reviewRequired: entry.reviewRequired ?? false,
       }).onConflictDoNothing();
     }
   }

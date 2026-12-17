@@ -313,6 +313,8 @@ export type UpdateSubcategoryInput = {
   handoffSubcategoryId?: string | null;
   /** "Flag as stuck after N days" (1–365); null = no limit. docs/crm/deal-fields-plan.md. */
   staleAfterDays?: number | null;
+  /** "Bring back after N quiet days" (1–365); null = never. actionGroups.server.ts crmNoReplyNeedsNextStepSql. */
+  quietAfterDays?: number | null;
 };
 
 export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryInput {
@@ -327,6 +329,7 @@ export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryIn
     "active",
     "handoffSubcategoryId",
     "staleAfterDays",
+    "quietAfterDays",
   ]);
   const parsed: UpdateSubcategoryInput = {};
   if (value.name !== undefined) parsed.name = parseRequiredText(value.name, "name", 120);
@@ -345,6 +348,11 @@ export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryIn
     const stale = parseStaleAfterDays(value.staleAfterDays);
     if (!stale.ok) throw new CrmConfigurationValidationError(stale.error);
     parsed.staleAfterDays = stale.value;
+  }
+  if (value.quietAfterDays !== undefined) {
+    const quiet = parseStaleAfterDays(value.quietAfterDays);
+    if (!quiet.ok) throw new CrmConfigurationValidationError(quiet.error.replace("staleAfterDays", "quietAfterDays"));
+    parsed.quietAfterDays = quiet.value;
   }
   if (Object.keys(parsed).length === 0) {
     throw new CrmConfigurationValidationError("At least one editable field is required");

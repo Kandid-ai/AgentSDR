@@ -61,10 +61,12 @@ import {
   type AutoFollowUpCandidate,
   type AutoFollowUpHandoffReason,
 } from "./autoFollowUpRules";
+import { rescheduleMeetingStepsInTransaction } from "./sequences";
 import { appendCrmEvent, type CrmEventActor } from "./events";
 import { draftInOrg, lockCrmRecord } from "./records";
 import { CrmConflictError, type CrmTransaction, withCrmTransaction } from "./repository";
 import {
+  crmMeetings,
   crmClassifications,
   crmConversationMessages,
   crmConversations,
@@ -93,11 +95,15 @@ const PLATFORM: Record<CrmChannel, "google" | "unipile"> = {
   whatsapp: "unipile",
 };
 
+type DueCandidate = AutoFollowUpCandidate & { recordId: string };
+
 export type AutoFollowUpRunSummary = {
   organizations: number;
   sent: number;
   failed: number;
   handedToRep: number;
+  /** Reminders dropped because their meeting had started. */
+  discardedReminders: number;
   /** Accounts with a follow-up waiting that were not free this run. */
   accountsWaiting: number;
 };
@@ -288,7 +294,7 @@ export async function handSequenceAutoFollowUpsToRepInTransaction(
  * organization, oldest first. `autoSendAt <= now` is what keeps a reply in
  * its hold: drafts.ts sets it AUTO_REPLY_HOLD_MS ahead.
  */
-async function dueCandidates(now: Date, account?: { channel: CrmChannel; accountRef: string }): Promise<AutoFollowUpCandidate[]> {
+async function dueCandidates(now: Date, account?: { channel: CrmChannel; accountRef: string }): Promise<DueCandidate[]> {
   const rows = await db
     .select({
       draftId: crmDrafts.id,
@@ -306,6 +312,18 @@ async function dueCandidates(now: Date, account?: { channel: CrmChannel; account
       autoSendReply: crmSequences.autoSendReply,
       replyForMessageId: crmDrafts.replyForMessageId,
       latestInboundMessageId: crmRecords.latestInboundMessageId,
+      recordId: crmRecords.id,
+      stepTiming: crmSequenceSteps.timing,
+      // The record's open booked meeting (sequences.ts openMeetingStartAtInTransaction);
+      // the record (inOrg below) scopes it.
+      meetingStartAt: sql<Date | null>`(
+        SELECT ${crmMeetings.startAt} FROM ${crmMeetings}
+        WHERE ${crmMeetings.crmRecordId} = ${crmRecords.id}
+          AND ${crmMeetings.status} = 'booked'
+          AND ${crmMeetings.outcome} IS NULL
+        ORDER BY ${crmMeetings.bookedAt} DESC, ${crmMeetings.createdAt} DESC
+        LIMIT 1
+      )`.mapWith(crmMeetings.startAt),
       // The reading of the message the reply answers; the record (inOrg
       // below) scopes it.
       classificationStatus: sql<CrmClassificationStatus | null>`(
@@ -334,6 +352,9 @@ async function dueCandidates(now: Date, account?: { channel: CrmChannel; account
     .limit(500);
   return rows.map((row) => ({
     draftId: row.draftId,
+    recordId: row.recordId,
+    stepTiming: row.stepTiming,
+    reminderMeetingStartAt: row.meetingStartAt,
     revision: row.revision,
     channel: row.channel,
     accountRef: row.accountRef,
@@ -378,7 +399,7 @@ async function accountHours(channel: CrmChannel, accountRef: string): Promise<(a
 }
 
 /** Fills in `sendableSince` where the handoff clock could have run out; younger drafts need no lookup. */
-async function withSendableSince(candidates: AutoFollowUpCandidate[], now: Date): Promise<AutoFollowUpCandidate[]> {
+async function withSendableSince<T extends AutoFollowUpCandidate>(candidates: T[], now: Date): Promise<T[]> {
   const hoursByAccount = new Map<string, Promise<(at: Date) => boolean>>();
   for (const candidate of candidates) {
     if (!handoffClockMayHaveRun(candidate, now)) continue;
@@ -497,9 +518,20 @@ const sendAutomatically: CrmSendAdapter = (input) => input.channel === "whatsapp
   : sendThroughCrmProvider(input);
 
 async function runOrganization(summary: AutoFollowUpRunSummary, now: Date, send: CrmSendAdapter): Promise<void> {
-  const sendable: AutoFollowUpCandidate[] = [];
+  const sendable: DueCandidate[] = [];
   for (const candidate of await withSendableSince(await dueCandidates(now), now)) {
     const decision = autoFollowUpVerdict(candidate, now);
+    if (decision.verdict === "discard_reminder") {
+      // The meeting has started: the reminder is dropped (draft discarded, step
+      // skipped, run moves on) by the same path a moved meeting takes.
+      try {
+        await withCrmTransaction((tx) => rescheduleMeetingStepsInTransaction(tx, candidate.recordId, candidate.reminderMeetingStartAt ?? null));
+        summary.discardedReminders += 1;
+      } catch (error) {
+        console.error(`[crm/autoFollowUps] Reminder ${candidate.draftId} was not discarded:`, error instanceof Error ? error.message : error);
+      }
+      continue;
+    }
     if (decision.verdict === "send") sendable.push(candidate);
     if (decision.verdict !== "hand_to_rep") continue;
     const handed = await withCrmTransaction((tx) => handAutoFollowUpToRepInTransaction(tx, {
@@ -547,7 +579,7 @@ async function runOrganization(summary: AutoFollowUpRunSummary, now: Date, send:
 
 /** One pass over every organization with an automatic follow-up due. */
 export async function runCrmAutoFollowUps(options: { now?: Date; send?: CrmSendAdapter } = {}): Promise<AutoFollowUpRunSummary> {
-  const summary: AutoFollowUpRunSummary = { organizations: 0, sent: 0, failed: 0, handedToRep: 0, accountsWaiting: 0 };
+  const summary: AutoFollowUpRunSummary = { organizations: 0, sent: 0, failed: 0, handedToRep: 0, discardedReminders: 0, accountsWaiting: 0 };
   if (isMigrationControlPaused("crmAutoSend")) return summary;
   const now = options.now ?? new Date();
   // Platform-wide on purpose: this is how the job finds which organizations to visit.

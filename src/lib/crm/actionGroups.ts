@@ -9,6 +9,18 @@
  */
 export const CRM_ACTION_GROUPS = ["reply", "follow_up", "classification", "task", "stuck", "next_step", "meeting_outcome", "whatsapp_group", "referral", "problem"] as const;
 
+/**
+ * Days after OUR last message with no reply, no call and nothing scheduled
+ * before an open record of an AI-run pipeline returns to Action required as
+ * "Needs a next step" (crmNoReplyNeedsNextStepSql). Each stage sets its own
+ * (crm_subcategories.quiet_after_days, Settings → the stage's hand-off and
+ * tasks); this is the default a stage starts with.
+ */
+export const NO_REPLY_NEXT_STEP_DAYS = 3;
+
+/** Stages that start with the rule off: nobody needs chasing there. */
+export const QUIET_RULE_OFF_STAGE_KEYS: readonly string[] = ["out_of_office", "do_not_contact", "not_a_fit", "left_company"];
+
 export type CrmActionGroup = typeof CRM_ACTION_GROUPS[number];
 
 export const CRM_ACTION_GROUP_LABELS: Readonly<Record<CrmActionGroup, string>> = {

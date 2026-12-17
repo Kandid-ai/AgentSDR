@@ -1,5 +1,5 @@
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
-import { NO_REPLY_NEXT_STEP_DAYS, type CrmActionGroup } from "./actionGroups";
+import type { CrmActionGroup } from "./actionGroups";
 import { FOLLOW_UP_EVENT } from "./followUpNote";
 import { WHATSAPP_GROUP_RECENT_DEMO_DAYS } from "./whatsappGroupContract";
 import { DO_NOT_CONTACT_STAGE_KEY } from "./fallbackStage";
@@ -143,8 +143,10 @@ export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
 /**
  * A record of an AI-run pipeline that went quiet after WE wrote last: open
  * (idle or waiting) with nothing scheduled (next_action_at NULL, which also
- * rules out "Follow up later" parking), a classification, our last message at
- * least NO_REPLY_NEXT_STEP_DAYS old and newer than their last, no call to the
+ * rules out "Follow up later" parking), in a stage with "Bring back after N
+ * quiet days" set (crm_subcategories.quiet_after_days; a record with no
+ * sub-stage is not matched), our last message at least N days old and newer
+ * than their last, no call to the
  * person in that time, no open task / open draft / active sequence run, no
  * upcoming booked meeting, not Do Not Contact (policy or stage), and the newest classification
  * not an out-of-office (that flow restores outreach itself). A person picks
@@ -153,17 +155,18 @@ export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
  * crmMeetingOutcomeDueSql; `r` only supplies the id.
  */
 export function crmNoReplyNeedsNextStepSql(r: Pick<CrmRecordColumns, "id">): SQL {
-  const days = sql.raw(String(NO_REPLY_NEXT_STEP_DAYS));
   return sql`${r.id} in (select quiet.id from crm_records quiet
-    where quiet.workflow_state in ('idle', 'waiting')
+    join crm_subcategories quiet_stage on quiet_stage.id = quiet.subcategory_id
+    where quiet_stage.quiet_after_days is not null
+      and quiet.workflow_state in ('idle', 'waiting')
       and quiet.next_action_at is null
       and quiet.category_key is not null
       and quiet.pipeline_id in (select ai_pipeline.id from crm_pipelines ai_pipeline where ai_pipeline.ai_moves_stages = true)
       and quiet.last_outbound_at is not null
       and quiet.last_outbound_at > coalesce(quiet.last_inbound_at, '-infinity'::timestamptz)
-      and quiet.last_outbound_at <= now() - make_interval(days => ${days})
+      and quiet.last_outbound_at <= now() - make_interval(days => quiet_stage.quiet_after_days)
       and quiet.person_id not in (select quiet_call.person_id from call_sessions quiet_call
-        where quiet_call.person_id is not null and quiet_call.started_at > now() - make_interval(days => ${days}))
+        where quiet_call.person_id is not null and quiet_call.started_at > now() - make_interval(days => quiet_stage.quiet_after_days))
       and quiet.id not in (select quiet_task.crm_record_id from crm_record_tasks quiet_task where quiet_task.status = 'open' and quiet_task.crm_record_id is not null)
       and quiet.id not in (select quiet_draft.crm_record_id from crm_drafts quiet_draft
         where quiet_draft.status in ('generating', 'awaiting_review', 'failed', 'delivery_uncertain') and quiet_draft.crm_record_id is not null)

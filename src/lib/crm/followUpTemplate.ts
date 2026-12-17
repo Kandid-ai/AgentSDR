@@ -75,6 +75,18 @@ const before = (minutes: number, name: string, aiInstructions: string): Template
 
 const LINK = "Include the literal token {{booking_link}} where the link goes; it is replaced with the person's own booking link when the message is sent.";
 
+/**
+ * The Meeting Booked sequence (Dec 2026): a confirmation the moment the
+ * meeting is booked, then one reminder 2 hours before it. Both go out on their
+ * own; the draft writer gets the meeting's time as `meeting` (drafts.ts).
+ * scripts/apply-crm-meeting-booked-sequence.ts brings an existing
+ * organization's sequence up to it.
+ */
+export const MEETING_BOOKED_STEPS: readonly TemplateStep[] = [
+  reply("Confirm the meeting and what it covers", "Confirm the booked meeting in three or four short lines. State its day, date and time exactly as the meeting field gives them, with the time zone; if there is no meeting field, confirm without a time. Then say what will happen in the meeting, from Knowledge only: what we will walk them through and what they will leave with, tied to their business where the thread or record allows. Mention how long it takes only if Knowledge says. The join link is in their calendar invite; never write a link yourself."),
+  before(2 * HOUR, "Reminder 2 hours before", "A short reminder that the meeting is in about two hours, at the time the meeting field gives, with the time zone. One or two lines, friendly. The join link is in their calendar invite; never write a link yourself."),
+];
+
 export const FOLLOW_UP_TEMPLATE: readonly TemplateSequence[] = [
   {
     key: "interested_book",
@@ -98,16 +110,12 @@ export const FOLLOW_UP_TEMPLATE: readonly TemplateSequence[] = [
   {
     key: "meeting_booked",
     name: "Meeting booked: get them there",
-    description: "Confirms the booked meeting and reminds the person a day and an hour before it.",
+    description: "Sent on its own: confirms the booked meeting with its date, time and what it covers the moment it is booked, then reminds the person 2 hours before it.",
     assignTo: ["meeting_booked"],
     autoSendFollowUps: true,
-    autoSendReply: false,
+    autoSendReply: true,
     then: null,
-    steps: [
-      reply("Confirm the meeting", "Confirm the meeting warmly in two or three lines, stating the time only if it is in the thread or the record. Ask what they would like the demo to cover so it is useful to them."),
-      before(DAY, "Reminder with agenda", "A reminder that the meeting is tomorrow, with a short agenda built from what they said they want covered (or a simple default if they said nothing). Say the join link is in their calendar invite; never write a link yourself."),
-      before(HOUR, "See you soon", "One line: looking forward to speaking at the meeting time. The join link is in their calendar invite; never write a link yourself."),
-    ],
+    steps: [...MEETING_BOOKED_STEPS],
   },
   {
     key: "no_show_rebook",

@@ -3,7 +3,7 @@
  * the immediate reply of a sequence that sends it on its own — kept pure so
  * they can be tested without a database or a send.
  */
-import type { CrmChannel, CrmClassificationStatus, CrmWorkflowState } from "./schema";
+import type { CrmChannel, CrmClassificationStatus, CrmSequenceStepTiming, CrmWorkflowState } from "./schema";
 
 /**
  * How long an automatic immediate reply waits after it is drafted before the
@@ -100,7 +100,26 @@ export type AutoFollowUpCandidate = {
    */
   answersLatestInbound: boolean;
   classificationApplied: boolean;
+  /** The step's timing; only 'before_meeting' (a reminder) is judged against the meeting. */
+  stepTiming?: CrmSequenceStepTiming;
+  /** A reminder's record: the start of its open booked meeting, null when it has none. */
+  reminderMeetingStartAt?: Date | null;
 };
+
+/**
+ * A reminder ('before_meeting' step) whose meeting has started or is gone:
+ * sending it now would remind someone of a meeting already under way (or
+ * cancelled). It is never sent, and never handed to a person either — it is
+ * discarded and the run moves on.
+ */
+export function reminderIsPast(
+  candidate: Pick<AutoFollowUpCandidate, "stepTiming" | "reminderMeetingStartAt">,
+  now: Date,
+): boolean {
+  if (candidate.stepTiming !== "before_meeting") return false;
+  const start = candidate.reminderMeetingStartAt;
+  return !start || start.getTime() <= now.getTime();
+}
 
 export type AutoFollowUpHandoffReason =
   | "sequence_auto_send_off"
@@ -112,9 +131,12 @@ export type AutoFollowUpHandoffReason =
 export type AutoFollowUpVerdict =
   | { verdict: "send" }
   | { verdict: "wait" }
+  /** A reminder for a meeting that has started (or was cancelled): drop it, never send. */
+  | { verdict: "discard_reminder" }
   | { verdict: "hand_to_rep"; reason: AutoFollowUpHandoffReason };
 
 export function autoFollowUpVerdict(candidate: AutoFollowUpCandidate, now: Date): AutoFollowUpVerdict {
+  if (reminderIsPast(candidate, now)) return { verdict: "discard_reminder" };
   // Switched off after it was drafted: it becomes an ordinary draft to review.
   if (!candidate.sequenceAutoSend) return { verdict: "hand_to_rep", reason: "sequence_auto_send_off" };
   // Something else put the record on a person's desk (a classification held

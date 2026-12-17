@@ -1,4 +1,5 @@
 import { and, asc, eq } from "drizzle-orm";
+import { DO_NOT_CONTACT_STAGE_KEY } from "./fallbackStage";
 import { messageParticipants } from "./participants";
 import { formatAiInstructions } from "./ai/instructions";
 import { db } from "@/lib/db";
@@ -317,7 +318,11 @@ export async function handleClassificationJob(
         messageId: job.entityId,
         expectedContextVersion: context.expectedContextVersion,
         categoryKey: context.dncIntent ? "not_interested" : result.categoryKey,
-        subcategoryId: context.dncIntent ? null : result.subcategoryId,
+        // A stop request lands in Do Not Contact, never a category alone.
+        subcategoryId: context.dncIntent
+          ? context.input.subcategories.find((subcategory) => subcategory.categoryKey === "not_interested" && subcategory.key === DO_NOT_CONTACT_STAGE_KEY)?.id ?? null
+          : result.subcategoryId,
+        suggestedNextActionAt: result.suggestedNextActionAt,
         confidence: context.dncIntent ? 1 : result.confidence,
         reasoning: context.dncIntent
           ? `Explicit do-not-contact request detected. ${result.reasoning}`
