@@ -325,6 +325,22 @@ a failure costs only the chaining). It may name itself — the **Long-term
 loop**, one useful touch every 21 days until they reply or say stop. Not for
 Do Not Contact, closed or paused records.
 
+**No lead goes quiet** (Dec 2026). Every classified record has a sub-stage:
+a stage written with only a category (classifier, UI, MCP, calling) gets the
+category's fallback (`src/lib/crm/fallbackStage.ts`: `interested_other`,
+held for review; `not_interested_other`; Other's `other`/`uncategorised`;
+else the category's only stage), resolved in `setRecordClassificationInTransaction`
+and its entry points; an explicit stop lands in `do_not_contact`. The date a
+reply names ("mid next week") is kept as `crm_classifications.suggested_next_action_at`
+and becomes the next action when we answer (`send.ts`, `leadNamedFollowUp.ts`;
+a sooner follow-up moves to it; out-of-office keeps its own flow). A record
+of an AI-run pipeline we wrote to last, with nothing scheduled, returns to
+Action required ("No reply in N days: pick a next step", group `next_step`,
+`crmNoReplyNeedsNextStepSql`) after its stage's `crm_subcategories.quiet_after_days`
+(default 3, NULL = never; off for Out of Office, Do Not Contact, Not a Fit,
+Left Company; set in the stage's settings dialog). Migration:
+`scripts/add-crm-fallback-stages-and-lead-dates.ts`.
+
 **Meetings** (`src/lib/crm/meetings.ts`, table `crm_meetings`). A draft may
 carry `{{booking_link}}`; `sendDraft` replaces it with the record's own
 Cal.com link (`crm_settings.booking_url` + a 5-character
