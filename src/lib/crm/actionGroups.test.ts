@@ -83,7 +83,10 @@ describe("nothing planned and nothing happening", () => {
     expect(sql).not.toContain("quiet.last_outbound_at > coalesce");
     expect(sql).toContain("greatest(coalesce(quiet.last_outbound_at");
     expect(sql).toContain("coalesce(quiet.stage_entered_at");
-    expect(sql).toContain("closing.finish_action = 'close'");
+    expect(sql).not.toContain("finish_action");
+    expect(sql).toContain("quiet_stage.when_quiet = 'bring_back'");
+    expect(sql).toContain("quiet.last_inbound_at >= coalesce(quiet.last_outbound_at");
+    expect(sql).toContain("quiet_stage.key not in ('out_of_office', 'do_not_contact')");
     expect(sql).toContain("quiet_task.status = 'open'");
     expect(sql).toContain("quiet_draft.status in");
     expect(sql).toContain("quiet_stage.quiet_after_days is not null");

@@ -137,14 +137,17 @@ export function crmWhatsappGroupDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
  *
  * Nothing happened: the newest of our last message, their last message and
  * the day it entered the stage is at least N days old (and there is some
- * such date), and no call to the person in that time. Who wrote last does not
- * matter: a reply nobody answered comes back too.
+ * such date), and no call to the person in that time.
  *
- * Left out: Do Not Contact (policy or stage), an out-of-office as the newest
- * classification (that flow restores outreach itself), and a record whose
- * newest sequence run finished a sequence set to close the lead when it ends
- * (crm_sequences.finish_action = 'close', no sequence after it): a job closes
- * those instead. Everything is read through the record's own row in an
+ * What then happens is the stage's choice (crm_subcategories.when_quiet):
+ * "bring_back" puts the lead here; "close" and "loop" are done by the
+ * nothing-left job (finishedClose.ts), which only touches a lead WE wrote to
+ * last. A reply nobody answered always comes back here, whatever the stage
+ * says: someone who wrote to us is never closed or looped.
+ *
+ * Left out: Do Not Contact (policy or stage), Out of Office (stage, or as the
+ * newest classification: that flow restores outreach itself). Everything is
+ * read through the record's own row in an
  * uncorrelated `id in (select …)`, for the reason given at
  * crmMeetingOutcomeDueSql; `r` only supplies the id.
  */
@@ -153,6 +156,7 @@ export function crmNoReplyNeedsNextStepSql(r: Pick<CrmRecordColumns, "id">): SQL
   return sql`${r.id} in (select quiet.id from crm_records quiet
     join crm_subcategories quiet_stage on quiet_stage.id = quiet.subcategory_id
     where quiet_stage.quiet_after_days is not null
+      and quiet_stage.key not in ('out_of_office', '${sql.raw(DO_NOT_CONTACT_STAGE_KEY)}')
       and quiet.workflow_state in ('idle', 'waiting')
       and quiet.next_action_at is null
       and quiet.category_key is not null
@@ -172,11 +176,9 @@ export function crmNoReplyNeedsNextStepSql(r: Pick<CrmRecordColumns, "id">): SQL
           join crm_subcategories ooo on ooo.id = coalesce(quiet_class.applied_subcategory_id, quiet_class.proposed_subcategory_id)
           where quiet_class.crm_record_id = quiet.id
           order by quiet_class.created_at desc limit 1), false)
-      and not coalesce((select last_run.status = 'completed' and closing.then_sequence_id is null and closing.finish_action = 'close'
-          from crm_sequence_runs last_run
-          join crm_sequences closing on closing.id = last_run.sequence_id
-          where last_run.crm_record_id = quiet.id
-          order by last_run.created_at desc limit 1), false))`;
+      and (quiet_stage.when_quiet = 'bring_back'
+        or (quiet.last_inbound_at is not null
+          and quiet.last_inbound_at >= coalesce(quiet.last_outbound_at, '-infinity'::timestamptz))))`;
 }
 
 /**

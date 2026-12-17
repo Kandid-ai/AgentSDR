@@ -12,7 +12,7 @@ import {
 } from "./callRequested";
 import { seedFollowUpTemplateInTransaction } from "./followUpTemplate";
 import { CANT_HELP_GUIDANCE, CONNECTED_TO_DIFFERENT_POC_GUIDANCE, WILL_SHARE_CONTACT_GUIDANCE } from "./wrongPersonStages";
-import { NO_REPLY_NEXT_STEP_DAYS, QUIET_RULE_OFF_STAGE_KEYS } from "./actionGroups";
+import { NO_REPLY_NEXT_STEP_DAYS } from "./actionGroups";
 import { crmPipelines, crmSettings, crmStageTasks, crmSubcategories, type CrmCategoryKey } from "./schema";
 
 /**
@@ -43,9 +43,19 @@ export type DefaultSubcategory = {
   reviewRequired?: boolean;
 };
 
-/** A default stage's "Bring back after N quiet days": off for the stages nobody chases. */
+/** Stages handled automatically (out-of-office resumes outreach; Do Not Contact is never contacted): no reminder rule. */
+export const AUTOMATIC_STAGE_KEYS: readonly string[] = ["out_of_office", "do_not_contact"];
+/** Stages whose leads are closed once nothing is left to do. */
+const CLOSE_WHEN_QUIET_STAGE_KEYS: readonly string[] = ["left_company", "not_a_fit"];
+
+/** A default stage's "After N days": none for the stages handled automatically. */
 export function defaultQuietAfterDays(entry: Pick<DefaultSubcategory, "key" | "name">): number | null {
-  return QUIET_RULE_OFF_STAGE_KEYS.includes(defaultSubcategoryKey(entry)) ? null : NO_REPLY_NEXT_STEP_DAYS;
+  return AUTOMATIC_STAGE_KEYS.includes(defaultSubcategoryKey(entry)) ? null : NO_REPLY_NEXT_STEP_DAYS;
+}
+
+/** A default stage's "Then": close for Left Company and Not a Fit, else bring back (the template sets "loop" where its sequence continues into the Long-term loop). */
+export function defaultWhenQuiet(entry: Pick<DefaultSubcategory, "key" | "name">): "bring_back" | "close" {
+  return CLOSE_WHEN_QUIET_STAGE_KEYS.includes(defaultSubcategoryKey(entry)) ? "close" : "bring_back";
 }
 
 /**
@@ -294,6 +304,7 @@ export async function ensureCrmDefaults(): Promise<{ pipelineId: string; created
         stageRank: entry.stageRank,
         reviewRequired: entry.reviewRequired ?? false,
         quietAfterDays: defaultQuietAfterDays(entry),
+        whenQuiet: defaultWhenQuiet(entry),
       })))
       .onConflictDoNothing()
       .returning({ id: crmSubcategories.id, key: crmSubcategories.key });

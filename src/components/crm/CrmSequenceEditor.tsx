@@ -142,7 +142,6 @@ export default function CrmSequenceEditor({ sequenceId }: { sequenceId: string }
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState<"" | "save" | "publish" | "duplicate" | "auto">("");
   const [dirty, setDirty] = useState(false);
-  const [allSequences, setAllSequences] = useState<Record<string, unknown>[]>([]);
 
   const load = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true);
@@ -167,13 +166,6 @@ export default function CrmSequenceEditor({ sequenceId }: { sequenceId: string }
     void load();
   }, [load]);
 
-  useEffect(() => {
-    let cancelled = false;
-    crmFetch("/sequences")
-      .then((result) => { if (!cancelled) setAllSequences(asList<Record<string, unknown>>(result, ["sequences"])); })
-      .catch(() => { /* the continue-with select just shows fewer options */ });
-    return () => { cancelled = true; };
-  }, []);
 
   const updateMetadata = (field: "name" | "description", value: string) => {
     if (field === "name") setName(value);
@@ -215,29 +207,6 @@ export default function CrmSequenceEditor({ sequenceId }: { sequenceId: string }
       setNotice(value ? "The immediate reply will now send itself after a 15-minute hold." : "The immediate reply now waits for you in Action required.");
     } catch (cause) {
       setSequence((current) => ({ ...current, autoSendReply: previous }));
-      setError(errorMessage(cause));
-    } finally {
-      setBusy("");
-    }
-  };
-
-  // Not versioned either. One choice: "bring_back" | "close" | "seq:<id>" (this sequence's own id = repeat it).
-  const changeFinish = async (choice: string) => {
-    const thenSequenceId = choice.startsWith("seq:") ? choice.slice(4) : null;
-    const finishAction = choice === "close" ? "close" : "bring_back";
-    setBusy("auto");
-    setError("");
-    setNotice("");
-    const previous = { thenSequenceId: sequence.thenSequenceId ?? null, finishAction: sequence.finishAction };
-    setSequence((current) => ({ ...current, thenSequenceId, finishAction }));
-    try {
-      await crmFetch(`/sequences/${sequenceId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ thenSequenceId, finishAction }),
-      });
-      setNotice("Saved what happens when the follow-ups run out.");
-    } catch (cause) {
-      setSequence((current) => ({ ...current, ...previous }));
       setError(errorMessage(cause));
     } finally {
       setBusy("");
@@ -495,28 +464,6 @@ export default function CrmSequenceEditor({ sequenceId }: { sequenceId: string }
               <span className="mt-0.5 block text-paragraph-xs text-text-sub-600">The AI-drafted reply is held for 15 minutes, then sent on its own. A person can still stop it with Review before sending during the hold.</span>
             </span>
           </label>
-          <div className="text-paragraph-sm">
-            <span className="mb-1.5 block text-label-xs text-text-sub-600">When the follow-ups run out</span>
-            <Select.Root
-              size="small"
-              value={sequence.thenSequenceId ? `seq:${String(sequence.thenSequenceId)}` : sequence.finishAction === "close" ? "close" : "bring_back"}
-              disabled={Boolean(busy) || archived}
-              onValueChange={(value) => void changeFinish(value)}
-            >
-              <Select.Trigger aria-label="When the follow-ups run out" className="w-full sm:max-w-sm">
-                <Select.Value />
-              </Select.Trigger>
-              <Select.Content>
-                <Select.Item value="bring_back">Bring back to me</Select.Item>
-                <Select.Item value="close">Close it (no reply)</Select.Item>
-                <Select.Item value={`seq:${sequenceId}`}>Continue with: This sequence (repeat)</Select.Item>
-                {allSequences
-                  .filter((row) => String(row.id) !== sequenceId && row.status !== "archived")
-                  .map((row) => <Select.Item key={String(row.id)} value={`seq:${String(row.id)}`}>Continue with: {String(row.name ?? "Unnamed sequence")}</Select.Item>)}
-              </Select.Content>
-            </Select.Root>
-            <span className="mt-1.5 block text-paragraph-xs text-text-sub-600">Bring back to me: the lead returns to Action required after the stage&apos;s quiet days. Close it: closed as no reply after those days; it reopens if they ever reply.</span>
-          </div>
           {validationError && <p role="alert" className="text-label-xs text-error-base">{validationError}</p>}
         </FramePanel>
       </Frame>

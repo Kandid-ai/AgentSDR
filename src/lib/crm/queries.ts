@@ -300,9 +300,9 @@ export async function loadLastCalls(personIds: readonly string[]): Promise<Map<s
  * Each record's newest sequence run — the active one, or the sequence an
  * exhausted record finished, which the active-run read cannot supply once the
  * run is completed — with how many follow-ups it has, how many went out (the
- * card's progress dashes), when the last one did, and what happens when the
- * sequence ends. The queue's "why it is here" label and the MCP `followUps`
- * read it.
+ * card's progress dashes) and when the last one did. What happens when
+ * nothing is left is the record's stage's (crm_subcategories.when_quiet). The
+ * queue's "why it is here" label and the MCP `followUps` read it.
  */
 export function newestRunSummaries(recordIds: SQLWrapper | readonly string[]) {
   return db.selectDistinctOn([crmSequenceRuns.crmRecordId], {
@@ -323,9 +323,6 @@ export function newestRunSummaries(recordIds: SQLWrapper | readonly string[]) {
         followUpsLastSentAt: sql<Date | null>`(select max(sent_at_run.updated_at) from crm_sequence_step_runs sent_at_run
           join crm_sequence_steps sent_at_step on sent_at_step.id = sent_at_run.sequence_step_id
           where sent_at_run.sequence_run_id = ${crmSequenceRuns.id} and sent_at_run.status = 'sent' and sent_at_step.step_type = 'follow_up')`,
-        // What happens when the sequence ends (crm_sequences.then_sequence_id / finish_action).
-        thenSequenceName: sql<string | null>`(select then_seq.name from crm_sequences then_seq where then_seq.id = ${crmSequences.thenSequenceId})`,
-        finishAction: sql<string | null>`${sql.raw('"crm_sequences"."finish_action"')}`,
       })
         .from(crmSequenceRuns)
         .innerJoin(crmSequences, eq(crmSequences.id, crmSequenceRuns.sequenceId))
@@ -1117,6 +1114,10 @@ export async function getCrmRecordWorkspace(recordId: string) {
     lastCall,
     /** The pipeline the record is in (record.pipelineId); aiMovesStages false = human-run. */
     pipeline: header.pipeline,
+    /** What the stage does when nothing is left to do (crm_subcategories.when_quiet). */
+    stageQuiet: header.subcategory
+      ? { key: header.subcategory.key, whenQuiet: header.subcategory.whenQuiet, quietAfterDays: header.subcategory.quietAfterDays }
+      : null,
     /** Open tasks, the next due first (CrmRecordTask, pipelineTypes.ts). */
     tasks: openTasks,
     // CrmRecordDealFields (dealFields.ts): values, days in stage and the fields this pipeline shows.

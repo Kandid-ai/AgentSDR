@@ -3,7 +3,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import {
   RiAddLine,
   RiDeleteBinLine,
@@ -51,6 +51,22 @@ type Tab = (typeof TABS)[number];
 function sequenceStatus(sequence: Sequence): Status {
   if (sequence.status === "archived") return "archived";
   return sequence.latestPublishedVersionId ?? sequence.latestPublishedVersion ? "published" : "draft";
+}
+
+/** The sequence library's order: a sequence belongs to the category of the stage(s) it is assigned to. */
+export const SEQUENCE_GROUP_ORDER = ["interested", "not_interested", "other", "customer", "unassigned"] as const;
+export type SequenceGroupKey = (typeof SEQUENCE_GROUP_ORDER)[number];
+export const SEQUENCE_GROUP_LABEL: Record<SequenceGroupKey, string> = {
+  interested: "Interested",
+  not_interested: "Not interested",
+  other: "Other",
+  customer: "Customer",
+  unassigned: "Not assigned",
+};
+
+export function sequenceGroupKey(sequence: Record<string, unknown>): SequenceGroupKey {
+  const keys = asList<string>(sequence.assignedCategoryKeys);
+  return SEQUENCE_GROUP_ORDER.find((group) => group !== "unassigned" && keys.includes(group)) ?? "unassigned";
 }
 
 function categoryLabel(key: string) {
@@ -197,6 +213,9 @@ export default function CrmSequencesClient() {
       return true;
     });
   }, [sequences, tab, search]);
+  const grouped = useMemo(() => SEQUENCE_GROUP_ORDER
+    .map((group) => ({ group, rows: filtered.filter((sequence) => sequenceGroupKey(sequence) === group) }))
+    .filter((entry) => entry.rows.length > 0), [filtered]);
   const open = (id: string) => router.push(`/crm/sequences/${id}`);
 
   return (
@@ -264,18 +283,28 @@ export default function CrmSequencesClient() {
                     </Table.Row>
                   </Table.Header>
                   <Table.Body spacing={4}>
-                    {filtered.map((sequence, index) => (
-                      <SequenceRow
-                        key={String(sequence.id ?? index)}
-                        sequence={sequence}
-                        subcategoryById={subcategoryById}
-                        busy={Boolean(busyKey)}
-                        now={now}
-                        onOpen={open}
-                        onDelete={remove}
-                        onToggleAutoSend={toggleAutoSend}
-                        onToggleAutoSendReply={toggleAutoSendReply}
-                      />
+                    {grouped.map(({ group, rows }) => (
+                      <Fragment key={group}>
+                        <Table.Row>
+                          <Table.Cell colSpan={6} className="px-4 pb-1 pt-3">
+                            <span className="text-label-xs uppercase tracking-wide text-text-sub-600">{SEQUENCE_GROUP_LABEL[group]}</span>
+                            <span className="ml-2 text-paragraph-xs text-text-soft-400">{rows.length}</span>
+                          </Table.Cell>
+                        </Table.Row>
+                        {rows.map((sequence, index) => (
+                          <SequenceRow
+                            key={String(sequence.id ?? index)}
+                            sequence={sequence}
+                            subcategoryById={subcategoryById}
+                            busy={Boolean(busyKey)}
+                            now={now}
+                            onOpen={open}
+                            onDelete={remove}
+                            onToggleAutoSend={toggleAutoSend}
+                            onToggleAutoSendReply={toggleAutoSendReply}
+                          />
+                        ))}
+                      </Fragment>
                     ))}
                   </Table.Body>
                 </Table.Root>

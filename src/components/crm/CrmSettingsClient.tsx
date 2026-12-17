@@ -30,6 +30,7 @@ import { cn } from "@/utils/cn";
 import { useDialogs } from "@/components/DialogProvider";
 import type { CrmPipelinesResponse, CrmPipelineSummary } from "@/lib/crm/pipelineTypes";
 import { PipelineBar, StageAutomationDialog } from "./PipelineSettings";
+import { SEQUENCE_GROUP_LABEL, SEQUENCE_GROUP_ORDER, sequenceGroupKey } from "./CrmSequencesClient";
 import { parseStaleAfterDays, STALE_AFTER_DAYS_MAX } from "@/lib/crm/dealFields";
 import { useMembers, usePipelineCategories } from "./PipelineControls";
 import { BOOKING_LINK_TOKEN, parseBookingUrl } from "@/lib/crm/bookingLinkToken";
@@ -614,10 +615,10 @@ function CategorySection({
               <caption className="sr-only">{CATEGORY_LABELS[category]} subcategories and their sequences</caption>
               <Table.Header>
                 <Table.Row>
-                  <Table.Head scope="col" className="w-[28%] px-4">Subcategory</Table.Head>
-                  <Table.Head scope="col" className="px-4">Classification description</Table.Head>
-                  <Table.Head scope="col" className="w-60 px-4">Sequence</Table.Head>
-                  <Table.Head scope="col" className="w-36 px-4" title="If nothing is planned for a lead and nothing has happened for this many days, it comes back to Action required. Empty = never.">Remind after</Table.Head>
+                  <Table.Head scope="col" className="px-4">Subcategory</Table.Head>
+                  <Table.Head scope="col" className="w-64 px-4">Sequence</Table.Head>
+                  <Table.Head scope="col" className="w-32 px-4" title="If nothing is planned for a lead and nothing has happened for this many days, the Then choice applies. Empty = never.">After</Table.Head>
+                  <Table.Head scope="col" className="w-48 px-4" title="What happens when those quiet days pass.">Then</Table.Head>
                   <Table.Head scope="col" className="w-14 px-4"><span className="sr-only">Actions</span></Table.Head>
                 </Table.Row>
               </Table.Header>
@@ -674,10 +675,11 @@ function SubcategoryRow({
   const archived = item.active === false;
   const sequenceId = String(item.sequenceId ?? item.sequence_id ?? "");
   const stageRank = item.stageRank == null ? null : Number(item.stageRank);
-  const description = classificationDescription(item);
   const name = String(item.name ?? "Unnamed");
   const records = Number(item.activeRecordCount ?? item.recordCount ?? 0);
   const busy = busyKey.endsWith(`:${id}`);
+  const stageKey = String(item.key ?? "");
+  const automatic = stageKey === "out_of_office" || stageKey === "do_not_contact";
 
   return (
     <Table.Row className={cn(busy && "opacity-60")} aria-busy={busy || undefined}>
@@ -690,22 +692,8 @@ function SubcategoryRow({
           {records.toLocaleString("en-US")} active {records === 1 ? "record" : "records"} · {stageRank != null ? `Stage ${stageRank}` : "Not a funnel stage"}
         </p>
         <button type="button" onClick={() => onAutomation(item)} disabled={Boolean(busyKey)} className="mt-1 max-w-full truncate rounded text-paragraph-xs text-primary-base outline-none hover:underline focus-visible:ring-2 focus-visible:ring-primary-base">
-          {handoffLabel ? `Reminder and tasks · hands off to ${handoffLabel}` : "Reminder and tasks"}
+          {handoffLabel ? `Tasks · hands off to ${handoffLabel}` : "Tasks"}
         </button>
-      </Table.Cell>
-      <Table.Cell className="px-4 py-3 align-top">
-        {description ? (
-          <p className="line-clamp-2 text-paragraph-sm text-text-sub-600" title={description}>{description}</p>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onEdit(item)}
-            disabled={Boolean(busyKey)}
-            className="rounded text-paragraph-sm text-text-soft-400 underline decoration-dotted underline-offset-2 outline-none transition hover:text-text-sub-600 focus-visible:ring-2 focus-visible:ring-primary-base"
-          >
-            Add a description so the AI knows when to use it
-          </button>
-        )}
       </Table.Cell>
       <Table.Cell className="px-4 py-3 align-top">
         <SequenceDropdown
@@ -715,9 +703,20 @@ function SubcategoryRow({
           onChange={(value) => void onAssign(item, value)}
         />
       </Table.Cell>
-      <Table.Cell className="px-4 py-3 align-top">
-        <QuietDaysCell item={item} name={name} disabled={archived || Boolean(busyKey)} onSaved={onReload} />
-      </Table.Cell>
+      {automatic ? (
+        <Table.Cell colSpan={2} className="px-4 py-3 align-top">
+          <span className="text-paragraph-sm text-text-soft-400">Handled automatically</span>
+        </Table.Cell>
+      ) : (
+        <>
+          <Table.Cell className="px-4 py-3 align-top">
+            <QuietDaysCell item={item} name={name} disabled={archived || Boolean(busyKey)} onSaved={onReload} />
+          </Table.Cell>
+          <Table.Cell className="px-4 py-3 align-top">
+            <WhenQuietCell item={item} name={name} disabled={archived || Boolean(busyKey)} onSaved={onReload} />
+          </Table.Cell>
+        </>
+      )}
       <Table.Cell className="px-4 py-3 align-top">
         <div className="flex justify-end">
           <Dropdown.Root>
@@ -733,7 +732,7 @@ function SubcategoryRow({
               </Dropdown.Item>
               <Dropdown.Item onSelect={() => onAutomation(item)}>
                 <Dropdown.ItemIcon as={RiRouteLine} />
-                Reminder and tasks…
+                Tasks…
               </Dropdown.Item>
               {/* Archiving is gone, but rows archived before it was removed
                   would otherwise have no way back. */}
@@ -809,6 +808,51 @@ function QuietDaysCell({ item, name, disabled, onSaved }: { item: Category; name
   );
 }
 
+type WhenQuiet = "bring_back" | "close" | "loop";
+const WHEN_QUIET_OPTIONS: { value: WhenQuiet; label: string; dot: string }[] = [
+  { value: "close", label: "Close the lead", dot: "bg-error-base" },
+  { value: "bring_back", label: "Bring back to me", dot: "bg-warning-base" },
+  { value: "loop", label: "Long-term loop", dot: "bg-success-base" },
+];
+
+/** What a stage does once its quiet days pass (crm_subcategories.when_quiet); saves on change. */
+function WhenQuietCell({ item, name, disabled, onSaved }: { item: Category; name: string; disabled: boolean; onSaved: () => void }) {
+  const saved: WhenQuiet = item.whenQuiet === "close" || item.whenQuiet === "loop" ? item.whenQuiet : "bring_back";
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const change = async (value: string) => {
+    if (value === saved) return;
+    setSaving(true);
+    setError("");
+    try {
+      await crmFetch(`/subcategories/${itemId(item)}`, { method: "PATCH", body: JSON.stringify({ whenQuiet: value }) });
+      onSaved();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div>
+      <Select.Root size="xsmall" value={saved} disabled={disabled || saving} onValueChange={(value) => void change(value)}>
+        <Select.Trigger aria-label={`${name}: what happens after the quiet days`} className="w-full"><Select.Value /></Select.Trigger>
+        <Select.Content>
+          {WHEN_QUIET_OPTIONS.map((option) => (
+            <Select.Item key={option.value} value={option.value}>
+              <span className="flex items-center gap-2">
+                <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", option.dot)} />
+                {option.label}
+              </span>
+            </Select.Item>
+          ))}
+        </Select.Content>
+      </Select.Root>
+      {error && <p className="mt-1 text-paragraph-xs text-error-base">{error}</p>}
+    </div>
+  );
+}
+
 function SequenceDropdown({
   value,
   sequences,
@@ -826,29 +870,37 @@ function SequenceDropdown({
     }
     return sequences;
   }, [sequences, value]);
+  const grouped = useMemo(() => SEQUENCE_GROUP_ORDER
+    .map((group) => ({ group, rows: options.filter((sequence) => sequenceGroupKey(sequence) === group) }))
+    .filter((entry) => entry.rows.length > 0), [options]);
 
   return (
     <Select.Root size="xsmall" value={value} disabled={disabled} onValueChange={onChange}>
       <Select.Trigger aria-label="Sequence" className="w-full"><Select.Value /></Select.Trigger>
       <Select.Content>
         <Select.Item value="">No sequence</Select.Item>
-        {options.map((sequence) => {
-          const assignable = sequenceIsAssignable(sequence);
-          const suffix = sequence.status !== "active"
-            ? " — archived"
-            : assignable
-              ? ""
-              : " — publish first";
-          return (
-            <Select.Item
-              key={String(sequence.id)}
-              value={String(sequence.id)}
-              disabled={!assignable && String(sequence.id) !== value}
-            >
-              {String(sequence.name ?? "Unnamed sequence")}{suffix}
-            </Select.Item>
-          );
-        })}
+        {grouped.map(({ group, rows }) => (
+          <Select.Group key={group}>
+            <Select.GroupLabel>{SEQUENCE_GROUP_LABEL[group]}</Select.GroupLabel>
+            {rows.map((sequence) => {
+              const assignable = sequenceIsAssignable(sequence);
+              const suffix = sequence.status !== "active"
+                ? " — archived"
+                : assignable
+                  ? ""
+                  : " — publish first";
+              return (
+                <Select.Item
+                  key={String(sequence.id)}
+                  value={String(sequence.id)}
+                  disabled={!assignable && String(sequence.id) !== value}
+                >
+                  {String(sequence.name ?? "Unnamed sequence")}{suffix}
+                </Select.Item>
+              );
+            })}
+          </Select.Group>
+        ))}
       </Select.Content>
     </Select.Root>
   );

@@ -137,6 +137,14 @@ export const crmSubcategories = pgTable(
      * scripts/add-crm-fallback-stages-and-lead-dates.ts.
      */
     quietAfterDays: integer("quiet_after_days").default(3),
+    /**
+     * What happens once nothing is planned and nothing has happened for
+     * quiet_after_days: 'bring_back' (Action required), 'close' (lost / No
+     * response) or 'loop' (the Long-term loop sequence starts). Ignored for
+     * out_of_office and do_not_contact, which are handled automatically.
+     * scripts/add-crm-stage-when-quiet.ts.
+     */
+    whenQuiet: text("when_quiet").notNull().default("bring_back").$type<"bring_back" | "close" | "loop">(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -148,6 +156,7 @@ export const crmSubcategories = pgTable(
     }).onDelete("restrict"),
     check("crm_subcategories_stale_after_days_chk", sql`${table.staleAfterDays} IS NULL OR ${table.staleAfterDays} > 0`),
     check("crm_subcategories_quiet_after_days_chk", sql`${table.quietAfterDays} IS NULL OR ${table.quietAfterDays} > 0`),
+    check("crm_subcategories_when_quiet_chk", sql`${table.whenQuiet} IN ('bring_back', 'close', 'loop')`),
     foreignKey({
       columns: [table.handoffSubcategoryId],
       foreignColumns: [table.id],
@@ -710,16 +719,16 @@ export const crmSequences = pgTable(
      */
     autoSendReply: boolean("auto_send_reply").notNull().default(false),
     /**
-     * When a run of this sequence finishes its last step with no answer, the
-     * record continues with this sequence (from its first follow-up) instead
-     * of going idle. May name the sequence itself: the long-term loop. Not
-     * versioned. scripts/add-crm-follow-up-system.ts.
+     * RETIRED: no longer set; the stage's when_quiet decides what follows
+     * (crm_subcategories.when_quiet, finishedClose.ts). Was: the sequence the
+     * record continued with when this one ran out.
+     * scripts/add-crm-follow-up-system.ts.
      */
     thenSequenceId: uuid("then_sequence_id").references((): AnyPgColumn => crmSequences.id, { onDelete: "set null" }),
     /**
-     * Only when thenSequenceId is NULL: what happens when the steps run out.
-     * 'bring_back' returns the lead to Action required after the stage's quiet
-     * days; 'close' closes it as no response (src/lib/crm/finishedClose.ts).
+     * RETIRED: no longer set; the stage's when_quiet decides what happens
+     * when nothing is left to do (crm_subcategories.when_quiet,
+     * src/lib/crm/finishedClose.ts).
      */
     finishAction: text("finish_action").notNull().default("bring_back").$type<"bring_back" | "close">(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

@@ -1,35 +1,50 @@
 /**
- * Pure statement of the rule finishedClose.ts runs in SQL: should a record be
- * closed because its follow-ups ran out on a sequence set to "Close it"?
+ * Pure statement of the rule finishedClose.ts runs in SQL: a lead with nothing
+ * left to do (nothing planned, nothing happened for its stage's quiet days,
+ * and WE wrote last) is closed or put on the Long-term loop, as its stage's
+ * `when_quiet` says. 'bring_back' is not this job's: those leads are in
+ * Action required (actionGroups.server.ts crmNoReplyNeedsNextStepSql).
  */
-export const FINISHED_CLOSE_DEFAULT_QUIET_DAYS = 3;
-
-export type FinishedCloseFacts = {
+export type NothingLeftFacts = {
   workflowState: string;
   nextActionAt: Date | null;
   hasActiveRun: boolean;
   hasOpenTask: boolean;
   hasOpenDraft: boolean;
   hasOpenMeeting: boolean;
-  newestRunStatus: string | null;
-  thenSequenceId: string | null;
-  finishAction: string | null;
+  stageKey: string | null;
+  whenQuiet: string | null;
+  /** The stage's quiet days; null = the stage never acts. */
+  quietAfterDays: number | null;
   lastInboundAt: Date | null;
   lastOutboundAt: Date | null;
-  /** The stage's reminder days; undefined (no stage) or null (reminder off) close after 3 days. */
-  quietAfterDays: number | null | undefined;
+  stageEnteredAt: Date | null;
+  lastCallAt: Date | null;
+  doNotContact: boolean;
+  newestClassificationOutOfOffice: boolean;
+  hasCategory: boolean;
 };
 
-export function shouldCloseFinishedRecord(facts: FinishedCloseFacts, now: Date): boolean {
-  if (facts.workflowState !== "idle" && facts.workflowState !== "waiting") return false;
-  if (facts.nextActionAt) return false;
-  if (facts.hasActiveRun || facts.hasOpenTask || facts.hasOpenDraft || facts.hasOpenMeeting) return false;
-  if (facts.newestRunStatus !== "completed") return false;
-  if (facts.thenSequenceId) return false;
-  if (facts.finishAction !== "close") return false;
-  if (!facts.lastOutboundAt) return false;
-  if (facts.lastInboundAt && facts.lastInboundAt >= facts.lastOutboundAt) return false;
-  // A stage with its reminder off (Left Company, Not a Fit) still closes, after the default days.
-  const days = facts.quietAfterDays ?? FINISHED_CLOSE_DEFAULT_QUIET_DAYS;
-  return facts.lastOutboundAt.getTime() <= now.getTime() - days * 86_400_000;
+export type NothingLeftAction = "close" | "loop";
+
+export function nothingLeftAction(facts: NothingLeftFacts, now: Date): NothingLeftAction | null {
+  if (facts.whenQuiet !== "close" && facts.whenQuiet !== "loop") return null;
+  if (facts.quietAfterDays === null || facts.quietAfterDays <= 0) return null;
+  if (facts.stageKey === "out_of_office" || facts.stageKey === "do_not_contact") return null;
+  if (!facts.hasCategory || facts.doNotContact || facts.newestClassificationOutOfOffice) return null;
+  if (facts.workflowState !== "idle" && facts.workflowState !== "waiting") return null;
+  if (facts.nextActionAt) return null;
+  if (facts.hasActiveRun || facts.hasOpenTask || facts.hasOpenDraft || facts.hasOpenMeeting) return null;
+  // They wrote last (a reply nobody answered): it comes back to a person, never closed or looped.
+  if (!facts.lastOutboundAt) return null;
+  if (facts.lastInboundAt && facts.lastInboundAt >= facts.lastOutboundAt) return null;
+  const since = Math.max(
+    facts.lastOutboundAt.getTime(),
+    facts.lastInboundAt?.getTime() ?? -Infinity,
+    facts.stageEnteredAt?.getTime() ?? -Infinity,
+  );
+  const cutoff = now.getTime() - facts.quietAfterDays * 86_400_000;
+  if (since > cutoff) return null;
+  if (facts.lastCallAt && facts.lastCallAt.getTime() > cutoff) return null;
+  return facts.whenQuiet;
 }

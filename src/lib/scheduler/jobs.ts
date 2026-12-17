@@ -64,7 +64,7 @@ export async function startPlatformJob(name: PlatformJobName): Promise<StartedJo
       const summary = await runDueFollowUpDrafts();
       return { body: { ok: true, summary }, done: finished };
     }
-    case "crm-close-finished": {
+    case "crm-nothing-left": {
       const summary = await closeFinishedQuietRecords();
       return { body: { ok: true, summary }, done: finished };
     }

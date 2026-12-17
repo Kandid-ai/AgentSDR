@@ -604,9 +604,43 @@ async function startThenSequenceInTransaction(
   const [finished] = await tx.select({ thenSequenceId: crmSequences.thenSequenceId }).from(crmSequences)
     .where(and(inOrg(crmSequences), eq(crmSequences.id, input.sequenceId))).limit(1);
   if (!finished?.thenSequenceId) return null;
+  const started = await startSequenceFollowUpsInTransaction(tx, {
+    recordId: record.id,
+    sequenceId: finished.thenSequenceId,
+    conversationId: input.conversationId,
+  });
+  if (!started) return null;
+  await appendCrmEvent(tx, {
+    personId: record.personId,
+    crmRecordId: record.id,
+    pipelineId: record.pipelineId,
+    eventType: "sequence.chained",
+    actorType: "system",
+    fromData: { sequenceId: input.sequenceId, sequenceRunId: input.completedRunId ?? null },
+    toData: { sequenceId: started.run.sequenceId, sequenceRunId: started.run.id, nextActionAt: started.nextActionAt.toISOString() },
+    contextVersion: record.contextVersion,
+  });
+  return started;
+}
+
+/**
+ * Start `sequenceId` for the record from its first follow-up (the reply step
+ * is taken as handled), each step waiting its delay from now. Returns the
+ * new run and when its first step is due, or null when nothing can start: the
+ * record is closed, paused or Do Not Contact, has no reply to anchor on, the
+ * sequence is archived / unpublished, or it has no follow-up that can run (a
+ * self-loop must not spin). The caller writes the record's workflow state.
+ */
+export async function startSequenceFollowUpsInTransaction(
+  tx: CrmTransaction,
+  input: { recordId: string; sequenceId: string; conversationId: string },
+): Promise<{ run: CrmSequenceRun; nextActionAt: Date } | null> {
+  const record = await lockCrmRecord(tx, input.recordId);
+  if (record.workflowState === "closed" || record.workflowState === "paused") return null;
+  if (!record.latestInboundMessageId || !record.subcategoryId || !record.categoryKey) return null;
   const [next] = await tx.select({ id: crmSequences.id, status: crmSequences.status, versionId: crmSequences.latestPublishedVersionId })
     .from(crmSequences)
-    .where(and(inOrg(crmSequences), eq(crmSequences.id, finished.thenSequenceId))).limit(1);
+    .where(and(inOrg(crmSequences), eq(crmSequences.id, input.sequenceId))).limit(1);
   if (!next || next.status !== "active" || !next.versionId) return null;
   if (await isPersonDoNotContact(tx, record.personId)) return null;
   const [conversation] = await tx.select({ id: crmConversations.id, status: crmConversations.status }).from(crmConversations)
@@ -624,20 +658,7 @@ async function startThenSequenceInTransaction(
     actorType: "ai",
   });
   const first = started?.stepRuns[0];
-  // A sequence with no follow-ups, or whose only ones are reminders with no
-  // meeting: the new run (if any) is already over, and nothing chains from
-  // it here — a self-loop must not spin.
   if (!started || !first) return null;
-  await appendCrmEvent(tx, {
-    personId: record.personId,
-    crmRecordId: record.id,
-    pipelineId: record.pipelineId,
-    eventType: "sequence.chained",
-    actorType: "system",
-    fromData: { sequenceId: input.sequenceId, sequenceRunId: input.completedRunId ?? null },
-    toData: { sequenceId: next.id, sequenceRunId: started.run.id, nextActionAt: first.dueAt.toISOString() },
-    contextVersion: record.contextVersion,
-  });
   return { run: started.run, nextActionAt: first.dueAt };
 }
 
@@ -1280,12 +1301,21 @@ export async function listSequences(input: { includeArchived?: boolean }) {
   ]);
   const versionNumber = new Map(versions.map((row) => [row.id, row.version]));
   const stepCount = new Map(stepCounts.map((row) => [row.sequenceVersionId, Number(row.steps)]));
+  const assignedIds = [...new Set(assignments.map((assignment) => assignment.subcategoryId))];
+  const categoryRows = assignedIds.length
+    ? await db.select({ id: crmSubcategories.id, categoryKey: crmSubcategories.categoryKey }).from(crmSubcategories)
+      .where(inArray(crmSubcategories.id, assignedIds))
+    : [];
+  const categoryOfSubcategory = new Map(categoryRows.map((row) => [row.id, row.categoryKey]));
   return sequences.map((sequence) => ({
     ...sequence,
     draftVersion: versionNumber.get(sequence.draftVersionId) ?? null,
     latestPublishedVersion: sequence.latestPublishedVersionId ? versionNumber.get(sequence.latestPublishedVersionId) ?? null : null,
     draftStepCount: stepCount.get(sequence.draftVersionId) ?? 0,
     assignedSubcategoryIds: assignments.filter((assignment) => assignment.sequenceId === sequence.id).map((assignment) => assignment.subcategoryId),
+    assignedCategoryKeys: [...new Set(assignments
+      .filter((assignment) => assignment.sequenceId === sequence.id)
+      .flatMap((assignment) => categoryOfSubcategory.get(assignment.subcategoryId) ?? []))],
   }));
 }
 

@@ -315,7 +315,11 @@ export type UpdateSubcategoryInput = {
   staleAfterDays?: number | null;
   /** "Bring back after N quiet days" (1–365); null = never. actionGroups.server.ts crmNoReplyNeedsNextStepSql. */
   quietAfterDays?: number | null;
+  /** What happens when the quiet days pass: close the lead, bring it back to Action required, or the Long-term loop. */
+  whenQuiet?: "bring_back" | "close" | "loop";
 };
+
+const WHEN_QUIET_VALUES = ["bring_back", "close", "loop"] as const;
 
 export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryInput {
   assertObject(value);
@@ -330,6 +334,7 @@ export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryIn
     "handoffSubcategoryId",
     "staleAfterDays",
     "quietAfterDays",
+    "whenQuiet",
   ]);
   const parsed: UpdateSubcategoryInput = {};
   if (value.name !== undefined) parsed.name = parseRequiredText(value.name, "name", 120);
@@ -353,6 +358,11 @@ export function parseUpdateSubcategoryInput(value: unknown): UpdateSubcategoryIn
     const quiet = parseStaleAfterDays(value.quietAfterDays);
     if (!quiet.ok) throw new CrmConfigurationValidationError(quiet.error.replace("staleAfterDays", "quietAfterDays"));
     parsed.quietAfterDays = quiet.value;
+  }
+  if (value.whenQuiet !== undefined) {
+    const whenQuiet = WHEN_QUIET_VALUES.find((option) => option === value.whenQuiet);
+    if (!whenQuiet) throw new CrmConfigurationValidationError("whenQuiet must be bring_back, close or loop");
+    parsed.whenQuiet = whenQuiet;
   }
   if (Object.keys(parsed).length === 0) {
     throw new CrmConfigurationValidationError("At least one editable field is required");

@@ -15,7 +15,6 @@ import { cn } from "@/utils/cn";
 import type { CrmMember, CrmPipelineSummary, CrmStageTask, CrmUpdatePipelineRequest } from "@/lib/crm/pipelineTypes";
 import { asList, asObject, crmFetch, errorMessage } from "./crm-utils";
 import { memberName } from "./PipelineControls";
-import { parseStaleAfterDays, STALE_AFTER_DAYS_MAX } from "@/lib/crm/dealFields";
 
 type Data = Record<string, unknown>;
 
@@ -177,7 +176,7 @@ function StageTaskRow({ task, onChanged, onError }: { task: CrmStageTask; onChan
  * on arrival, and the tasks it creates for the record (each due N days or
  * hours after the lead enters). Edits save as they are made.
  */
-export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onClose, onChanged }: {
+export function StageAutomationDialog({ stage, onClose }: {
   stage: Data;
   pipelines: CrmPipelineSummary[];
   currentPipelineId: string;
@@ -188,9 +187,6 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
   const stageId = String(stage.id);
   const [tasks, setTasks] = useState<CrmStageTask[] | null>(null);
   const [error, setError] = useState("");
-  const savedQuiet = typeof stage.quietAfterDays === "number" ? stage.quietAfterDays : null;
-  const [quiet, setQuiet] = useState(savedQuiet === null ? "" : String(savedQuiet));
-  const [quietSaved, setQuietSaved] = useState<number | null>(savedQuiet);
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState("1");
@@ -202,16 +198,6 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
   }, [stageId]);
   useEffect(() => { void loadTasks(); }, [loadTasks]);
 
-  const quietParsed = quiet.trim() === "" ? ({ ok: true, value: null } as const) : parseStaleAfterDays(Number(quiet));
-  const saveQuiet = async () => {
-    if (!quietParsed.ok || quietParsed.value === quietSaved) return;
-    setError("");
-    try {
-      await crmFetch(`/subcategories/${stageId}`, { method: "PATCH", body: JSON.stringify({ quietAfterDays: quietParsed.value }) });
-      setQuietSaved(quietParsed.value);
-      await onChanged();
-    } catch (cause) { setError(errorMessage(cause)); }
-  };
   const minutes = Math.round(Number(amount) * UNIT_MINUTES[unit]);
   const canAdd = title.trim().length > 0 && amount.trim() !== "" && Number.isFinite(minutes) && minutes >= 0 && !busy;
   const add = async () => {
@@ -228,25 +214,12 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
   return <Modal.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
     <Modal.Content size="max-w-xl">
       <Modal.Header icon={RiRouteLine}>
-        <Modal.Title>{String(stage.name ?? "Stage")}: reminder and tasks</Modal.Title>
-        <Modal.Description>What happens when a lead reaches this stage.</Modal.Description>
+        <Modal.Title>{String(stage.name ?? "Stage")}: tasks</Modal.Title>
+        <Modal.Description>Tasks created for the lead&apos;s owner when it enters this stage.</Modal.Description>
       </Modal.Header>
       <Modal.Body className="space-y-5">
 
-        <div className="space-y-1.5">
-          <p className="text-label-sm text-text-strong-950">Remind me after</p>
-          <div className="flex items-center gap-2">
-            <Input.Root size="xsmall" className="w-20" hasError={!quietParsed.ok}>
-              <Input.Wrapper><Input.Input type="number" min={1} max={STALE_AFTER_DAYS_MAX} step={1} value={quiet} placeholder="Off" aria-label="Remind me after days" onChange={(event) => setQuiet(event.target.value)} onBlur={() => void saveQuiet()} /></Input.Wrapper>
-            </Input.Root>
-            <span className="text-paragraph-sm text-text-sub-600">days</span>
-          </div>
-          <p className={cn("text-paragraph-xs", quietParsed.ok ? "text-text-sub-600" : "text-error-base")}>{quietParsed.ok ? "If nothing is planned for the lead (no follow-up, task or meeting) and nothing has happened for this many days, it comes back to Action required. Empty = never." : quietParsed.error.replace("staleAfterDays", "Days")}</p>
-        </div>
-
         <div className="space-y-2">
-          <p className="text-label-sm text-text-strong-950">Tasks</p>
-          <p className="text-paragraph-xs text-text-sub-600">Created for the lead&apos;s owner when it enters this stage.</p>
           {tasks === null ? <p className="text-paragraph-sm text-text-sub-600">Loading…</p>
             : tasks.length === 0 ? <p className="text-paragraph-sm text-text-soft-400">No tasks yet.</p>
             : <ul className="space-y-2">{tasks.map((task) => <StageTaskRow key={task.id} task={task} onChanged={loadTasks} onError={setError} />)}</ul>}

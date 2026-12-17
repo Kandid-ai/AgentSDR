@@ -315,13 +315,10 @@ export async function seedFollowUpTemplateInTransaction(
       }
     }
   }
-  for (const sequence of plan.toCreate) {
-    if (!sequence.then) continue;
-    const target = sequenceIds.get(sequence.then);
-    if (!target) continue;
-    await tx.update(crmSequences).set({ thenSequenceId: target })
-      .where(and(inOrg(crmSequences), eq(crmSequences.id, sequenceIds.get(sequence.key)!)));
-  }
+  // A sequence that continues into the Long-term loop no longer chains
+  // itself: its stages say "then: Long-term loop" (crm_subcategories.when_quiet),
+  // which starts the loop once nothing has happened for the stage's days.
+  const continuesIntoLoop = new Set(plan.toCreate.filter((sequence) => sequence.then).map((sequence) => sequence.key));
 
   const report: SeedReport = {
     createdSequences: plan.toCreate.map((sequence) => sequence.key),
@@ -338,6 +335,10 @@ export async function seedFollowUpTemplateInTransaction(
     await tx.insert(crmSubcategorySequenceAssignments)
       .values({ subcategoryId: entry.subcategoryId, sequenceId: sequenceIds.get(entry.sequenceKey)! })
       .onConflictDoNothing();
+    if (continuesIntoLoop.has(entry.sequenceKey)) {
+      await tx.update(crmSubcategories).set({ whenQuiet: "loop", updatedAt: new Date() })
+        .where(eq(crmSubcategories.id, entry.subcategoryId));
+    }
     report.assigned.push({ sequenceKey: entry.sequenceKey, subcategoryKey: entry.subcategoryKey });
   }
   return report;

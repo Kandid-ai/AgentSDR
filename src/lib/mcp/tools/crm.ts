@@ -139,8 +139,18 @@ const PIPELINE_STAGE_KEYS = ["needs_action", "waiting", "exhausted"] as const;
 type RunSummary = Awaited<ReturnType<typeof newestRunSummaries>>[number];
 
 /** Where a lead stands in its follow-ups, from its newest sequence run (null = it never had one). */
-function followUpsFact(run: RunSummary | null | undefined) {
-  if (!run) return { sequence: null, sent: 0, total: 0, lastSentAt: null, state: "none" as const, whenFinished: null };
+type StageQuiet = { key: string; whenQuiet: string; quietAfterDays: number | null } | null | undefined;
+
+/** What happens when nothing is left to do: the record's STAGE decides (loop / close / bring_back after N days; automatic for out of office and do not contact). */
+function whenFinishedFact(stage: StageQuiet) {
+  if (!stage) return null;
+  if (stage.key === "out_of_office" || stage.key === "do_not_contact") return { action: "automatic" as const, afterDays: null };
+  const action = stage.whenQuiet === "loop" || stage.whenQuiet === "close" ? stage.whenQuiet : ("bring_back" as const);
+  return { action, afterDays: stage.quietAfterDays };
+}
+
+function followUpsFact(run: RunSummary | null | undefined, stage?: StageQuiet) {
+  if (!run) return { sequence: null, sent: 0, total: 0, lastSentAt: null, state: "none" as const, whenFinished: whenFinishedFact(stage) };
   const state = run.status === "active" || run.status === "paused" ? ("running" as const) : run.status === "completed" ? ("finished" as const) : ("none" as const);
   return {
     sequence: run.sequenceName,
@@ -148,7 +158,7 @@ function followUpsFact(run: RunSummary | null | undefined) {
     total: Number(run.followUpsTotal),
     lastSentAt: run.followUpsLastSentAt ? new Date(run.followUpsLastSentAt).toISOString() : null,
     state,
-    whenFinished: run.thenSequenceName ? `loop: ${run.thenSequenceName}` : run.finishAction === "close" ? ("close" as const) : ("bring_back" as const),
+    whenFinished: whenFinishedFact(stage),
   };
 }
 
@@ -163,7 +173,7 @@ function shapeAction(row: ActionRow, detailed: boolean, baseUrl: string, view: L
     action: row.actionType,
     // Why a lead is in next_step, in plain words ("All 3 follow-ups sent · last on 12 Dec · no reply").
     whyInQueue: row.group === "next_step" ? row.actionType : null,
-    followUps: followUpsFact(row.lastRun),
+    followUps: followUpsFact(row.lastRun, row.subcategory),
     person: {
       id: row.person.id,
       name: personName(row.person),
@@ -456,7 +466,7 @@ function registerAllCrmTools(server: McpServer) {
           contextVersion: workspace.contextVersion,
           url: recordUrl(baseUrl, workspace.id),
           workflowState: workspace.workflowState,
-          followUps: followUpsFact(newestRun),
+          followUps: followUpsFact(newestRun, workspace.stageQuiet),
           closeOutcome: workspace.closeOutcome ?? null,
           closedReason: workspace.closedReason ?? null,
           pipeline: { id: workspace.pipeline.id, name: workspace.pipeline.name, aiMovesStages: workspace.pipeline.aiMovesStages },

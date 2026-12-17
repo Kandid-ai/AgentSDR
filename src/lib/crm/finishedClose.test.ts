@@ -1,41 +1,52 @@
 import { describe, expect, test } from "bun:test";
-import { shouldCloseFinishedRecord, type FinishedCloseFacts } from "./finishedCloseRules";
+import { nothingLeftAction, type NothingLeftFacts } from "./finishedCloseRules";
 
 const now = new Date("2026-12-20T12:00:00Z");
-const base: FinishedCloseFacts = {
+const base: NothingLeftFacts = {
   workflowState: "idle",
   nextActionAt: null,
   hasActiveRun: false,
   hasOpenTask: false,
   hasOpenDraft: false,
   hasOpenMeeting: false,
-  newestRunStatus: "completed",
-  thenSequenceId: null,
-  finishAction: "close",
+  stageKey: "interested_other",
+  whenQuiet: "close",
+  quietAfterDays: 3,
   lastInboundAt: new Date("2026-12-01T00:00:00Z"),
   lastOutboundAt: new Date("2026-12-10T00:00:00Z"),
-  quietAfterDays: 3,
+  stageEnteredAt: new Date("2026-12-02T00:00:00Z"),
+  lastCallAt: null,
+  doNotContact: false,
+  newestClassificationOutOfOffice: false,
+  hasCategory: true,
 };
+const act = (patch: Partial<NothingLeftFacts>) => nothingLeftAction({ ...base, ...patch }, now);
 
-describe("shouldCloseFinishedRecord", () => {
-  test("closes a quiet finished lead", () => expect(shouldCloseFinishedRecord(base, now)).toBe(true));
-  test("waits for the quiet days", () =>
-    expect(shouldCloseFinishedRecord({ ...base, lastOutboundAt: new Date("2026-12-19T00:00:00Z") }, now)).toBe(false));
-  test("no stage, or a stage with its reminder off, uses 3 days", () => {
-    expect(shouldCloseFinishedRecord({ ...base, quietAfterDays: undefined, lastOutboundAt: new Date("2026-12-16T00:00:00Z") }, now)).toBe(true);
-    expect(shouldCloseFinishedRecord({ ...base, quietAfterDays: null, lastOutboundAt: new Date("2026-12-16T00:00:00Z") }, now)).toBe(true);
+describe("nothingLeftAction", () => {
+  test("close and loop follow the stage", () => {
+    expect(act({})).toBe("close");
+    expect(act({ whenQuiet: "loop" })).toBe("loop");
   });
-  test("a reply after our message blocks it", () =>
-    expect(shouldCloseFinishedRecord({ ...base, lastInboundAt: new Date("2026-12-11T00:00:00Z") }, now)).toBe(false));
-  test("continue wins over close", () =>
-    expect(shouldCloseFinishedRecord({ ...base, thenSequenceId: "x" }, now)).toBe(false));
-  test("only 'close' and a completed newest run", () => {
-    expect(shouldCloseFinishedRecord({ ...base, finishAction: "bring_back" }, now)).toBe(false);
-    expect(shouldCloseFinishedRecord({ ...base, newestRunStatus: "cancelled" }, now)).toBe(false);
+  test("bring_back is not this job's", () => expect(act({ whenQuiet: "bring_back" })).toBeNull());
+  test("waits for the quiet days after the newest thing that happened", () => {
+    expect(act({ lastOutboundAt: new Date("2026-12-19T00:00:00Z") })).toBeNull();
+    expect(act({ stageEnteredAt: new Date("2026-12-19T00:00:00Z") })).toBeNull();
+    expect(act({ lastCallAt: new Date("2026-12-19T00:00:00Z") })).toBeNull();
+  });
+  test("a stage with no quiet days never acts", () => expect(act({ quietAfterDays: null })).toBeNull());
+  test("a reply nobody answered is never closed or looped", () => {
+    expect(act({ lastInboundAt: new Date("2026-12-11T00:00:00Z") })).toBeNull();
+    expect(act({ lastOutboundAt: null })).toBeNull();
+  });
+  test("out of office and do not contact are handled elsewhere", () => {
+    expect(act({ stageKey: "out_of_office" })).toBeNull();
+    expect(act({ stageKey: "do_not_contact" })).toBeNull();
+    expect(act({ doNotContact: true })).toBeNull();
+    expect(act({ newestClassificationOutOfOffice: true })).toBeNull();
   });
   test("anything open or scheduled blocks it", () => {
-    for (const patch of [{ hasActiveRun: true }, { hasOpenTask: true }, { hasOpenDraft: true }, { hasOpenMeeting: true }, { nextActionAt: now }, { workflowState: "closed" }]) {
-      expect(shouldCloseFinishedRecord({ ...base, ...patch }, now)).toBe(false);
+    for (const patch of [{ hasActiveRun: true }, { hasOpenTask: true }, { hasOpenDraft: true }, { hasOpenMeeting: true }, { nextActionAt: now }, { workflowState: "closed" }, { hasCategory: false }]) {
+      expect(act(patch)).toBeNull();
     }
   });
 });

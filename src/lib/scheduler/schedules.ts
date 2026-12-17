@@ -21,7 +21,7 @@ export type PlatformJobName =
   | "linkedin-replay-webhooks"
   | "crm-auto-follow-ups"
   | "crm-due-follow-up-drafts"
-  | "crm-close-finished"
+  | "crm-nothing-left"
   | "meeting-sync"
   | "history-prune";
 
@@ -79,10 +79,10 @@ export const PLATFORM_JOBS: readonly PlatformJob[] = [
   },
   {
     // PAUSE_CRM_AUTOCLOSE stops it (src/lib/crm/finishedClose.ts).
-    name: "crm-close-finished",
+    name: "crm-nothing-left",
     schedule: everyMinutes(15),
     enabled: true,
-    description: "Close leads whose follow-ups ran out on a sequence set to Close it, once they have gone quiet",
+    description: "Leads with nothing left to do: close them or start the Long-term loop, as their stage says",
   },
   {
     // Every active Google Calendar connection in every organization
