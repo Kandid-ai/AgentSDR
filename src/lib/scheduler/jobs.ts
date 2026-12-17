@@ -10,6 +10,7 @@ import { startTrackedJob } from "@/lib/linkedin/jobTracker";
 import { jobRuns } from "@/lib/linkedin/schema";
 import { runCrmAutoFollowUps } from "@/lib/crm/autoFollowUps";
 import { runDueFollowUpDrafts } from "@/lib/crm/dueFollowUpDrafts";
+import { closeFinishedQuietRecords } from "@/lib/crm/finishedClose";
 import { runMeetingSync } from "@/lib/meetings/calendarSync";
 import { pruneClaims } from "./claims";
 import type { PlatformJobName } from "./schedules";
@@ -61,6 +62,10 @@ export async function startPlatformJob(name: PlatformJobName): Promise<StartedJo
     }
     case "crm-due-follow-up-drafts": {
       const summary = await runDueFollowUpDrafts();
+      return { body: { ok: true, summary }, done: finished };
+    }
+    case "crm-close-finished": {
+      const summary = await closeFinishedQuietRecords();
       return { body: { ok: true, summary }, done: finished };
     }
     case "meeting-sync": {

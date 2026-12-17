@@ -1302,6 +1302,8 @@ export async function getSequence(id: string) {
   return { ...sequence, versions, draftSteps, assignments };
 }
 
+export type CrmSequenceFinishAction = "bring_back" | "close";
+
 export type SequenceUpdateInput = {
   name?: string;
   description?: string | null;
@@ -1311,12 +1313,14 @@ export type SequenceUpdateInput = {
   autoSendReply?: boolean;
   /** What a finished run continues with (itself allowed); null stops. Not versioned. */
   thenSequenceId?: string | null;
+  /** With no thenSequenceId: bring the lead back to Action required, or close it. Ignored when a sequence continues. */
+  finishAction?: CrmSequenceFinishAction;
   steps?: SequenceStepInput[];
 };
 
 export function parseUpdateSequenceInput(value: unknown): SequenceUpdateInput {
   assertObject(value);
-  assertExactKeys(value, ["name", "description", "status", "autoSendFollowUps", "autoSendReply", "thenSequenceId", "steps"]);
+  assertExactKeys(value, ["name", "description", "status", "autoSendFollowUps", "autoSendReply", "thenSequenceId", "finishAction", "steps"]);
   const parsed: SequenceUpdateInput = {};
   if (value.name !== undefined) parsed.name = parseRequiredText(value.name, "name", 160);
   if (value.autoSendFollowUps !== undefined) {
@@ -1333,6 +1337,12 @@ export function parseUpdateSequenceInput(value: unknown): SequenceUpdateInput {
   }
   if (value.thenSequenceId !== undefined) {
     parsed.thenSequenceId = value.thenSequenceId === null ? null : parseUuid(value.thenSequenceId, "thenSequenceId");
+  }
+  if (value.finishAction !== undefined) {
+    if (value.finishAction !== "bring_back" && value.finishAction !== "close") {
+      throw new CrmConfigurationValidationError("finishAction must be bring_back or close");
+    }
+    parsed.finishAction = value.finishAction;
   }
   if (value.description !== undefined) parsed.description = parseOptionalText(value.description, "description", 4_000) ?? null;
   if (value.status !== undefined) parsed.status = configStatus(value.status);

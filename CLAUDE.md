@@ -333,13 +333,29 @@ else the category's only stage), resolved in `setRecordClassificationInTransacti
 and its entry points; an explicit stop lands in `do_not_contact`. The date a
 reply names ("mid next week") is kept as `crm_classifications.suggested_next_action_at`
 and becomes the next action when we answer (`send.ts`, `leadNamedFollowUp.ts`;
-a sooner follow-up moves to it; out-of-office keeps its own flow). A record
-of an AI-run pipeline we wrote to last, with nothing scheduled, returns to
-Action required ("No reply in N days: pick a next step", group `next_step`,
-`crmNoReplyNeedsNextStepSql`) after its stage's `crm_subcategories.quiet_after_days`
-(default 3, NULL = never; off for Out of Office, Do Not Contact, Not a Fit,
-Left Company; set in the stage's settings dialog). Migration:
-`scripts/add-crm-fallback-stages-and-lead-dates.ts`.
+a sooner follow-up moves to it; out-of-office keeps its own flow).
+
+**One reminder rule** (replaced "Flag as stuck" and the human-run "Add a
+next step", Dec 2026): a record in any pipeline comes back to Action
+required (group `next_step`, `crmNoReplyNeedsNextStepSql`) when nothing is
+planned (no due date, task, open draft, active run, upcoming meeting) and
+nothing has happened (our message, their reply, a stage change) for its
+stage's `crm_subcategories.quiet_after_days` ("Remind me after", editable in
+the stage list; NULL = never; off for Out of Office, Do Not Contact, Not a
+Fit, Left Company). The row says why in plain words (`nextStepWhyLabel`:
+"All N follow-ups sent · last on …", "They replied on … · nobody answered",
+"No follow-ups for this stage", "Nothing for N days in …"); MCP list items
+carry `followUps` and `whyInQueue`. When a sequence's follow-ups run out it
+continues with `then_sequence_id` (the Long-term loop), else
+`crm_sequences.finish_action`: `bring_back` (the rule above) or `close` —
+the job `crm-close-finished` (every 15 min, production only,
+`PAUSE_CRM_AUTOCLOSE`) closes such a lead as lost / "No response" once quiet
+(the stage's days, 3 when off), with a `record.auto_closed` event. The MCP
+cannot close an Interested lead. `crm_subcategories.stale_after_days` is no
+longer set (always NULL); hand-offs keep working but are no longer edited in
+the stage dialog. Migrations: `scripts/add-crm-fallback-stages-and-lead-dates.ts`,
+`scripts/add-crm-sequence-finish-action.ts`; `scripts/start-missed-then-sequences.ts`
+started the loop for leads that finished before their "then" existed.
 
 **Meetings** (`src/lib/crm/meetings.ts`, table `crm_meetings`). A draft may
 carry `{{booking_link}}`; `sendDraft` replaces it with the record's own

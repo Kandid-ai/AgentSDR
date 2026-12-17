@@ -35,7 +35,7 @@ import { getSubcategory } from "@/lib/crm/categories";
 import { followUpDateError, MAX_FOLLOW_UP_DAYS } from "@/lib/crm/followUpDate";
 import { FOLLOW_UP_NOTE_MAX, FOLLOW_UP_NOTE_MIN } from "@/lib/crm/followUpNote";
 import { clearPersonDoNotContact, setPersonDoNotContact } from "@/lib/crm/policies";
-import { countCrmActionGroups, getCrmRecordWorkspace, listCrmActions } from "@/lib/crm/queries";
+import { countCrmActionGroups, getCrmRecordWorkspace, listCrmActions, newestRunSummaries } from "@/lib/crm/queries";
 import { crmDrafts, crmRecords, crmSequenceSteps } from "@/lib/crm/schema";
 import { sendDraft } from "@/lib/crm/send";
 import { snoozeSequence } from "@/lib/crm/sequences";
@@ -136,6 +136,22 @@ const LIST_VIEWS = ["action_required", "open", "closed"] as const;
 type ListView = (typeof LIST_VIEWS)[number];
 const PIPELINE_STAGE_KEYS = ["needs_action", "waiting", "exhausted"] as const;
 
+type RunSummary = Awaited<ReturnType<typeof newestRunSummaries>>[number];
+
+/** Where a lead stands in its follow-ups, from its newest sequence run (null = it never had one). */
+function followUpsFact(run: RunSummary | null | undefined) {
+  if (!run) return { sequence: null, sent: 0, total: 0, lastSentAt: null, state: "none" as const, whenFinished: null };
+  const state = run.status === "active" || run.status === "paused" ? ("running" as const) : run.status === "completed" ? ("finished" as const) : ("none" as const);
+  return {
+    sequence: run.sequenceName,
+    sent: Number(run.followUpsSent),
+    total: Number(run.followUpsTotal),
+    lastSentAt: run.followUpsLastSentAt ? new Date(run.followUpsLastSentAt).toISOString() : null,
+    state,
+    whenFinished: run.thenSequenceName ? `loop: ${run.thenSequenceName}` : run.finishAction === "close" ? ("close" as const) : ("bring_back" as const),
+  };
+}
+
 function shapeAction(row: ActionRow, detailed: boolean, baseUrl: string, view: ListView) {
   const draft = row.draft;
   const run = row.activeRun;
@@ -145,6 +161,9 @@ function shapeAction(row: ActionRow, detailed: boolean, baseUrl: string, view: L
     contextVersion: row.record.contextVersion,
     url: recordUrl(baseUrl, row.recordId),
     action: row.actionType,
+    // Why a lead is in next_step, in plain words ("All 3 follow-ups sent · last on 12 Dec · no reply").
+    whyInQueue: row.group === "next_step" ? row.actionType : null,
+    followUps: followUpsFact(row.lastRun),
     person: {
       id: row.person.id,
       name: personName(row.person),
@@ -331,7 +350,7 @@ function registerAllCrmTools(server: McpServer) {
         "`view`: `action_required` (default) is the queue of leads waiting on the team; `open` is every open lead, including those waiting on the lead's reply or a scheduled follow-up and those whose follow-ups have all gone out (`pipelineStage`); `closed` is closed records. For \"show me the interested leads\" or to find a person, use `open`; if `search` finds nothing there, try `closed`.",
         "Narrow with `pipeline` (a pipeline id from crm_list_stages; default every pipeline), `owner` (`me`, `unassigned` or a user id), `stage` (customer, interested, not_interested, other), `subcategoryId` (a sub-stage such as \"Demo booked\", ids from crm_list_stages), `channel` and, in the queue, `group`.",
         "Each item says what is needed or what it is waiting on (`action`), who the lead is, their latest reply, the AI's draft if there is one (id + revision, needed to edit or send it) and the record's contextVersion. Use crm_get_record for the whole conversation.",
-        "Queue groups: reply = an AI reply draft to approve; follow_up = a follow-up draft to approve or a follow-up that is due; classification = confirm the AI's reading of a reply; next_step = no sequence, decide what's next; meeting_outcome = did they show up to a meeting; referral = the lead named someone else to talk to (see `referral` on the item: a person decides in the app whether to start outreach to them); task = a task on the record is past due (see `nextTask`; crm_list_tasks / crm_complete_task); stuck = the record has been in its stage longer than the stage's stuck limit and nothing is scheduled (see `stuck`, days in stage: move it, add a task with crm_add_task, or close it); problem = a send failed or delivery is uncertain. next_step also holds records of a human-run pipeline with no open task, draft or scheduled follow-up, and records of an AI-run pipeline where we sent the last message, 3 days passed with no reply and nothing is scheduled.",
+        "Queue groups: reply = an AI reply draft to approve; follow_up = a follow-up draft to approve or a follow-up that is due; classification = confirm the AI's reading of a reply; next_step = no sequence, decide what's next; meeting_outcome = did they show up to a meeting; referral = the lead named someone else to talk to (see `referral` on the item: a person decides in the app whether to start outreach to them); task = a task on the record is past due (see `nextTask`; crm_list_tasks / crm_complete_task); stuck = the record has been in its stage longer than the stage's stuck limit and nothing is scheduled (see `stuck`, days in stage: move it, add a task with crm_add_task, or close it); problem = a send failed or delivery is uncertain. next_step = a lead with nothing planned (no task, draft, follow-up or booked meeting) where nothing has happened for the number of days its stage allows, in any pipeline, whoever wrote last. `whyInQueue` says why in words and `followUps` says where its follow-ups stand (sent of total, whether the sequence finished and what happens then): read it before choosing between a follow-up date, the Long-term loop or a stage move.",
       ].join("\n"),
       inputSchema: z.object({
         view: z.enum(LIST_VIEWS).default("action_required").describe("`action_required` (the queue), `open` (every open lead) or `closed`."),
@@ -421,6 +440,7 @@ function registerAllCrmTools(server: McpServer) {
     async (input, ctx) =>
       run(ctx, "crm:read", async () => {
         const workspace = await getCrmRecordWorkspace(input.recordId);
+        const [newestRun] = await newestRunSummaries([workspace.id]);
         const person = workspace.person;
         const calls = await listCalls(person.id).catch(() => []);
         const timeline = workspace.timeline;
@@ -436,6 +456,7 @@ function registerAllCrmTools(server: McpServer) {
           contextVersion: workspace.contextVersion,
           url: recordUrl(baseUrl, workspace.id),
           workflowState: workspace.workflowState,
+          followUps: followUpsFact(newestRun),
           closeOutcome: workspace.closeOutcome ?? null,
           closedReason: workspace.closedReason ?? null,
           pipeline: { id: workspace.pipeline.id, name: workspace.pipeline.name, aiMovesStages: workspace.pipeline.aiMovesStages },
@@ -1103,6 +1124,7 @@ function registerAllCrmTools(server: McpServer) {
       description: [
         "`close` takes a record off the queue, stops its sequence and cancels its open tasks — it reopens by itself if they write again. It records an `outcome`: `lost` (a real prospect who did not buy), `churned` (a customer who left) or `discarded` (not a lead at all; the default), and a `reason`.",
         `Suggested reasons — lost: ${CRM_CLOSE_REASONS.lost.join(", ")}; churned: ${CRM_CLOSE_REASONS.churned.join(", ")}; discarded: ${CRM_CLOSE_REASONS.discarded.join(", ")}. Free text is fine.`,
+        "Prefer the Long-term loop or a follow-up date over closing; a closed lead reopens if they reply. A lead whose category is interested cannot be closed here: closing an interested lead needs a person.",
         "`reopen` puts a closed record back. To stop ALL contact with the person on every channel, use crm_set_do_not_contact.",
       ].join("\n"),
       inputSchema: z.object({
@@ -1115,6 +1137,12 @@ function registerAllCrmTools(server: McpServer) {
     },
     async (input, ctx) =>
       run(ctx, "crm:write", async (caller) => {
+        if (input.action === "close") {
+          const [current] = await db.select({ categoryKey: crmRecords.categoryKey }).from(crmRecords).where(and(inOrg(crmRecords), eq(crmRecords.id, input.recordId))).limit(1);
+          if (current?.categoryKey === "interested") {
+            throw new CrmToolError("This lead showed interest. Closing an interested lead needs a person — loop it, set a follow-up date, or move its stage instead.");
+          }
+        }
         const record =
           input.action === "close"
             ? await closeCrmRecord({ recordId: input.recordId, outcome: input.outcome, reason: input.reason || "Closed via AI assistant", actorRef: caller.actorRef })

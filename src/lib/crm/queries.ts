@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, getTableColumns, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, inArray, isNull, or, sql, type SQLWrapper } from "drizzle-orm";
 import type { LastContactFilter } from "./boardViews";
 import { draftInOrg } from "./records";
 import { db } from "@/lib/db";
@@ -34,7 +34,7 @@ import { emailOutreachRowToMessageInput } from "./outreachHistory";
 import { CrmNotFoundError } from "./repository";
 import { crmDueState } from "./stateMachine";
 import { FOLLOW_UP_EVENT, followUpFromEventData, isFollowUpNoteCurrent, type FollowUpNote } from "./followUpNote";
-import type { CrmActionGroup } from "./actionGroups";
+import { nextStepWhyLabel, type CrmActionGroup } from "./actionGroups";
 import { referralsWithEmailOptions } from "./referrals";
 import type { ReferralSummary } from "./referralTypes";
 import { crmActionableSql, crmActionGroupSql, crmStuckDaysSql } from "./actionGroups.server";
@@ -296,6 +296,43 @@ export async function loadLastCalls(personIds: readonly string[]): Promise<Map<s
   return byPerson;
 }
 
+/**
+ * Each record's newest sequence run — the active one, or the sequence an
+ * exhausted record finished, which the active-run read cannot supply once the
+ * run is completed — with how many follow-ups it has, how many went out (the
+ * card's progress dashes), when the last one did, and what happens when the
+ * sequence ends. The queue's "why it is here" label and the MCP `followUps`
+ * read it.
+ */
+export function newestRunSummaries(recordIds: SQLWrapper | readonly string[]) {
+  return db.selectDistinctOn([crmSequenceRuns.crmRecordId], {
+        recordId: crmSequenceRuns.crmRecordId,
+        status: crmSequenceRuns.status,
+        sequenceName: crmSequences.name,
+        followUpsTotal: sql<number>`(select count(*)::int from crm_sequence_steps total_step
+          where total_step.sequence_version_id = ${crmSequenceRuns.sequenceVersionId} and total_step.step_type = 'follow_up')`,
+        followUpsSent: sql<number>`(select count(*)::int from crm_sequence_step_runs sent_run
+          join crm_sequence_steps sent_step on sent_step.id = sent_run.sequence_step_id
+          where sent_run.sequence_run_id = ${crmSequenceRuns.id} and sent_run.status = 'sent' and sent_step.step_type = 'follow_up')`,
+        // Skipped (a before-meeting step with no meeting ahead, a stale draft)
+        // or cancelled: the run can finish without them having gone out.
+        followUpsSkipped: sql<number>`(select count(*)::int from crm_sequence_step_runs skipped_run
+          join crm_sequence_steps skipped_step on skipped_step.id = skipped_run.sequence_step_id
+          where skipped_run.sequence_run_id = ${crmSequenceRuns.id} and skipped_run.status in ('skipped', 'cancelled', 'failed') and skipped_step.step_type = 'follow_up')`,
+        // When the last follow-up of the run went out (the label "last on 12 Dec").
+        followUpsLastSentAt: sql<Date | null>`(select max(sent_at_run.updated_at) from crm_sequence_step_runs sent_at_run
+          join crm_sequence_steps sent_at_step on sent_at_step.id = sent_at_run.sequence_step_id
+          where sent_at_run.sequence_run_id = ${crmSequenceRuns.id} and sent_at_run.status = 'sent' and sent_at_step.step_type = 'follow_up')`,
+        // What happens when the sequence ends (crm_sequences.then_sequence_id / finish_action).
+        thenSequenceName: sql<string | null>`(select then_seq.name from crm_sequences then_seq where then_seq.id = ${crmSequences.thenSequenceId})`,
+        finishAction: sql<string | null>`${sql.raw('"crm_sequences"."finish_action"')}`,
+      })
+        .from(crmSequenceRuns)
+        .innerJoin(crmSequences, eq(crmSequences.id, crmSequenceRuns.sequenceId))
+        .where(inArray(crmSequenceRuns.crmRecordId, recordIds))
+        .orderBy(crmSequenceRuns.crmRecordId, desc(crmSequenceRuns.createdAt));
+}
+
 export async function listCrmActions(input: CrmActionFilters = {}) {
   const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
   const offset = Math.max(0, Math.floor(input.offset ?? 0));
@@ -485,31 +522,7 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
         .innerJoin(people, eq(people.id, crmRecords.personId))
         .where(and(...baseConditions, stagesCondition)).groupBy(pipelineStage)
       : Promise.resolve([]),
-    // The record's newest run — the active one, or the sequence an exhausted
-    // record finished, which the active-run read cannot supply once the run
-    // is completed — with how many follow-ups it has and how many went out
-    // (the card's progress dashes).
-    pipeline
-      ? db.selectDistinctOn([crmSequenceRuns.crmRecordId], {
-        recordId: crmSequenceRuns.crmRecordId,
-        status: crmSequenceRuns.status,
-        sequenceName: crmSequences.name,
-        followUpsTotal: sql<number>`(select count(*)::int from crm_sequence_steps total_step
-          where total_step.sequence_version_id = ${crmSequenceRuns.sequenceVersionId} and total_step.step_type = 'follow_up')`,
-        followUpsSent: sql<number>`(select count(*)::int from crm_sequence_step_runs sent_run
-          join crm_sequence_steps sent_step on sent_step.id = sent_run.sequence_step_id
-          where sent_run.sequence_run_id = ${crmSequenceRuns.id} and sent_run.status = 'sent' and sent_step.step_type = 'follow_up')`,
-        // Skipped (a before-meeting step with no meeting ahead, a stale draft)
-        // or cancelled: the run can finish without them having gone out.
-        followUpsSkipped: sql<number>`(select count(*)::int from crm_sequence_step_runs skipped_run
-          join crm_sequence_steps skipped_step on skipped_step.id = skipped_run.sequence_step_id
-          where skipped_run.sequence_run_id = ${crmSequenceRuns.id} and skipped_run.status in ('skipped', 'cancelled', 'failed') and skipped_step.step_type = 'follow_up')`,
-      })
-        .from(crmSequenceRuns)
-        .innerJoin(crmSequences, eq(crmSequences.id, crmSequenceRuns.sequenceId))
-        .where(inArray(crmSequenceRuns.crmRecordId, pageRecordIds))
-        .orderBy(crmSequenceRuns.crmRecordId, desc(crmSequenceRuns.createdAt))
-      : Promise.resolve([]),
+    newestRunSummaries(pageRecordIds),
     dueMeetingsRead,
     // Under every filter except the Stage filter (`stages`), so each stage
     // shows a count whether or not it is selected.
@@ -649,15 +662,20 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
               ? isCallFollowUpRecord(row.record)
                 ? "Follow-up call due"
                 : "Due follow-up"
-              // A human-run pipeline: no AI decides what comes next there.
+              // Back in the queue because nothing is planned and nothing has
+              // happened for the stage's days (crmNoReplyNeedsNextStepSql): say why.
+              : row.group === "next_step" && !nextTask && !draft && !run
+                && (row.record.workflowState === "idle" || row.record.workflowState === "waiting")
+                ? nextStepWhyLabel({
+                  now: new Date(),
+                  stageName: row.subcategory?.name ?? "this stage",
+                  lastInboundAt: row.record.lastInboundAt,
+                  lastOutboundAt: row.record.lastOutboundAt,
+                  run: finishedRun ? { status: finishedRun.status, followUpsSent: Number(finishedRun.followUpsSent), followUpsLastSentAt: finishedRun.followUpsLastSentAt ? new Date(finishedRun.followUpsLastSentAt) : null } : null,
+                  stageEnteredAt: row.record.stageEnteredAt,
+                })
               : !row.pipeline.aiMovesStages && !nextTask && !draft
                 ? "Add a next step"
-              // An AI-run record we wrote to last, with no reply (crmNoReplyNeedsNextStepSql):
-              // idle/waiting, nothing scheduled, and it still reached the queue as next_step.
-              : row.pipeline.aiMovesStages && row.group === "next_step" && !nextTask && !draft && !run
-                && (row.record.workflowState === "idle" || row.record.workflowState === "waiting")
-                && row.record.lastOutboundAt
-                ? `No reply in ${Math.max(1, Math.floor((Date.now() - row.record.lastOutboundAt.getTime()) / 86_400_000))} days: pick a next step`
               : !run
                 ? "No sequence assigned"
                 : "Human review";

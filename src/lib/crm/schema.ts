@@ -716,6 +716,12 @@ export const crmSequences = pgTable(
      * versioned. scripts/add-crm-follow-up-system.ts.
      */
     thenSequenceId: uuid("then_sequence_id").references((): AnyPgColumn => crmSequences.id, { onDelete: "set null" }),
+    /**
+     * Only when thenSequenceId is NULL: what happens when the steps run out.
+     * 'bring_back' returns the lead to Action required after the stage's quiet
+     * days; 'close' closes it as no response (src/lib/crm/finishedClose.ts).
+     */
+    finishAction: text("finish_action").notNull().default("bring_back").$type<"bring_back" | "close">(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -725,6 +731,7 @@ export const crmSequences = pgTable(
     index("crm_sequences_status_name_idx").on(table.status, table.name),
     check("crm_sequences_name_chk", sql`length(btrim(${table.name})) > 0`),
     check("crm_sequences_status_chk", sql`${table.status} IN ('active', 'archived')`),
+    check("crm_sequences_finish_action_chk", sql`${table.finishAction} IN ('bring_back', 'close')`),
   ],
 );
 

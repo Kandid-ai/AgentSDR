@@ -221,21 +221,23 @@ export default function CrmSequenceEditor({ sequenceId }: { sequenceId: string }
     }
   };
 
-  // Not versioned either. null = stop; this sequence's own id = repeat it.
-  const changeThenSequence = async (value: string | null) => {
+  // Not versioned either. One choice: "bring_back" | "close" | "seq:<id>" (this sequence's own id = repeat it).
+  const changeFinish = async (choice: string) => {
+    const thenSequenceId = choice.startsWith("seq:") ? choice.slice(4) : null;
+    const finishAction = choice === "close" ? "close" : "bring_back";
     setBusy("auto");
     setError("");
     setNotice("");
-    const previous = sequence.thenSequenceId ?? null;
-    setSequence((current) => ({ ...current, thenSequenceId: value }));
+    const previous = { thenSequenceId: sequence.thenSequenceId ?? null, finishAction: sequence.finishAction };
+    setSequence((current) => ({ ...current, thenSequenceId, finishAction }));
     try {
       await crmFetch(`/sequences/${sequenceId}`, {
         method: "PATCH",
-        body: JSON.stringify({ thenSequenceId: value }),
+        body: JSON.stringify({ thenSequenceId, finishAction }),
       });
-      setNotice("Saved what happens when the steps run out.");
+      setNotice("Saved what happens when the follow-ups run out.");
     } catch (cause) {
-      setSequence((current) => ({ ...current, thenSequenceId: previous }));
+      setSequence((current) => ({ ...current, ...previous }));
       setError(errorMessage(cause));
     } finally {
       setBusy("");
@@ -494,24 +496,26 @@ export default function CrmSequenceEditor({ sequenceId }: { sequenceId: string }
             </span>
           </label>
           <div className="text-paragraph-sm">
-            <span className="mb-1.5 block text-label-xs text-text-sub-600">When the steps run out, continue with:</span>
+            <span className="mb-1.5 block text-label-xs text-text-sub-600">When the follow-ups run out</span>
             <Select.Root
               size="small"
-              value={String(sequence.thenSequenceId ?? "none")}
+              value={sequence.thenSequenceId ? `seq:${String(sequence.thenSequenceId)}` : sequence.finishAction === "close" ? "close" : "bring_back"}
               disabled={Boolean(busy) || archived}
-              onValueChange={(value) => void changeThenSequence(value === "none" ? null : value)}
+              onValueChange={(value) => void changeFinish(value)}
             >
-              <Select.Trigger aria-label="Continue with after the last step" className="w-full sm:max-w-sm">
+              <Select.Trigger aria-label="When the follow-ups run out" className="w-full sm:max-w-sm">
                 <Select.Value />
               </Select.Trigger>
               <Select.Content>
-                <Select.Item value="none">Nothing — stop here</Select.Item>
-                <Select.Item value={sequenceId}>This sequence (repeat)</Select.Item>
+                <Select.Item value="bring_back">Bring back to me</Select.Item>
+                <Select.Item value="close">Close it (no reply)</Select.Item>
+                <Select.Item value={`seq:${sequenceId}`}>Continue with: This sequence (repeat)</Select.Item>
                 {allSequences
                   .filter((row) => String(row.id) !== sequenceId && row.status !== "archived")
-                  .map((row) => <Select.Item key={String(row.id)} value={String(row.id)}>{String(row.name ?? "Unnamed sequence")}</Select.Item>)}
+                  .map((row) => <Select.Item key={String(row.id)} value={`seq:${String(row.id)}`}>Continue with: {String(row.name ?? "Unnamed sequence")}</Select.Item>)}
               </Select.Content>
             </Select.Root>
+            <span className="mt-1.5 block text-paragraph-xs text-text-sub-600">Bring back to me: the lead returns to Action required after the stage&apos;s quiet days. Close it: closed as no reply after those days; it reopens if they ever reply.</span>
           </div>
           {validationError && <p role="alert" className="text-label-xs text-error-base">{validationError}</p>}
         </FramePanel>

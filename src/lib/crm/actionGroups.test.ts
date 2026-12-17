@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { crmActionableSql, crmActionGroupSql } from "./actionGroups.server";
-import { CRM_ACTION_GROUP_LABELS, CRM_ACTION_GROUPS } from "./actionGroups";
+import { CRM_ACTION_GROUP_LABELS, CRM_ACTION_GROUPS, nextStepWhyLabel } from "./actionGroups";
 import { ACTION_GROUP_LABELS } from "@/lib/mcp/format";
 import { crmRecords } from "./schema";
 
@@ -73,23 +73,21 @@ describe("crmActionGroupSql", () => {
     }
     expect(sql).toContain("where parked.id = stuck_record.id");
   });
-
-  test("a human-run pipeline's record with nothing next is in the queue", () => {
-    const { sql } = new PgDialect().sqlToQuery(crmActionableSql(crmRecords));
-    expect(sql).toContain("human_pipeline.ai_moves_stages = false");
-    expect(sql).toContain('"crm_records"."pipeline_id" in (select human_pipeline.id');
-    expect(sql).toContain("open_task.status = 'open'");
-    expect(sql).toContain('"crm_records"."next_action_at" is null');
-  });
 });
 
-describe("no reply after our message", () => {
-  test("an AI-run record we wrote to last, quiet for its stage's days with nothing scheduled, is in the queue as next_step", () => {
+describe("nothing planned and nothing happening", () => {
+  test("any record with nothing planned, quiet for its stage's days, is in the queue as next_step", () => {
     const { sql } = new PgDialect().sqlToQuery(crmActionableSql(crmRecords));
-    expect(sql).toContain("ai_pipeline.ai_moves_stages = true");
-    expect(sql).toContain("quiet.last_outbound_at > coalesce(quiet.last_inbound_at, '-infinity'::timestamptz)");
+    expect(sql).not.toContain("ai_moves_stages");
+    expect(sql).not.toContain("human_pipeline");
+    expect(sql).not.toContain("quiet.last_outbound_at > coalesce");
+    expect(sql).toContain("greatest(coalesce(quiet.last_outbound_at");
+    expect(sql).toContain("coalesce(quiet.stage_entered_at");
+    expect(sql).toContain("closing.finish_action = 'close'");
+    expect(sql).toContain("quiet_task.status = 'open'");
+    expect(sql).toContain("quiet_draft.status in");
     expect(sql).toContain("quiet_stage.quiet_after_days is not null");
-    expect(sql).toContain("quiet.last_outbound_at <= now() - make_interval(days => quiet_stage.quiet_after_days)");
+    expect(sql).toContain("<= now() - make_interval(days => quiet_stage.quiet_after_days)");
     expect(sql).toContain("quiet.next_action_at is null");
     expect(sql).toContain("quiet_call.started_at > now() - make_interval(days => quiet_stage.quiet_after_days)");
     expect(sql).toContain("quiet_run.status = 'active'");
@@ -109,5 +107,24 @@ describe("action groups", () => {
     }
     expect(CRM_ACTION_GROUP_LABELS.task).toBe("Task due");
     expect(CRM_ACTION_GROUPS.indexOf("stuck")).toBe(CRM_ACTION_GROUPS.indexOf("task") + 1);
+  });
+});
+
+describe("nextStepWhyLabel", () => {
+  const now = new Date("2026-12-17T12:00:00Z");
+  const base = { now, stageName: "Interested", stageEnteredAt: new Date("2026-12-01T00:00:00Z"), lastInboundAt: null, lastOutboundAt: null, run: null };
+  test("follow-ups ran out", () => {
+    expect(nextStepWhyLabel({ ...base, lastOutboundAt: new Date("2026-12-12T10:00:00Z"), run: { status: "completed", followUpsSent: 3, followUpsLastSentAt: new Date("2026-12-12T10:00:00Z") } }))
+      .toBe("All 3 follow-ups sent · last on 12 Dec · no reply");
+  });
+  test("they wrote last", () => {
+    expect(nextStepWhyLabel({ ...base, lastInboundAt: new Date("2026-12-10T10:00:00Z"), lastOutboundAt: new Date("2026-12-05T10:00:00Z"), run: { status: "completed", followUpsSent: 2, followUpsLastSentAt: null } }))
+      .toBe("They replied on 10 Dec · nobody answered");
+  });
+  test("we wrote last, nothing followed", () => {
+    expect(nextStepWhyLabel({ ...base, lastOutboundAt: new Date("2026-12-12T10:00:00Z") })).toBe("No follow-ups for this stage · we wrote on 12 Dec");
+  });
+  test("otherwise the days in the stage", () => {
+    expect(nextStepWhyLabel(base)).toBe("Nothing for 16 days in Interested");
   });
 });

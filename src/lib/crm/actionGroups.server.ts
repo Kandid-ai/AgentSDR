@@ -9,15 +9,15 @@ export type CrmRecordColumns = { id: SQLWrapper; workflowState: SQLWrapper; next
 
 /**
  * The Action required condition: a draft or classification to review, an
- * error to clear, a follow-up or a task that has come due, or a record of a
- * human-run pipeline with nothing next. Records mid-flight (classifying,
+ * error to clear, a follow-up or a task that has come due, or a lead with
+ * nothing planned that has been quiet for its stage's days
+ * (crmNoReplyNeedsNextStepSql). Records mid-flight (classifying,
  * waiting on a future step) are not actionable yet.
  */
 export function crmActionableSql(r: CrmRecordColumns): SQL {
   return sql`(${r.workflowState} in ('action_required', 'error')
     or (${r.workflowState} = 'waiting' and ${r.nextActionAt} <= now())
     or (${r.workflowState} <> 'closed' and (${crmMeetingOutcomeDueSql(r)} or ${crmReferralPendingSql(r)} or ${crmTaskDueSql(r)} or ${crmStuckSql(r)} or ${crmWhatsappGroupDueSql(r)}))
-    or ${crmHumanRunNeedsNextStepSql(r)}
     or ${crmNoReplyNeedsNextStepSql(r)})`;
 }
 
@@ -125,46 +125,39 @@ export function crmWhatsappGroupDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
 }
 
 /**
- * A record of a human-run pipeline (crm_pipelines.ai_moves_stages = false)
- * that nothing will move on: open, not mid-flight or paused, no open task, no
- * open draft and no scheduled next action. There the AI never decides what
- * comes next, so a person must (docs/crm/multi-pipeline-plan.md, "Action
- * required"). Uncorrelated subqueries, for the same reason as below.
- */
-export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
-  return sql`(${r.workflowState} in ('idle', 'waiting', 'action_required')
-    and ${r.nextActionAt} is null
-    and ${r.pipelineId} in (select human_pipeline.id from crm_pipelines human_pipeline where human_pipeline.ai_moves_stages = false)
-    and ${r.id} not in (select open_task.crm_record_id from crm_record_tasks open_task where open_task.status = 'open')
-    and ${r.id} not in (select open_draft.crm_record_id from crm_drafts open_draft
-      where open_draft.status in ('generating', 'awaiting_review', 'failed', 'delivery_uncertain')))`;
-}
-
-/**
- * A record of an AI-run pipeline that went quiet after WE wrote last: open
- * (idle or waiting) with nothing scheduled (next_action_at NULL, which also
- * rules out "Follow up later" parking), in a stage with "Bring back after N
- * quiet days" set (crm_subcategories.quiet_after_days; a record with no
- * sub-stage is not matched), our last message at least N days old and newer
- * than their last, no call to the
- * person in that time, no open task / open draft / active sequence run, no
- * upcoming booked meeting, not Do Not Contact (policy or stage), and the newest classification
- * not an out-of-office (that flow restores outreach itself). A person picks
- * the next step. Everything is read through the record's own row in an
+ * The one "nothing is happening" rule: a lead comes back to Action required
+ * when nothing is planned for it and nothing has happened for N days, N being
+ * its stage's "Bring back after N quiet days" (crm_subcategories.quiet_after_days;
+ * empty = never; a record with no sub-stage is not matched). Every pipeline,
+ * human-run or AI-run.
+ *
+ * Nothing planned: open (idle or waiting), no scheduled next action (which
+ * also rules out "Follow up later" parking), no open task, no open draft, no
+ * active sequence run, no upcoming booked meeting.
+ *
+ * Nothing happened: the newest of our last message, their last message and
+ * the day it entered the stage is at least N days old (and there is some
+ * such date), and no call to the person in that time. Who wrote last does not
+ * matter: a reply nobody answered comes back too.
+ *
+ * Left out: Do Not Contact (policy or stage), an out-of-office as the newest
+ * classification (that flow restores outreach itself), and a record whose
+ * newest sequence run finished a sequence set to close the lead when it ends
+ * (crm_sequences.finish_action = 'close', no sequence after it): a job closes
+ * those instead. Everything is read through the record's own row in an
  * uncorrelated `id in (select …)`, for the reason given at
  * crmMeetingOutcomeDueSql; `r` only supplies the id.
  */
 export function crmNoReplyNeedsNextStepSql(r: Pick<CrmRecordColumns, "id">): SQL {
+  const lastActivity = sql`greatest(coalesce(quiet.last_outbound_at, '-infinity'::timestamptz), coalesce(quiet.last_inbound_at, '-infinity'::timestamptz), coalesce(quiet.stage_entered_at, '-infinity'::timestamptz))`;
   return sql`${r.id} in (select quiet.id from crm_records quiet
     join crm_subcategories quiet_stage on quiet_stage.id = quiet.subcategory_id
     where quiet_stage.quiet_after_days is not null
       and quiet.workflow_state in ('idle', 'waiting')
       and quiet.next_action_at is null
       and quiet.category_key is not null
-      and quiet.pipeline_id in (select ai_pipeline.id from crm_pipelines ai_pipeline where ai_pipeline.ai_moves_stages = true)
-      and quiet.last_outbound_at is not null
-      and quiet.last_outbound_at > coalesce(quiet.last_inbound_at, '-infinity'::timestamptz)
-      and quiet.last_outbound_at <= now() - make_interval(days => quiet_stage.quiet_after_days)
+      and ${lastActivity} > '-infinity'::timestamptz
+      and ${lastActivity} <= now() - make_interval(days => quiet_stage.quiet_after_days)
       and quiet.person_id not in (select quiet_call.person_id from call_sessions quiet_call
         where quiet_call.person_id is not null and quiet_call.started_at > now() - make_interval(days => quiet_stage.quiet_after_days))
       and quiet.id not in (select quiet_task.crm_record_id from crm_record_tasks quiet_task where quiet_task.status = 'open' and quiet_task.crm_record_id is not null)
@@ -178,7 +171,12 @@ export function crmNoReplyNeedsNextStepSql(r: Pick<CrmRecordColumns, "id">): SQL
       and not coalesce((select ooo.key = 'out_of_office' from crm_classifications quiet_class
           join crm_subcategories ooo on ooo.id = coalesce(quiet_class.applied_subcategory_id, quiet_class.proposed_subcategory_id)
           where quiet_class.crm_record_id = quiet.id
-          order by quiet_class.created_at desc limit 1), false))`;
+          order by quiet_class.created_at desc limit 1), false)
+      and not coalesce((select last_run.status = 'completed' and closing.then_sequence_id is null and closing.finish_action = 'close'
+          from crm_sequence_runs last_run
+          join crm_sequences closing on closing.id = last_run.sequence_id
+          where last_run.crm_record_id = quiet.id
+          order by last_run.created_at desc limit 1), false))`;
 }
 
 /**

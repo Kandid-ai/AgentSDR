@@ -182,17 +182,12 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
   pipelines: CrmPipelineSummary[];
   currentPipelineId: string;
   onClose: () => void;
-  /** The handoff changed: the page re-reads its stages. */
+  /** A setting changed: the page re-reads its stages. */
   onChanged: () => Promise<void>;
 }) {
   const stageId = String(stage.id);
-  const [handoff, setHandoff] = useState(stage.handoffSubcategoryId ? String(stage.handoffSubcategoryId) : "");
-  const [targets, setTargets] = useState<{ pipeline: CrmPipelineSummary; stages: Data[] }[] | null>(null);
   const [tasks, setTasks] = useState<CrmStageTask[] | null>(null);
   const [error, setError] = useState("");
-  const savedStale = typeof stage.staleAfterDays === "number" ? stage.staleAfterDays : null;
-  const [stale, setStale] = useState(savedStale === null ? "" : String(savedStale));
-  const [staleSaved, setStaleSaved] = useState<number | null>(savedStale);
   const savedQuiet = typeof stage.quietAfterDays === "number" ? stage.quietAfterDays : null;
   const [quiet, setQuiet] = useState(savedQuiet === null ? "" : String(savedQuiet));
   const [quietSaved, setQuietSaved] = useState<number | null>(savedQuiet);
@@ -206,35 +201,7 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
     catch (cause) { setError(errorMessage(cause)); setTasks([]); }
   }, [stageId]);
   useEffect(() => { void loadTasks(); }, [loadTasks]);
-  useEffect(() => {
-    let live = true;
-    const others = pipelines.filter((item) => item.id !== currentPipelineId);
-    void Promise.all(others.map(async (pipeline) => {
-      const config = asObject(await crmFetch(`/categories?pipelineId=${encodeURIComponent(pipeline.id)}`));
-      return { pipeline, stages: asList<Data>(config.categories).flatMap((category) => asList<Data>(category.subcategories)).filter((sub) => sub.active !== false) };
-    })).then((result) => { if (live) setTargets(result); }).catch((cause) => { if (live) { setError(errorMessage(cause)); setTargets([]); } });
-    return () => { live = false; };
-  }, [pipelines, currentPipelineId]);
 
-  const saveHandoff = async (value: string) => {
-    const previous = handoff;
-    setHandoff(value);
-    setError("");
-    try {
-      await crmFetch(`/subcategories/${stageId}`, { method: "PATCH", body: JSON.stringify({ handoffSubcategoryId: value || null }) });
-      await onChanged();
-    } catch (cause) { setHandoff(previous); setError(errorMessage(cause)); }
-  };
-  const staleParsed = stale.trim() === "" ? ({ ok: true, value: null } as const) : parseStaleAfterDays(Number(stale));
-  const saveStale = async () => {
-    if (!staleParsed.ok || staleParsed.value === staleSaved) return;
-    setError("");
-    try {
-      await crmFetch(`/subcategories/${stageId}`, { method: "PATCH", body: JSON.stringify({ staleAfterDays: staleParsed.value }) });
-      setStaleSaved(staleParsed.value);
-      await onChanged();
-    } catch (cause) { setError(errorMessage(cause)); }
-  };
   const quietParsed = quiet.trim() === "" ? ({ ok: true, value: null } as const) : parseStaleAfterDays(Number(quiet));
   const saveQuiet = async () => {
     if (!quietParsed.ok || quietParsed.value === quietSaved) return;
@@ -261,45 +228,20 @@ export function StageAutomationDialog({ stage, pipelines, currentPipelineId, onC
   return <Modal.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
     <Modal.Content size="max-w-xl">
       <Modal.Header icon={RiRouteLine}>
-        <Modal.Title>{String(stage.name ?? "Stage")}: hand-off and tasks</Modal.Title>
+        <Modal.Title>{String(stage.name ?? "Stage")}: reminder and tasks</Modal.Title>
         <Modal.Description>What happens when a lead reaches this stage.</Modal.Description>
       </Modal.Header>
       <Modal.Body className="space-y-5">
-        <div className="space-y-1.5">
-          <p className="text-label-sm text-text-strong-950">Hands off to</p>
-          <Select.Root size="small" value={handoff} onValueChange={(value) => void saveHandoff(value)} disabled={!targets || targets.length === 0}>
-            <Select.Trigger aria-label="Hands off to" className="w-full"><Select.Value placeholder={targets && !targets.length ? "No other pipeline yet" : "Nowhere"} /></Select.Trigger>
-            <Select.Content>
-              <Select.Item value="">Nowhere</Select.Item>
-              {(targets ?? []).map(({ pipeline, stages }) => <Select.Group key={pipeline.id}>
-                <Select.GroupLabel>{pipeline.name}</Select.GroupLabel>
-                {stages.map((sub) => <Select.Item key={String(sub.id)} value={String(sub.id)}>{pipeline.name} · {String(sub.name)}</Select.Item>)}
-              </Select.Group>)}
-            </Select.Content>
-          </Select.Root>
-          <p className="text-paragraph-xs text-text-sub-600">When a lead reaches this stage it moves on to that stage of the other pipeline.</p>
-        </div>
 
         <div className="space-y-1.5">
-          <p className="text-label-sm text-text-strong-950">Flag as stuck after</p>
-          <div className="flex items-center gap-2">
-            <Input.Root size="xsmall" className="w-20" hasError={!staleParsed.ok}>
-              <Input.Wrapper><Input.Input type="number" min={1} max={STALE_AFTER_DAYS_MAX} step={1} value={stale} placeholder="Off" aria-label="Flag as stuck after days" onChange={(event) => setStale(event.target.value)} onBlur={() => void saveStale()} /></Input.Wrapper>
-            </Input.Root>
-            <span className="text-paragraph-sm text-text-sub-600">days</span>
-          </div>
-          <p className={cn("text-paragraph-xs", staleParsed.ok ? "text-text-sub-600" : "text-error-base")}>{staleParsed.ok ? "Past this, the record shows in Action required as \u201cStuck in this stage for N days\u201d until it moves, gets a task due later, or is closed. Empty = no limit." : staleParsed.error}</p>
-        </div>
-
-        <div className="space-y-1.5">
-          <p className="text-label-sm text-text-strong-950">Bring back when they go quiet after</p>
+          <p className="text-label-sm text-text-strong-950">Remind me after</p>
           <div className="flex items-center gap-2">
             <Input.Root size="xsmall" className="w-20" hasError={!quietParsed.ok}>
-              <Input.Wrapper><Input.Input type="number" min={1} max={STALE_AFTER_DAYS_MAX} step={1} value={quiet} placeholder="Off" aria-label="Bring back when they go quiet after days" onChange={(event) => setQuiet(event.target.value)} onBlur={() => void saveQuiet()} /></Input.Wrapper>
+              <Input.Wrapper><Input.Input type="number" min={1} max={STALE_AFTER_DAYS_MAX} step={1} value={quiet} placeholder="Off" aria-label="Remind me after days" onChange={(event) => setQuiet(event.target.value)} onBlur={() => void saveQuiet()} /></Input.Wrapper>
             </Input.Root>
             <span className="text-paragraph-sm text-text-sub-600">days</span>
           </div>
-          <p className={cn("text-paragraph-xs", quietParsed.ok ? "text-text-sub-600" : "text-error-base")}>{quietParsed.ok ? "When we wrote last, they have not replied for this long and nothing is scheduled (no follow-up, task or meeting), the lead comes back to Action required as \u201cNo reply in N days: pick a next step\u201d. Empty = never." : quietParsed.error.replace("staleAfterDays", "Days")}</p>
+          <p className={cn("text-paragraph-xs", quietParsed.ok ? "text-text-sub-600" : "text-error-base")}>{quietParsed.ok ? "If nothing is planned for the lead (no follow-up, task or meeting) and nothing has happened for this many days, it comes back to Action required. Empty = never." : quietParsed.error.replace("staleAfterDays", "Days")}</p>
         </div>
 
         <div className="space-y-2">

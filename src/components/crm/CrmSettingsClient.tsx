@@ -617,7 +617,7 @@ function CategorySection({
                   <Table.Head scope="col" className="w-[28%] px-4">Subcategory</Table.Head>
                   <Table.Head scope="col" className="px-4">Classification description</Table.Head>
                   <Table.Head scope="col" className="w-60 px-4">Sequence</Table.Head>
-                  <Table.Head scope="col" className="w-36 px-4" title="When we wrote last and they have not replied for this many days, with nothing scheduled, the lead comes back to Action required. Empty = never.">Back if quiet</Table.Head>
+                  <Table.Head scope="col" className="w-36 px-4" title="If nothing is planned for a lead and nothing has happened for this many days, it comes back to Action required. Empty = never.">Remind after</Table.Head>
                   <Table.Head scope="col" className="w-14 px-4"><span className="sr-only">Actions</span></Table.Head>
                 </Table.Row>
               </Table.Header>
@@ -690,7 +690,7 @@ function SubcategoryRow({
           {records.toLocaleString("en-US")} active {records === 1 ? "record" : "records"} · {stageRank != null ? `Stage ${stageRank}` : "Not a funnel stage"}
         </p>
         <button type="button" onClick={() => onAutomation(item)} disabled={Boolean(busyKey)} className="mt-1 max-w-full truncate rounded text-paragraph-xs text-primary-base outline-none hover:underline focus-visible:ring-2 focus-visible:ring-primary-base">
-          {handoffLabel ? `Hands off to ${handoffLabel}` : "Hand-off and tasks"}
+          {handoffLabel ? `Reminder and tasks · hands off to ${handoffLabel}` : "Reminder and tasks"}
         </button>
       </Table.Cell>
       <Table.Cell className="px-4 py-3 align-top">
@@ -733,7 +733,7 @@ function SubcategoryRow({
               </Dropdown.Item>
               <Dropdown.Item onSelect={() => onAutomation(item)}>
                 <Dropdown.ItemIcon as={RiRouteLine} />
-                Hand-off and tasks…
+                Reminder and tasks…
               </Dropdown.Item>
               {/* Archiving is gone, but rows archived before it was removed
                   would otherwise have no way back. */}
@@ -794,7 +794,7 @@ function QuietDaysCell({ item, name, disabled, onSaved }: { item: Category; name
               value={value}
               placeholder="Off"
               disabled={disabled || state === "saving"}
-              aria-label={`${name}: bring back to Action required after this many quiet days`}
+              aria-label={`${name}: remind me after this many days with nothing happening`}
               onChange={(event) => { setValue(event.target.value); setState("idle"); }}
               onBlur={() => void save()}
               onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); }}
