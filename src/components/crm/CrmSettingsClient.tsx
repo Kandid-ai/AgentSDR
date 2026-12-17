@@ -30,6 +30,7 @@ import { cn } from "@/utils/cn";
 import { useDialogs } from "@/components/DialogProvider";
 import type { CrmPipelinesResponse, CrmPipelineSummary } from "@/lib/crm/pipelineTypes";
 import { PipelineBar, StageAutomationDialog } from "./PipelineSettings";
+import { parseStaleAfterDays, STALE_AFTER_DAYS_MAX } from "@/lib/crm/dealFields";
 import { useMembers, usePipelineCategories } from "./PipelineControls";
 import { BOOKING_LINK_TOKEN, parseBookingUrl } from "@/lib/crm/bookingLinkToken";
 import { CASE_STUDY_LINK_TOKEN, parseCaseStudyUrl } from "@/lib/crm/caseStudyLinkToken";
@@ -491,6 +492,7 @@ export default function CrmSettingsClient() {
               onSetActive={setActive}
               onDelete={remove}
               onAssign={assign}
+              onReload={() => load(false)}
             />
           ))}
         </>
@@ -535,9 +537,12 @@ function CategorySection({
   onSetActive,
   onDelete,
   onAssign,
+  onReload,
 }: {
   onAutomation: (item: Category) => void;
   handoffLabel: (item: Category) => string | null;
+  /** A row saved a setting of its own (quiet days): re-read the stages. */
+  onReload: () => void;
   category: CategoryKey;
   items: Category[];
   sequences: Sequence[];
@@ -605,13 +610,14 @@ function CategorySection({
               description="Add one to define how replies are classified and which sequence follows."
             />
           ) : (
-            <Table.Root className="min-w-180 [&>table]:table-fixed">
+            <Table.Root className="min-w-200 [&>table]:table-fixed">
               <caption className="sr-only">{CATEGORY_LABELS[category]} subcategories and their sequences</caption>
               <Table.Header>
                 <Table.Row>
                   <Table.Head scope="col" className="w-[28%] px-4">Subcategory</Table.Head>
                   <Table.Head scope="col" className="px-4">Classification description</Table.Head>
                   <Table.Head scope="col" className="w-60 px-4">Sequence</Table.Head>
+                  <Table.Head scope="col" className="w-36 px-4" title="When we wrote last and they have not replied for this many days, with nothing scheduled, the lead comes back to Action required. Empty = never.">Back if quiet</Table.Head>
                   <Table.Head scope="col" className="w-14 px-4"><span className="sr-only">Actions</span></Table.Head>
                 </Table.Row>
               </Table.Header>
@@ -628,6 +634,7 @@ function CategorySection({
                     onSetActive={onSetActive}
                     onDelete={onDelete}
                     onAssign={onAssign}
+                    onReload={onReload}
                   />
                 ))}
               </Table.Body>
@@ -649,7 +656,9 @@ function SubcategoryRow({
   onSetActive,
   onDelete,
   onAssign,
+  onReload,
 }: {
+  onReload: () => void;
   onAutomation: (item: Category) => void;
   /** "Pipeline · Stage" this stage hands leads to, if any. */
   handoffLabel: string | null;
@@ -707,6 +716,9 @@ function SubcategoryRow({
         />
       </Table.Cell>
       <Table.Cell className="px-4 py-3 align-top">
+        <QuietDaysCell item={item} name={name} disabled={archived || Boolean(busyKey)} onSaved={onReload} />
+      </Table.Cell>
+      <Table.Cell className="px-4 py-3 align-top">
         <div className="flex justify-end">
           <Dropdown.Root>
             <Dropdown.Trigger asChild>
@@ -741,6 +753,59 @@ function SubcategoryRow({
         </div>
       </Table.Cell>
     </Table.Row>
+  );
+}
+
+/**
+ * The stage's "Bring back after N quiet days" (crm_subcategories.quiet_after_days),
+ * edited in place so every stage can be set from the list: saved on blur or
+ * Enter; empty = never (actionGroups.server.ts crmNoReplyNeedsNextStepSql).
+ */
+function QuietDaysCell({ item, name, disabled, onSaved }: { item: Category; name: string; disabled: boolean; onSaved: () => void }) {
+  const saved = typeof item.quietAfterDays === "number" ? item.quietAfterDays : null;
+  const [value, setValue] = useState(saved === null ? "" : String(saved));
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [error, setError] = useState("");
+  useEffect(() => { setValue(saved === null ? "" : String(saved)); }, [saved]);
+  const parsed = value.trim() === "" ? ({ ok: true, value: null } as const) : parseStaleAfterDays(Number(value));
+  const save = async () => {
+    if (!parsed.ok || parsed.value === saved) return;
+    setState("saving");
+    setError("");
+    try {
+      await crmFetch(`/subcategories/${itemId(item)}`, { method: "PATCH", body: JSON.stringify({ quietAfterDays: parsed.value }) });
+      setState("saved");
+      onSaved();
+    } catch (cause) {
+      setState("error");
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+  return (
+    <div>
+      <div className="flex items-center gap-1.5">
+        <Input.Root size="xsmall" className="w-16" hasError={!parsed.ok || state === "error"}>
+          <Input.Wrapper>
+            <Input.Input
+              type="number"
+              min={1}
+              max={STALE_AFTER_DAYS_MAX}
+              step={1}
+              value={value}
+              placeholder="Off"
+              disabled={disabled || state === "saving"}
+              aria-label={`${name}: bring back to Action required after this many quiet days`}
+              onChange={(event) => { setValue(event.target.value); setState("idle"); }}
+              onBlur={() => void save()}
+              onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); }}
+            />
+          </Input.Wrapper>
+        </Input.Root>
+        <span className="text-paragraph-xs text-text-sub-600">days</span>
+      </div>
+      {(!parsed.ok || state === "error") && <p className="mt-1 text-paragraph-xs text-error-base">{!parsed.ok ? "1 to 365, or empty" : error}</p>}
+      {state === "saved" && <p className="mt-1 text-paragraph-xs text-text-sub-600">Saved</p>}
+    </div>
   );
 }
 
