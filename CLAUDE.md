@@ -467,7 +467,11 @@ replying on the referrer's own Gmail thread (`outreach_leads.reply_thread`:
 every step keeps its subject and thread, strictly that mailbox) and copying
 the referrer on every step in Cc or Bcc (`cc_emails` / `bcc_emails`); never
 the thread or a copy for an anonymous referral. Approving also ends the
-referrer's "ask for the contact" follow-ups. A provider thread holds one CRM
+referrer's "ask for the contact" follow-ups, and so does dismissing the
+last pending one (`ASK_FOR_CONTACT_STAGE_KEYS`, `referralRules.ts`; keys must
+be the live ones). A contact repeated or completed in a later message fills in
+the pending referral instead of making a copy, and one already decided is not
+re-raised (`matchExistingReferral`). A provider thread holds one CRM
 conversation per PERSON (`crm_conversations_provider_thread_person_uq`), so
 the referred person's replies on the referrer's thread land on their own
 record (`replyBridge.ts` senderOwnsThread), with the campaign's emails beside
@@ -489,6 +493,15 @@ classification commits (`handlers.ts`), so the immediate reply's prompt gets
 who was referred, what we know and what is `missing` (email / phone). The
 writer thanks them, asks only for what is missing, and does not address the
 referred person (the campaign does) unless they are copied in on the thread.
+
+**"Not me" replies** (`src/lib/crm/wrongPersonStages.ts`, Dec 2026) land by
+what the person will do, because each needs different follow-ups: Connected
+to Different POC (named someone, even a first name: the referral flow), Will
+Share Contact (`will_share_contact`: offered or promised a contact; reply, two
+light reminders, then back to a person), Can't Help (key
+`did_not_connect_to_different_poc`: doesn't know, can't or won't share; one
+message, never pushed) and Left Company. Stage data, applied by
+`scripts/apply-crm-wrong-person-stages.ts --org <id> [--apply]`.
 
 **Several pipelines, owners, tasks** (`docs/crm/multi-pipeline-plan.md`).
 An organization has ordered pipelines (`crm_pipelines.position`); replies land
