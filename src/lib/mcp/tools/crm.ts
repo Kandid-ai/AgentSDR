@@ -553,8 +553,12 @@ function registerAllCrmTools(server: McpServer) {
           whatsappGroupFact(workspace.id),
         ]);
         const recordingById = new Map(recordingRows.map((row) => [row.id, row]));
-        const classificationStage = workspace.classification
-          ? stageNames.get(workspace.classification.appliedSubcategoryId ?? workspace.classification.proposedSubcategoryId ?? "") ?? null
+        // What the AI read the reply as, and — only when different — what was
+        // applied (a person corrected it, or a rule kept the record's stage).
+        const proposedStage = stageNames.get(workspace.classification?.proposedSubcategoryId ?? "") ?? null;
+        const appliedStageId = workspace.classification?.appliedSubcategoryId ?? null;
+        const appliedStage = appliedStageId && appliedStageId !== workspace.classification?.proposedSubcategoryId
+          ? stageNames.get(appliedStageId) ?? null
           : null;
         return {
           recordId: workspace.id,
@@ -630,8 +634,9 @@ function registerAllCrmTools(server: McpServer) {
                 id: workspace.classification.id,
                 status: workspace.classification.status,
                 category: workspace.classification.category,
-                ...(classificationStage ? { subStage: classificationStage } : {}),
+                ...(proposedStage ? { proposed: proposedStage } : {}),
                 ...(workspace.classification.proposedSubcategoryId ? { proposedSubcategoryId: workspace.classification.proposedSubcategoryId } : {}),
+                ...(appliedStage ? { applied: appliedStage, appliedSubcategoryId: appliedStageId } : {}),
                 ...(workspace.classification.suggestedNextActionAt ? { suggestedNextActionAt: iso(workspace.classification.suggestedNextActionAt) } : {}),
                 reasoning: truncate(workspace.classification.reason, 2000),
                 needsConfirmation: workspace.aiChanged,
