@@ -10,6 +10,9 @@ import {
   shouldExtractReferrals,
   validateExtractedReferrals,
   isSuggestedReferralCampaign,
+  matchExistingReferral,
+  type ExistingReferral,
+  type ValidReferral,
   type ReferralOwnIdentity,
   type ReferralValidationContext,
 } from "./referralRules";
@@ -216,5 +219,52 @@ describe("merge fields and suggestions", () => {
   test("a campaign named for referrals is suggested", () => {
     expect(isSuggestedReferralCampaign("Warm Referrals Q4")).toBe(true);
     expect(isSuggestedReferralCampaign("Beauty D2C")).toBe(false);
+  });
+});
+
+describe("matchExistingReferral", () => {
+  const blank: ValidReferral = { name: null, email: null, phone: null, linkedinUrl: null, role: null, companyName: null, context: null, anonymous: false };
+  const row = (over: Partial<ExistingReferral>): ExistingReferral => ({
+    id: "r1", status: "pending", name: null, email: null, phone: null, linkedinUrl: null, role: null, companyName: null, context: null, ...over,
+  });
+
+  test("a new person is new", () => {
+    expect(matchExistingReferral({ ...blank, name: "Meher" }, [row({ name: "Sagar" })])).toEqual({ kind: "new" });
+    expect(matchExistingReferral({ ...blank, name: "Meher" }, [])).toEqual({ kind: "new" });
+  });
+
+  test("a first name, then the full name and number, is one pending referral filled in", () => {
+    const match = matchExistingReferral({ ...blank, name: "Akib Malik", phone: "+919512442446" }, [row({ name: "Akib" })]);
+    expect(match).toEqual({ kind: "pending", id: "r1", fill: { name: "Akib Malik", phone: "+919512442446" } });
+  });
+
+  test("the same number written differently matches", () => {
+    const match = matchExistingReferral({ ...blank, phone: "095124 42446" }, [row({ name: "Akib", phone: "+919512442446" })]);
+    expect(match).toEqual({ kind: "pending", id: "r1", fill: {} });
+  });
+
+  test("a number with no name joins the one pending referral that has a name and nothing else", () => {
+    expect(matchExistingReferral({ ...blank, phone: "+918696569549" }, [row({ name: "Rahul Gupta" })]))
+      .toEqual({ kind: "pending", id: "r1", fill: { phone: "+918696569549" } });
+    // Two such referrals: no guessing.
+    expect(matchExistingReferral({ ...blank, phone: "+918696569549" }, [row({ name: "Rahul" }), row({ id: "r2", name: "Sagar" })]))
+      .toEqual({ kind: "new" });
+  });
+
+  test("already decided: nothing new to store", () => {
+    expect(matchExistingReferral({ ...blank, name: "Meher", phone: "+919611412834" }, [row({ status: "dismissed", name: "Meher" })]))
+      .toEqual({ kind: "decided", id: "r1" });
+    expect(matchExistingReferral({ ...blank, email: "kishore@quanutrition.com" }, [row({ status: "started", email: "kishore@quanutrition.com" })]))
+      .toEqual({ kind: "decided", id: "r1" });
+  });
+
+  test("a pending copy wins over a decided one", () => {
+    const match = matchExistingReferral({ ...blank, name: "Meher" }, [row({ id: "old", status: "dismissed", name: "Meher" }), row({ id: "new", name: "Meher" })]);
+    expect(match.kind === "pending" && match.id).toBe("new");
+  });
+
+  test("same first name with different details are different people", () => {
+    expect(matchExistingReferral({ ...blank, name: "Rahul Gupta" }, [row({ name: "Rahul Sharma" })])).toEqual({ kind: "new" });
+    expect(matchExistingReferral({ ...blank, name: "Rahul", phone: "+911111111111" }, [row({ name: "Rahul", phone: "+912222222222" })])).toEqual({ kind: "new" });
   });
 });

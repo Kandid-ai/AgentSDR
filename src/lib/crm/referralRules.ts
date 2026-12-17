@@ -18,6 +18,21 @@ import type { Referral, ReferralChannel, ReferralEmailChoice, ReferralUpdateRequ
 import { REFERRAL_CHANNELS } from "./referralTypes";
 
 export const CONNECTED_TO_DIFFERENT_POC_KEY = "connected_to_different_poc";
+/** They said they will send a contact ("Shall I share his email?", "I'll send asap") and have not yet. */
+export const WILL_SHARE_CONTACT_KEY = "will_share_contact";
+
+/**
+ * Stages whose follow-ups ask the lead for a contact: starting or dismissing a
+ * referral answers them, so the record stops asking. Keys must match the live
+ * stage keys exactly — "did_not_connect_to_poc" was here instead of the real
+ * key, and those leads were never released.
+ */
+export const ASK_FOR_CONTACT_STAGE_KEYS: readonly string[] = [
+  CONNECTED_TO_DIFFERENT_POC_KEY,
+  "did_not_connect_to_different_poc",
+  WILL_SHARE_CONTACT_KEY,
+  "left_company",
+];
 
 const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}/gi;
 const PHONE_PATTERN = /\+?\d[\d\s().-]{7,}\d/g;
@@ -503,4 +518,95 @@ export function referralFromRow(row: ReferralRowShape): Referral {
 /** A campaign is pre-selected for a referral when its name says so. */
 export function isSuggestedReferralCampaign(name: string): boolean {
   return /referr/i.test(name);
+}
+
+// --- one referral per person ---------------------------------------------------
+
+/** What an earlier referral on the same record holds, for matching a newly read one. */
+export type ExistingReferral = {
+  id: string;
+  status: Referral["status"];
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  linkedinUrl: string | null;
+  role: string | null;
+  companyName: string | null;
+  context: string | null;
+};
+
+export type ReferralMatch =
+  /** Not seen before on this record: store it. */
+  | { kind: "new" }
+  /** Already decided (started or dismissed): store nothing, ask nothing. */
+  | { kind: "decided"; id: string }
+  /** Still pending: fill in what it lacks (empty when it adds nothing). */
+  | { kind: "pending"; id: string; fill: Partial<Pick<ValidReferral, "name" | "email" | "phone" | "linkedinUrl" | "role" | "companyName" | "context">> };
+
+function nameTokens(name: string | null): string[] {
+  return (name ?? "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+}
+
+/** "Akib" and "Akib Malik" are one person; "Akib Malik" and "Akib Khan" are not. */
+function namesAgree(a: string | null, b: string | null): boolean {
+  const left = nameTokens(a);
+  const right = nameTokens(b);
+  if (!left.length || !right.length) return false;
+  if (left.join(" ") === right.join(" ")) return true;
+  const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
+  return shorter.length === 1 && shorter[0].length >= 3 && longer[0] === shorter[0];
+}
+
+function slugOf(url: string | null): string | null {
+  return url ? linkedinSlugsIn(url)[0] ?? null : null;
+}
+
+/** Two contacts that carry the same kind of detail with different values are different people. */
+function detailsConflict(a: ValidReferral | ExistingReferral, b: ValidReferral | ExistingReferral): boolean {
+  if (a.email && b.email && a.email.toLowerCase() !== b.email.toLowerCase()) return true;
+  if (a.phone && b.phone && phoneTail(a.phone) !== phoneTail(b.phone)) return true;
+  const slugA = slugOf(a.linkedinUrl);
+  const slugB = slugOf(b.linkedinUrl);
+  return Boolean(slugA && slugB && slugA !== slugB);
+}
+
+function sameContact(item: ValidReferral, row: ExistingReferral): boolean {
+  if (item.email && row.email && item.email.toLowerCase() === row.email.toLowerCase()) return true;
+  if (item.phone && row.phone && phoneTail(item.phone) === phoneTail(row.phone)) return true;
+  const slug = slugOf(item.linkedinUrl);
+  if (slug && slug === slugOf(row.linkedinUrl)) return true;
+  return namesAgree(item.name, row.name) && !detailsConflict(item, row);
+}
+
+function hasDetail(row: ValidReferral | ExistingReferral): boolean {
+  return Boolean(row.email || row.phone || row.linkedinUrl);
+}
+
+/**
+ * Whether a contact read from a new reply is someone this record already has a
+ * referral for. People send a name in one message and the number in the next;
+ * each used to become its own referral, so half of all dismissals were copies.
+ * Matches on the same email, phone or LinkedIn profile, or an agreeing name
+ * with no conflicting detail. A detail sent with no name ("+91 98201 13368")
+ * joins the record's one pending referral that has a name and no details yet.
+ */
+export function matchExistingReferral(item: ValidReferral, existing: readonly ExistingReferral[]): ReferralMatch {
+  const matches = existing.filter((row) => sameContact(item, row));
+  let row = matches.find((candidate) => candidate.status === "pending") ?? matches[0];
+  if (!row && !item.name && hasDetail(item)) {
+    const waiting = existing.filter((candidate) => candidate.status === "pending" && candidate.name && !hasDetail(candidate));
+    if (waiting.length === 1) row = waiting[0];
+  }
+  if (!row) return { kind: "new" };
+  if (row.status !== "pending") return { kind: "decided", id: row.id };
+
+  const fill: Extract<ReferralMatch, { kind: "pending" }>["fill"] = {};
+  if (item.name && (!row.name || (nameTokens(item.name).length > nameTokens(row.name).length && namesAgree(item.name, row.name)))) fill.name = item.name;
+  if (item.email && !row.email) fill.email = item.email;
+  if (item.phone && !row.phone) fill.phone = item.phone;
+  if (item.linkedinUrl && !row.linkedinUrl) fill.linkedinUrl = item.linkedinUrl;
+  if (item.role && !row.role) fill.role = item.role;
+  if (item.companyName && !row.companyName) fill.companyName = item.companyName;
+  if (item.context && !row.context) fill.context = item.context;
+  return { kind: "pending", id: row.id, fill };
 }

@@ -22,8 +22,11 @@ import "server-only";
  * its own, Urgent campaigns first. The referred person's replies on the
  * thread land on the referrer's record (src/lib/outreach/replyBridge.ts) and
  * stop their campaign; the campaign's emails on that thread are copied into
- * that conversation (outreachHistory.ts). Starting a referral also ends the
- * referrer's own "ask for the contact" follow-ups (ASK_FOR_CONTACT_STAGES).
+ * that conversation (outreachHistory.ts). Starting or dismissing a referral
+ * also ends the referrer's own "ask for the contact" follow-ups
+ * (ASK_FOR_CONTACT_STAGE_KEYS). A contact repeated or completed in a later
+ * message fills in the pending referral instead of making a copy
+ * (matchExistingReferral).
  */
 import { personVariables, variableValue } from "@/lib/leads/variables";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
@@ -62,6 +65,8 @@ import {
   parseReferralUpdate,
   referralFromRow,
   referralMergeFields,
+  ASK_FOR_CONTACT_STAGE_KEYS,
+  matchExistingReferral,
   referralStillIdentified,
   type ReferralFieldChanges,
   type ValidReferral,
@@ -287,7 +292,34 @@ export async function insertExtractedReferrals(
   model: string | null,
 ): Promise<number> {
   let inserted = 0;
+  const existing = await tx.select({
+    id: crmReferrals.id,
+    status: crmReferrals.status,
+    name: crmReferrals.name,
+    email: crmReferrals.email,
+    phone: crmReferrals.phone,
+    linkedinUrl: crmReferrals.linkedinUrl,
+    role: crmReferrals.role,
+    companyName: crmReferrals.companyName,
+    context: crmReferrals.context,
+  }).from(crmReferrals).where(and(inOrg(crmReferrals), eq(crmReferrals.crmRecordId, record.id)));
   for (const item of items) {
+    // One referral per person: a later message that repeats or completes a
+    // contact fills in the pending one, and a decided one is not asked again.
+    const match = matchExistingReferral(item, existing);
+    if (match.kind === "decided") continue;
+    if (match.kind === "pending") {
+      if (!Object.keys(match.fill).length) continue;
+      const [updated] = await tx.update(crmReferrals)
+        .set({ ...match.fill, updatedAt: new Date() })
+        .where(and(inOrg(crmReferrals), eq(crmReferrals.id, match.id), eq(crmReferrals.status, "pending")))
+        .returning();
+      if (!updated) continue;
+      const index = existing.findIndex((row) => row.id === match.id);
+      if (index >= 0) existing[index] = { ...existing[index], ...match.fill };
+      await appendReferralEvent(tx, record, "referral.updated", { type: "ai", ref: model }, { referralId: match.id, messageId, fields: Object.keys(match.fill) });
+      continue;
+    }
     const [row] = await tx.insert(crmReferrals).values({
       organizationId: currentOrganizationId(),
       crmRecordId: record.id,
@@ -298,6 +330,7 @@ export async function insertExtractedReferrals(
       source: "ai",
     }).onConflictDoNothing().returning();
     if (!row) continue;
+    existing.push(row);
     inserted += 1;
     await appendReferralEvent(tx, record, "referral.detected", { type: "ai", ref: model }, { referralId: row.id, messageId, label: referralLabel(row) });
   }
@@ -340,6 +373,11 @@ export async function dismissReferral(id: string, actorName: string): Promise<Re
       .where(and(inOrg(crmReferrals), eq(crmReferrals.id, id)))
       .returning();
     await appendReferralEvent(tx, record, "referral.dismissed", { type: "human", ref: actorName }, { referralId: id, label: referralLabel(updated) });
+    // A dismissed referral answers the referrer's "who should we talk to?" as
+    // much as a started one: stop asking them (unless another is still to decide).
+    const [stillPending] = await tx.select({ id: crmReferrals.id }).from(crmReferrals)
+      .where(and(inOrg(crmReferrals), eq(crmReferrals.crmRecordId, record.id), eq(crmReferrals.status, "pending"))).limit(1);
+    if (!stillPending) await settleReferrerFollowUpsInTransaction(tx, record.id);
     return referralFromRow(updated);
   });
 }
@@ -604,12 +642,10 @@ async function emailSending(referral: ReferralRow, choice: ReferralEmailChoice):
   return { pin, replyThread, ccEmails, bccEmails, summary };
 }
 
-/** Stages whose follow-ups ask the lead for a contact: starting a referral answers them. */
-const ASK_FOR_CONTACT_STAGES = ["connected_to_different_poc", "did_not_connect_to_poc", "left_company"];
-
 /**
- * The referrer told us who to talk to, so their record stops chasing them for
- * it: on an "ask for a contact" stage, its sequence run ends, open drafts
+ * The referrer told us who to talk to (or a person decided not to pursue who
+ * they named), so their record stops chasing them for it: on an "ask for a
+ * contact" stage, its sequence run ends, open drafts
  * lapse and the record goes quiet until someone writes. Other stages are left
  * alone (a lead who is interested and also names a colleague keeps their own
  * follow-ups).
@@ -618,7 +654,7 @@ async function settleReferrerFollowUpsInTransaction(tx: CrmTransaction, recordId
   const record = await lockCrmRecord(tx, recordId);
   if (!record.subcategoryId) return false;
   const [stage] = await tx.select({ key: crmSubcategories.key }).from(crmSubcategories).where(eq(crmSubcategories.id, record.subcategoryId)).limit(1);
-  if (!stage || !ASK_FOR_CONTACT_STAGES.includes(stage.key)) return false;
+  if (!stage || !ASK_FOR_CONTACT_STAGE_KEYS.includes(stage.key)) return false;
   const now = new Date();
   await interruptActiveSequenceRunInTransaction(tx, { recordId: record.id, reason: "referral_started", contextVersion: record.contextVersion });
   await tx.update(crmDrafts).set({ status: "stale", updatedAt: now })

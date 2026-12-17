@@ -11,6 +11,7 @@ import {
   MEETING_REQUESTED_GUIDANCE,
 } from "./callRequested";
 import { seedFollowUpTemplateInTransaction } from "./followUpTemplate";
+import { CANT_HELP_GUIDANCE, CONNECTED_TO_DIFFERENT_POC_GUIDANCE, WILL_SHARE_CONTACT_GUIDANCE } from "./wrongPersonStages";
 import { NO_REPLY_NEXT_STEP_DAYS, QUIET_RULE_OFF_STAGE_KEYS } from "./actionGroups";
 import { crmPipelines, crmSettings, crmStageTasks, crmSubcategories, type CrmCategoryKey } from "./schema";
 
@@ -206,18 +207,29 @@ export const DEFAULT_SUBCATEGORIES: readonly DefaultSubcategory[] = [
     stageRank: 6,
   },
   {
+    // Was "Did Not Connect to Different POC"; the key stays.
     categoryKey: "other",
-    name: "Did Not Connect to Different POC",
-    description: "The person is not the right contact and has not yet provided or connected us with the appropriate point of contact.",
-    classificationGuidance: "Use when the recipient says they are not the correct person, but no alternate contact or introduction has been provided.",
+    key: "did_not_connect_to_different_poc",
+    name: "Can't Help",
+    description: "Not the right person, and they have not given or offered a contact: they don't know who it is, or can't or won't share.",
+    classificationGuidance: CANT_HELP_GUIDANCE,
     sortOrder: 10,
+    stageRank: null,
+  },
+  {
+    categoryKey: "other",
+    key: "will_share_contact",
+    name: "Will Share Contact",
+    description: "Not the right person, but they offered or promised to send who is, and have not sent it yet.",
+    classificationGuidance: WILL_SHARE_CONTACT_GUIDANCE,
+    sortOrder: 15,
     stageRank: null,
   },
   {
     categoryKey: "other",
     name: "Connected to Different POC",
     description: "A contact has referred us to or shared details for a different person who is the appropriate point of contact.",
-    classificationGuidance: "Use when the recipient provides another person's contact information, copies them into the conversation, or makes a direct introduction to the correct point of contact.",
+    classificationGuidance: CONNECTED_TO_DIFFERENT_POC_GUIDANCE,
     sortOrder: 20,
     stageRank: null,
   },
