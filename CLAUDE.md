@@ -578,11 +578,19 @@ Every CRM draft reads the record's latest recorded meetings (≤ 3: Fathom's
 summary without its timestamp links, else the AI notes; ≤ 4k characters
 each) as `whatsapp_call` context (`loadRecordedMeetingMessages`,
 `src/lib/crm/callHistory.ts`), so a recap after a demo and the follow-ups
-after it are written from what was said and agreed. Onboarding's Demo done
-stage gets "Demo done: recap and next step"
+after it are written from what was said and agreed. Onboarding's Meeting done
+stage (key `demo_done`) gets "Meeting done: recap and next step"
 (`scripts/apply-crm-demo-done-sequence.ts`): the recap is drafted the moment
 a lead enters the stage, then nudges on the agreed next step, each for a
 person to send from Action required.
+
+**There is one "Meeting done", and no "Demo done"** (17 Dec 2026): the
+meeting is the demo. Onboarding's first stage keeps the key `demo_done` but
+is named "Meeting done"; Pre-demo's old `meeting_done` stage, which only
+handed leads off to it, is archived
+(`scripts/rename-demo-done-to-meeting-done.ts`; the pipeline template does
+the same for a new organization). Never call a stage or label "Demo done";
+"Demo requested" stays.
 
 **Meetings log and AI notes** (`docs/crm/meetings-log-plan.md`, schema
 `scripts/add-meeting-notes.ts`). `log.ts` is one raw SQL over three kinds of

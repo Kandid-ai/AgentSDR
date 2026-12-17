@@ -489,12 +489,12 @@ export function formatStageDays(days: number): string {
   return days === 1 ? "1 day" : `${days} days`;
 }
 
-/** "In Demo done · 4 days". */
+/** "In Meeting done · 4 days". */
 export function stageAgeLabel(stageName: string, days: number): string {
   return `In ${stageName} · ${formatStageDays(days)}`;
 }
 
-/** The Action required label of group `stuck`: "Stuck in Demo done for 4 days". */
+/** The Action required label of group `stuck`: "Stuck in Meeting done for 4 days". */
 export function stuckLabel(stageName: string, days: number): string {
   return `Stuck in ${stageName} for ${days === 1 ? "1 day" : `${days} days`}`;
 }

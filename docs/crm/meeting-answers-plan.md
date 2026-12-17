@@ -33,8 +33,8 @@ rep what the next step was.
 | Rescheduled | Meeting Booked; the meeting is closed (cancelled) and opens again when its calendar event moves | — |
 | Not interested | Closed as lost, with a reason | — |
 | Not interested right now | Pre-demo → Not Required Right Now | Follow up, on the date picked (default +30 days) |
-| Interested, not decided yet | Onboarding → Demo done | (their next step) |
-| Will install / wants a trial | Onboarding → Demo done | Get the app installed |
+| Interested, not decided yet | Onboarding → Meeting done | (their next step) |
+| Will install / wants a trial | Onboarding → Meeting done | Get the app installed |
 | App installed | Onboarding → App installed | — |
 
 Every answer that puts the lead in Onboarding (Interested not decided, Will
@@ -100,3 +100,8 @@ for an answer. A team call can be ignored (`call_recordings.review_state =
 
 The 117 Demo done leads from before were left as they are (user's choice,
 8 Dec).
+
+**17 Dec 2026:** "Demo done" was renamed "Meeting done" (key `demo_done`
+kept), and Pre-demo's own "Meeting Done", which only handed off to it, was
+archived (`scripts/rename-demo-done-to-meeting-done.ts`). The 126 leads there
+stayed where they were; nothing was sent.

@@ -1,7 +1,8 @@
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
-import type { CrmActionGroup } from "./actionGroups";
+import { NO_REPLY_NEXT_STEP_DAYS, type CrmActionGroup } from "./actionGroups";
 import { FOLLOW_UP_EVENT } from "./followUpNote";
 import { WHATSAPP_GROUP_RECENT_DEMO_DAYS } from "./whatsappGroupContract";
+import { DO_NOT_CONTACT_STAGE_KEY } from "./fallbackStage";
 
 /** The crm_records columns the grouping reads — Drizzle columns, or raw `r.<column>` under an alias. */
 export type CrmRecordColumns = { id: SQLWrapper; workflowState: SQLWrapper; nextActionAt: SQLWrapper; pipelineId: SQLWrapper };
@@ -16,7 +17,8 @@ export function crmActionableSql(r: CrmRecordColumns): SQL {
   return sql`(${r.workflowState} in ('action_required', 'error')
     or (${r.workflowState} = 'waiting' and ${r.nextActionAt} <= now())
     or (${r.workflowState} <> 'closed' and (${crmMeetingOutcomeDueSql(r)} or ${crmReferralPendingSql(r)} or ${crmTaskDueSql(r)} or ${crmStuckSql(r)} or ${crmWhatsappGroupDueSql(r)}))
-    or ${crmHumanRunNeedsNextStepSql(r)})`;
+    or ${crmHumanRunNeedsNextStepSql(r)}
+    or ${crmNoReplyNeedsNextStepSql(r)})`;
 }
 
 /**
@@ -98,8 +100,8 @@ export function crmStuckDaysSql(r: Pick<CrmRecordColumns, "id"> & { stageEntered
 
 /**
  * A customer WhatsApp group is due (docs/crm/whatsapp-groups-plan.md): the
- * record is open, anywhere in the onboarding pipeline (the one with the Demo
- * done stage: Demo done, App installed and every step after), with a meeting
+ * record is open, anywhere in the onboarding pipeline (the one with the
+ * `demo_done` stage, shown as "Meeting done": it, App installed and every step after), with a meeting
  * that took place within WHATSAPP_GROUP_RECENT_DEMO_DAYS days (a person's
  * answer, docs/crm/meeting-answers-plan.md), nobody (Do Not Contact) has said stop,
  * no group exists (or "no group" was chosen: a failed one does not count, so
@@ -136,6 +138,44 @@ export function crmHumanRunNeedsNextStepSql(r: CrmRecordColumns): SQL {
     and ${r.id} not in (select open_task.crm_record_id from crm_record_tasks open_task where open_task.status = 'open')
     and ${r.id} not in (select open_draft.crm_record_id from crm_drafts open_draft
       where open_draft.status in ('generating', 'awaiting_review', 'failed', 'delivery_uncertain')))`;
+}
+
+/**
+ * A record of an AI-run pipeline that went quiet after WE wrote last: open
+ * (idle or waiting) with nothing scheduled (next_action_at NULL, which also
+ * rules out "Follow up later" parking), a classification, our last message at
+ * least NO_REPLY_NEXT_STEP_DAYS old and newer than their last, no call to the
+ * person in that time, no open task / open draft / active sequence run, no
+ * upcoming booked meeting, not Do Not Contact (policy or stage), and the newest classification
+ * not an out-of-office (that flow restores outreach itself). A person picks
+ * the next step. Everything is read through the record's own row in an
+ * uncorrelated `id in (select …)`, for the reason given at
+ * crmMeetingOutcomeDueSql; `r` only supplies the id.
+ */
+export function crmNoReplyNeedsNextStepSql(r: Pick<CrmRecordColumns, "id">): SQL {
+  const days = sql.raw(String(NO_REPLY_NEXT_STEP_DAYS));
+  return sql`${r.id} in (select quiet.id from crm_records quiet
+    where quiet.workflow_state in ('idle', 'waiting')
+      and quiet.next_action_at is null
+      and quiet.category_key is not null
+      and quiet.pipeline_id in (select ai_pipeline.id from crm_pipelines ai_pipeline where ai_pipeline.ai_moves_stages = true)
+      and quiet.last_outbound_at is not null
+      and quiet.last_outbound_at > coalesce(quiet.last_inbound_at, '-infinity'::timestamptz)
+      and quiet.last_outbound_at <= now() - make_interval(days => ${days})
+      and quiet.person_id not in (select quiet_call.person_id from call_sessions quiet_call
+        where quiet_call.person_id is not null and quiet_call.started_at > now() - make_interval(days => ${days}))
+      and quiet.id not in (select quiet_task.crm_record_id from crm_record_tasks quiet_task where quiet_task.status = 'open' and quiet_task.crm_record_id is not null)
+      and quiet.id not in (select quiet_draft.crm_record_id from crm_drafts quiet_draft
+        where quiet_draft.status in ('generating', 'awaiting_review', 'failed', 'delivery_uncertain') and quiet_draft.crm_record_id is not null)
+      and quiet.id not in (select quiet_run.crm_record_id from crm_sequence_runs quiet_run where quiet_run.status = 'active' and quiet_run.crm_record_id is not null)
+      and quiet.id not in (select quiet_meeting.crm_record_id from crm_meetings quiet_meeting
+        where quiet_meeting.status = 'booked' and quiet_meeting.start_at > now() and quiet_meeting.crm_record_id is not null)
+      and quiet.person_id not in (select quiet_policy.person_id from crm_person_contact_policies quiet_policy where quiet_policy.do_not_contact and quiet_policy.person_id is not null)
+      and (quiet.subcategory_id is null or quiet.subcategory_id not in (select dnc_stage.id from crm_subcategories dnc_stage where dnc_stage.key = '${sql.raw(DO_NOT_CONTACT_STAGE_KEY)}'))
+      and not coalesce((select ooo.key = 'out_of_office' from crm_classifications quiet_class
+          join crm_subcategories ooo on ooo.id = coalesce(quiet_class.applied_subcategory_id, quiet_class.proposed_subcategory_id)
+          where quiet_class.crm_record_id = quiet.id
+          order by quiet_class.created_at desc limit 1), false))`;
 }
 
 /**

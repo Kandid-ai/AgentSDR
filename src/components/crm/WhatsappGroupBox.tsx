@@ -198,7 +198,7 @@ export function AddGroupMembersDialog({ recordId, open, onOpenChange, onAdded }:
   );
 }
 
-/** Action required: the row's tools for a Demo done record that should get a group. */
+/** Action required: the row's tools for a Meeting done (or later) record that should get a group. */
 export function WhatsappGroupRowTools({ recordId, name, busy, onMutate, onDone }: {
   recordId: string;
   name: string;
@@ -211,7 +211,7 @@ export function WhatsappGroupRowTools({ recordId, name, busy, onMutate, onDone }
   const [open, setOpen] = useState(false);
   return (
     <div className="min-w-0 space-y-1.5">
-      <p className="truncate text-label-sm text-text-strong-950">Demo done — make a WhatsApp group with {name}</p>
+      <p className="truncate text-label-sm text-text-strong-950">Meeting done — make a WhatsApp group with {name}</p>
       <div className="flex flex-wrap items-center gap-1.5" onClick={(event) => event.stopPropagation()}>
         <button type="button" className={cn(primaryButtonClass, "h-8 px-2.5")} disabled={busy} onClick={() => setOpen(true)}><RiWhatsappLine className="size-4" aria-hidden="true" />Create group</button>
         <button type="button" className={subtleButtonClass} disabled={busy} onClick={() => void onMutate(`/records/${recordId}/whatsapp-group/skip`, {}, "POST", "No group for this lead")}>No group</button>

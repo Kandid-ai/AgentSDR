@@ -1,7 +1,9 @@
 /**
  * Give one organization the multi-pipeline CRM layout (docs/crm/multi-pipeline-plan.md,
  * "Template"): Pre-demo (the default pipeline, renamed) -> Onboarding -> Customers,
- * with hand-offs between them and the onboarding stage tasks.
+ * with hand-offs between them and the onboarding stage tasks. The default
+ * pipeline's own "Meeting Done" is archived: Onboarding's first stage,
+ * "Meeting done" (key demo_done), is that step.
  *
  * Run with:
  *   bun run --conditions=react-server scripts/apply-crm-pipeline-template.ts --org <organizationId> [--onboarding-owner <email>] [--apply]
@@ -70,7 +72,7 @@ const ONBOARDING: PipelineSpec = {
   position: 1,
   stages: [
     // The ladder as it is worked (8 Dec 2026; scripts/reshape-onboarding-ladder.ts brings an existing organization to it).
-    { key: "demo_done", name: "Demo done", categoryKey: "interested", rank: 1 },
+    { key: "demo_done", name: "Meeting done", categoryKey: "interested", rank: 1 },
     { key: "app_installed", name: "App installed (Meta connected)", categoryKey: "interested", rank: 2 },
     { key: "trial_page_created", name: "Trial page created", categoryKey: "interested", rank: 3 },
     { key: "trial_page_live", name: "Trial page shared", categoryKey: "interested", rank: 4 },
@@ -93,7 +95,7 @@ const CUSTOMERS: PipelineSpec = {
 /** Stage key -> tasks (title, due after N minutes), in order. Keys are unique across Call requested, Onboarding and Customers. */
 const TASKS: Record<string, Array<{ title: string; dueAfterMinutes: number }>> = {
   [CALL_REQUESTED_STAGE_KEY]: [{ title: CALL_TASK_TITLE, dueAfterMinutes: CALL_TASK_DUE_MINUTES }],
-  // Demo done has none: the meeting's answer adds "Get the app installed" when they will install (meetingAnswerRules.ts).
+  // Meeting done (key demo_done) has none: the meeting's answer adds "Get the app installed" when they will install (meetingAnswerRules.ts).
   app_installed: [{ title: "Create their trial page", dueAfterMinutes: 1 * DAY }],
   trial_page_created: [{ title: "Share the trial page with them", dueAfterMinutes: 1 * DAY }],
   trial_page_live: [{ title: "Get the plan approved (trial starts)", dueAfterMinutes: 2 * DAY }],
@@ -267,9 +269,7 @@ async function run(tx: Tx): Promise<void> {
 
   // ---- 5. Hand-offs.
   console.log("\nHand-offs");
-  const meetingDone = defaultByKey.get("meeting_done") ?? null;
   const links: Array<{ label: string; from: StageRow | null; to: StageRow | null }> = [
-    { label: "meeting_done (Pre-demo) -> demo_done (Onboarding)", from: meetingDone, to: created[ONBOARDING.name].stages.get("demo_done") ?? null },
     { label: "first_charge (Onboarding) -> active (Customers)", from: created[ONBOARDING.name].stages.get("first_charge") ?? null, to: created[CUSTOMERS.name].stages.get("active") ?? null },
   ];
   for (const link of links) {
@@ -281,8 +281,22 @@ async function run(tx: Tx): Promise<void> {
         if (apply) await tx.update(crmSubcategories).set({ handoffSubcategoryId: link.to.id, updatedAt: new Date() }).where(eq(crmSubcategories.id, link.from.id));
       }
     } else if (!link.from && !link.to) log(`${link.label}: set (both stages are new or missing)`);
-    else if (!link.from && link.label.startsWith("meeting_done")) log(`${link.label}: WARNING the default pipeline has no meeting_done stage; skipped`);
     else log(`${link.label}: set once the new stages exist`);
+  }
+
+  // One "Meeting done" (17 Dec 2026): Onboarding's demo_done stage IS the
+  // meeting done, so the default pipeline's own meeting_done is archived
+  // rather than handing off to it (scripts/rename-demo-done-to-meeting-done.ts
+  // did the same for an existing organization). Kept while it holds records.
+  const meetingDone = defaultByKey.get("meeting_done") ?? null;
+  if (meetingDone?.active) {
+    const [held] = await tx.select({ count: sql<number>`count(*)::int` }).from(crmRecords)
+      .where(and(inOrg(crmRecords), eq(crmRecords.subcategoryId, meetingDone.id)));
+    if (held?.count) log(`meeting_done (Pre-demo): WARNING holds ${held.count} record(s); left active (move them to Onboarding → Meeting done, then re-run)`);
+    else {
+      log("meeting_done (Pre-demo): archived (Onboarding's Meeting done replaces it)");
+      if (apply) await tx.update(crmSubcategories).set({ active: false, handoffSubcategoryId: null, updatedAt: new Date() }).where(eq(crmSubcategories.id, meetingDone.id));
+    }
   }
 
   // ---- 6. Stage tasks.

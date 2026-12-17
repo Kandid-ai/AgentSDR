@@ -14,7 +14,7 @@
  *   (date), App installed on (date, fills on entering App installed), First
  *   charge on (date, fills on entering First charge collected), What we
  *   promised (long_text).
- * - Stuck limits: Demo done 3, App installed 2, Plan approved 3, Trial page
+ * - Stuck limits: Meeting done (demo_done) 3, App installed 2, Plan approved 3, Trial page
  *   live 4, First result 7, Needs attention 2 days.
  * - The Onboarding and Customers board views (a view filtered to that
  *   pipeline, or named like it) get the "In stage" list column.

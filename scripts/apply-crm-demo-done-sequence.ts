@@ -63,8 +63,8 @@ const step = (name: string, delayMinutes: number, aiInstructions: string) => ({
 });
 
 const SEQUENCE = {
-  name: "Demo done: recap and next step",
-  description: `A recap of the demo drafted right after it, then nudges on the next step agreed on the call, for a person to review and send. ${MARKER}`,
+  name: "Meeting done: recap and next step",
+  description: `A recap of the meeting drafted right after it, then nudges on the next step agreed on the call, for a person to review and send. ${MARKER}`,
   steps: [
     step("Reply", 0, "Answer what they wrote, using the thread and the recorded meeting summary in recentConversation. Keep it short and move toward the next step agreed on the call."),
     // Follow-ups need a positive delay; one minute is "right after".

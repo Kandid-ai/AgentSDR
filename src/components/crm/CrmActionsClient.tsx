@@ -814,7 +814,7 @@ export function describeAction(action: Action, categories: Data[], pipeline: boo
     proposedCategoryKey, proposedSubcategoryId, proposedLabel, keepCategoryKey, keepSubcategoryId,
     dueLabel, dueDetail, dueColor, dueIcon, actionText, name, companyDomain, companyLabel,
     dueMeeting: asDueMeeting(action.dueMeeting),
-    // The queue group (crmActionGroupSql): a Demo done record that should get a customer WhatsApp group.
+    // The queue group (crmActionGroupSql): an Onboarding record (Meeting done onward) that should get a customer WhatsApp group.
     wantsWhatsappGroup: action.group === "whatsapp_group",
     // The earliest upcoming meeting and the latest one that has happened (listCrmActions).
     nextMeeting: parseRowNextMeeting(action.nextMeeting),

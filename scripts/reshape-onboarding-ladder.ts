@@ -45,7 +45,7 @@ type StageSpec = {
 };
 
 export const ONBOARDING_LADDER: StageSpec[] = [
-  { key: "demo_done", name: "Demo done", categoryKey: "interested", rank: 1, staleAfterDays: 3, tasks: [] },
+  { key: "demo_done", name: "Meeting done", categoryKey: "interested", rank: 1, staleAfterDays: 3, tasks: [] },
   { key: "app_installed", name: "App installed (Meta connected)", categoryKey: "interested", rank: 2, staleAfterDays: 2, tasks: [{ title: "Create their trial page", dueAfterMinutes: 1 * DAY }] },
   { key: "trial_page_created", name: "Trial page created", categoryKey: "interested", rank: 3, staleAfterDays: 2, tasks: [{ title: "Share the trial page with them", dueAfterMinutes: 1 * DAY }] },
   { key: "trial_page_live", name: "Trial page shared", categoryKey: "interested", rank: 4, staleAfterDays: 3, tasks: [{ title: "Get the plan approved (trial starts)", dueAfterMinutes: 2 * DAY }] },

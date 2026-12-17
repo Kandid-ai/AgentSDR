@@ -104,7 +104,7 @@ export const MEETING_ANSWER_DEFINITIONS: Record<MeetingAnswer, MeetingAnswerDefi
   },
   undecided: {
     label: "Interested, not decided yet",
-    hint: "Onboarding → Demo done, waiting on the next step",
+    hint: "Onboarding → Meeting done, waiting on the next step",
     meeting: "showed",
     stageKey: "demo_done",
     movesBack: true,
@@ -114,7 +114,7 @@ export const MEETING_ANSWER_DEFINITIONS: Record<MeetingAnswer, MeetingAnswerDefi
   },
   will_install: {
     label: "Will install / wants a trial",
-    hint: "Onboarding → Demo done, with a task to get the app installed",
+    hint: "Onboarding → Meeting done, with a task to get the app installed",
     meeting: "showed",
     stageKey: "demo_done",
     movesBack: true,
