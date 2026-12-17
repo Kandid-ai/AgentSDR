@@ -670,6 +670,8 @@ export async function listCrmActions(input: CrmActionFilters = {}) {
                   lastOutboundAt: row.record.lastOutboundAt,
                   run: finishedRun ? { status: finishedRun.status, followUpsSent: Number(finishedRun.followUpsSent), followUpsLastSentAt: finishedRun.followUpsLastSentAt ? new Date(finishedRun.followUpsLastSentAt) : null } : null,
                   stageEnteredAt: row.record.stageEnteredAt,
+                  outOfOffice: row.subcategory?.key === "out_of_office",
+                  namedDateAt: classification?.suggestedNextActionAt ?? null,
                 })
               : !row.pipeline.aiMovesStages && !nextTask && !draft
                 ? "Add a next step"

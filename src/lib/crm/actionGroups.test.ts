@@ -86,7 +86,8 @@ describe("nothing planned and nothing happening", () => {
     expect(sql).not.toContain("finish_action");
     expect(sql).toContain("quiet_stage.when_quiet = 'bring_back'");
     expect(sql).toContain("quiet.last_inbound_at >= coalesce(quiet.last_outbound_at");
-    expect(sql).toContain("quiet_stage.key not in ('out_of_office', 'do_not_contact')");
+    expect(sql).not.toContain("quiet_stage.key not in");
+    expect(sql).toContain("quiet_named.suggested_next_action_at");
     expect(sql).toContain("quiet_task.status = 'open'");
     expect(sql).toContain("quiet_draft.status in");
     expect(sql).toContain("quiet_stage.quiet_after_days is not null");
@@ -95,8 +96,8 @@ describe("nothing planned and nothing happening", () => {
     expect(sql).toContain("quiet_call.started_at > now() - make_interval(days => quiet_stage.quiet_after_days)");
     expect(sql).toContain("quiet_run.status = 'active'");
     expect(sql).toContain("ooo.key = 'out_of_office'");
-    expect(sql).toContain("quiet_policy.do_not_contact");
-    expect(sql).toContain("dnc_stage.key = 'do_not_contact'");
+    expect(sql).not.toContain("quiet_policy.do_not_contact");
+    expect(sql).not.toContain("dnc_stage");
     const group = new PgDialect().sqlToQuery(crmActionGroupSql(crmRecords)).sql;
     expect(group.indexOf("else 'next_step'")).toBeGreaterThan(group.lastIndexOf("then 'follow_up'"));
   });
@@ -126,6 +127,11 @@ describe("nextStepWhyLabel", () => {
   });
   test("we wrote last, nothing followed", () => {
     expect(nextStepWhyLabel({ ...base, lastOutboundAt: new Date("2026-12-12T10:00:00Z") })).toBe("No follow-ups for this stage · we wrote on 12 Dec");
+  });
+  test("out of office, with and without a return day", () => {
+    const ooo = { ...base, stageName: "Out of Office", lastInboundAt: new Date("2026-12-10T10:00:00Z"), lastOutboundAt: new Date("2026-12-05T10:00:00Z"), outOfOffice: true };
+    expect(nextStepWhyLabel({ ...ooo, namedDateAt: new Date("2027-01-05T00:00:00Z") })).toBe("Out of office · back on 5 Jan");
+    expect(nextStepWhyLabel(ooo)).toBe("Out of office since 10 Dec");
   });
   test("otherwise the days in the stage", () => {
     expect(nextStepWhyLabel(base)).toBe("Nothing for 16 days in Interested");

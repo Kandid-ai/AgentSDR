@@ -617,8 +617,7 @@ function CategorySection({
                 <Table.Row>
                   <Table.Head scope="col" className="px-4">Subcategory</Table.Head>
                   <Table.Head scope="col" className="w-64 px-4">Sequence</Table.Head>
-                  <Table.Head scope="col" className="w-32 px-4" title="If nothing is planned for a lead and nothing has happened for this many days, the Then choice applies. Empty = never.">After</Table.Head>
-                  <Table.Head scope="col" className="w-48 px-4" title="What happens when those quiet days pass.">Then</Table.Head>
+                  <Table.Head scope="col" className="w-96 px-4" title="Once nothing is planned for a lead (no follow-up, task or meeting) and nothing has happened for this many days, this happens.">When nothing is pending</Table.Head>
                   <Table.Head scope="col" className="w-14 px-4"><span className="sr-only">Actions</span></Table.Head>
                 </Table.Row>
               </Table.Header>
@@ -678,8 +677,6 @@ function SubcategoryRow({
   const name = String(item.name ?? "Unnamed");
   const records = Number(item.activeRecordCount ?? item.recordCount ?? 0);
   const busy = busyKey.endsWith(`:${id}`);
-  const stageKey = String(item.key ?? "");
-  const automatic = stageKey === "out_of_office" || stageKey === "do_not_contact";
 
   return (
     <Table.Row className={cn(busy && "opacity-60")} aria-busy={busy || undefined}>
@@ -703,20 +700,9 @@ function SubcategoryRow({
           onChange={(value) => void onAssign(item, value)}
         />
       </Table.Cell>
-      {automatic ? (
-        <Table.Cell colSpan={2} className="px-4 py-3 align-top">
-          <span className="text-paragraph-sm text-text-soft-400">Handled automatically</span>
-        </Table.Cell>
-      ) : (
-        <>
-          <Table.Cell className="px-4 py-3 align-top">
-            <QuietDaysCell item={item} name={name} disabled={archived || Boolean(busyKey)} onSaved={onReload} />
-          </Table.Cell>
-          <Table.Cell className="px-4 py-3 align-top">
-            <WhenQuietCell item={item} name={name} disabled={archived || Boolean(busyKey)} onSaved={onReload} />
-          </Table.Cell>
-        </>
-      )}
+      <Table.Cell className="px-4 py-3 align-top">
+        <WhenNothingPendingCell item={item} name={name} disabled={archived || Boolean(busyKey)} onSaved={onReload} />
+      </Table.Cell>
       <Table.Cell className="px-4 py-3 align-top">
         <div className="flex justify-end">
           <Dropdown.Root>
@@ -755,77 +741,32 @@ function SubcategoryRow({
   );
 }
 
-/**
- * The stage's "Bring back after N quiet days" (crm_subcategories.quiet_after_days),
- * edited in place so every stage can be set from the list: saved on blur or
- * Enter; empty = never (actionGroups.server.ts crmNoReplyNeedsNextStepSql).
- */
-function QuietDaysCell({ item, name, disabled, onSaved }: { item: Category; name: string; disabled: boolean; onSaved: () => void }) {
-  const saved = typeof item.quietAfterDays === "number" ? item.quietAfterDays : null;
-  const [value, setValue] = useState(saved === null ? "" : String(saved));
-  const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
-  const [error, setError] = useState("");
-  useEffect(() => { setValue(saved === null ? "" : String(saved)); }, [saved]);
-  const parsed = value.trim() === "" ? ({ ok: true, value: null } as const) : parseStaleAfterDays(Number(value));
-  const save = async () => {
-    if (!parsed.ok || parsed.value === saved) return;
-    setState("saving");
-    setError("");
-    try {
-      await crmFetch(`/subcategories/${itemId(item)}`, { method: "PATCH", body: JSON.stringify({ quietAfterDays: parsed.value }) });
-      setState("saved");
-      onSaved();
-    } catch (cause) {
-      setState("error");
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  };
-  return (
-    <div>
-      <div className="flex items-center gap-1.5">
-        <Input.Root size="xsmall" className="w-16" hasError={!parsed.ok || state === "error"}>
-          <Input.Wrapper>
-            <Input.Input
-              type="number"
-              min={1}
-              max={STALE_AFTER_DAYS_MAX}
-              step={1}
-              value={value}
-              placeholder="Off"
-              disabled={disabled || state === "saving"}
-              aria-label={`${name}: remind me after this many days with nothing happening`}
-              onChange={(event) => { setValue(event.target.value); setState("idle"); }}
-              onBlur={() => void save()}
-              onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); }}
-            />
-          </Input.Wrapper>
-        </Input.Root>
-        <span className="text-paragraph-xs text-text-sub-600">days</span>
-      </div>
-      {(!parsed.ok || state === "error") && <p className="mt-1 text-paragraph-xs text-error-base">{!parsed.ok ? "1 to 365, or empty" : error}</p>}
-      {state === "saved" && <p className="mt-1 text-paragraph-xs text-text-sub-600">Saved</p>}
-    </div>
-  );
-}
-
 type WhenQuiet = "bring_back" | "close" | "loop";
 const WHEN_QUIET_OPTIONS: { value: WhenQuiet; label: string; dot: string }[] = [
-  { value: "close", label: "Close the lead", dot: "bg-error-base" },
+  { value: "close", label: "Close", dot: "bg-error-base" },
   { value: "bring_back", label: "Bring back to me", dot: "bg-warning-base" },
   { value: "loop", label: "Long-term loop", dot: "bg-success-base" },
 ];
 
-/** What a stage does once its quiet days pass (crm_subcategories.when_quiet); saves on change. */
-function WhenQuietCell({ item, name, disabled, onSaved }: { item: Category; name: string; disabled: boolean; onSaved: () => void }) {
-  const saved: WhenQuiet = item.whenQuiet === "close" || item.whenQuiet === "loop" ? item.whenQuiet : "bring_back";
+/**
+ * What a stage does once nothing is pending (crm_subcategories.when_quiet after
+ * quiet_after_days), as one sentence with inline controls: "[Close] after [3]
+ * days". The choice saves on change, the days on blur or Enter; every stage
+ * has days (1 to 365). See actionGroups.server.ts crmNoReplyNeedsNextStepSql.
+ */
+function WhenNothingPendingCell({ item, name, disabled, onSaved }: { item: Category; name: string; disabled: boolean; onSaved: () => void }) {
+  const savedWhen: WhenQuiet = item.whenQuiet === "close" || item.whenQuiet === "loop" ? item.whenQuiet : "bring_back";
+  const savedDays = typeof item.quietAfterDays === "number" ? item.quietAfterDays : null;
+  const [days, setDays] = useState(savedDays === null ? "" : String(savedDays));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const change = async (value: string) => {
-    if (value === saved) return;
+  useEffect(() => { setDays(savedDays === null ? "" : String(savedDays)); }, [savedDays]);
+  const parsed = days.trim() === "" ? ({ ok: false } as const) : parseStaleAfterDays(Number(days));
+  const patch = async (body: Record<string, unknown>) => {
     setSaving(true);
     setError("");
     try {
-      await crmFetch(`/subcategories/${itemId(item)}`, { method: "PATCH", body: JSON.stringify({ whenQuiet: value }) });
+      await crmFetch(`/subcategories/${itemId(item)}`, { method: "PATCH", body: JSON.stringify(body) });
       onSaved();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -833,22 +774,46 @@ function WhenQuietCell({ item, name, disabled, onSaved }: { item: Category; name
       setSaving(false);
     }
   };
+  const option = WHEN_QUIET_OPTIONS.find((candidate) => candidate.value === savedWhen) ?? WHEN_QUIET_OPTIONS[1];
   return (
     <div>
-      <Select.Root size="xsmall" value={saved} disabled={disabled || saving} onValueChange={(value) => void change(value)}>
-        <Select.Trigger aria-label={`${name}: what happens after the quiet days`} className="w-full"><Select.Value /></Select.Trigger>
-        <Select.Content>
-          {WHEN_QUIET_OPTIONS.map((option) => (
-            <Select.Item key={option.value} value={option.value}>
-              <span className="flex items-center gap-2">
-                <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", option.dot)} />
-                {option.label}
-              </span>
-            </Select.Item>
-          ))}
-        </Select.Content>
-      </Select.Root>
-      {error && <p className="mt-1 text-paragraph-xs text-error-base">{error}</p>}
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <Select.Root size="xsmall" value={savedWhen} disabled={disabled || saving} onValueChange={(value) => { if (value !== savedWhen) void patch({ whenQuiet: value }); }}>
+          <Select.Trigger aria-label={`${name}: what happens when nothing is pending`} className="w-auto min-w-40">
+            <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", option.dot)} />
+            <Select.Value />
+          </Select.Trigger>
+          <Select.Content>
+            {WHEN_QUIET_OPTIONS.map((candidate) => (
+              <Select.Item key={candidate.value} value={candidate.value}>
+                <span className="flex items-center gap-2">
+                  <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", candidate.dot)} />
+                  {candidate.label}
+                </span>
+              </Select.Item>
+            ))}
+          </Select.Content>
+        </Select.Root>
+        <span className="text-paragraph-xs text-text-sub-600">after</span>
+        <Input.Root size="xsmall" className="w-16" hasError={!parsed.ok || Boolean(error)}>
+          <Input.Wrapper>
+            <Input.Input
+              type="number"
+              min={1}
+              max={STALE_AFTER_DAYS_MAX}
+              step={1}
+              value={days}
+              disabled={disabled || saving}
+              aria-label={`${name}: days with nothing happening before this applies`}
+              onChange={(event) => setDays(event.target.value)}
+              onBlur={() => { if (parsed.ok && parsed.value !== savedDays) void patch({ quietAfterDays: parsed.value }); }}
+              onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); }}
+            />
+          </Input.Wrapper>
+        </Input.Root>
+        <span className="text-paragraph-xs text-text-sub-600">days</span>
+      </div>
+      {(!parsed.ok || error) && <p className="mt-1 text-paragraph-xs text-error-base">{!parsed.ok ? "1–365" : error}</p>}
     </div>
   );
 }

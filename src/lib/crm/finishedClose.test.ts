@@ -18,6 +18,7 @@ const base: NothingLeftFacts = {
   lastCallAt: null,
   doNotContact: false,
   newestClassificationOutOfOffice: false,
+  namedDateAt: null,
   hasCategory: true,
 };
 const act = (patch: Partial<NothingLeftFacts>) => nothingLeftAction({ ...base, ...patch }, now);
@@ -38,11 +39,21 @@ describe("nothingLeftAction", () => {
     expect(act({ lastInboundAt: new Date("2026-12-11T00:00:00Z") })).toBeNull();
     expect(act({ lastOutboundAt: null })).toBeNull();
   });
-  test("out of office and do not contact are handled elsewhere", () => {
-    expect(act({ stageKey: "out_of_office" })).toBeNull();
-    expect(act({ stageKey: "do_not_contact" })).toBeNull();
-    expect(act({ doNotContact: true })).toBeNull();
-    expect(act({ newestClassificationOutOfOffice: true })).toBeNull();
+  test("do not contact may be closed, never looped", () => {
+    expect(act({ stageKey: "do_not_contact", whenQuiet: "close" })).toBe("close");
+    expect(act({ doNotContact: true, whenQuiet: "close" })).toBe("close");
+    expect(act({ stageKey: "do_not_contact", whenQuiet: "loop" })).toBeNull();
+    expect(act({ doNotContact: true, whenQuiet: "loop" })).toBeNull();
+  });
+  test("an out-of-office notice is not an unanswered reply", () => {
+    const notice = { lastInboundAt: new Date("2026-12-11T00:00:00Z"), lastOutboundAt: new Date("2026-12-10T00:00:00Z") };
+    expect(act(notice)).toBeNull();
+    expect(act({ ...notice, newestClassificationOutOfOffice: true })).toBe("close");
+  });
+  test("nothing applies before the return day the notice named", () => {
+    const ooo = { newestClassificationOutOfOffice: true, lastInboundAt: new Date("2026-12-11T00:00:00Z"), lastOutboundAt: new Date("2026-12-10T00:00:00Z") };
+    expect(act({ ...ooo, namedDateAt: new Date("2026-12-19T00:00:00Z") })).toBeNull();
+    expect(act({ ...ooo, namedDateAt: new Date("2026-12-16T00:00:00Z") })).toBe("close");
   });
   test("anything open or scheduled blocks it", () => {
     for (const patch of [{ hasActiveRun: true }, { hasOpenTask: true }, { hasOpenDraft: true }, { hasOpenMeeting: true }, { nextActionAt: now }, { workflowState: "closed" }, { hasCategory: false }]) {

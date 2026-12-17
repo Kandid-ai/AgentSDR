@@ -21,7 +21,10 @@ import { appendCrmEvent } from "./events";
  * stage says (crm_subcategories.when_quiet): 'close' (lost, "No response") or
  * 'loop' (the organization's Long-term loop starts from its first follow-up).
  * 'bring_back' stages are not touched: those leads sit in Action required
- * (crmNoReplyNeedsNextStepSql), as does anyone whose reply is unanswered.
+ * (crmNoReplyNeedsNextStepSql), as does anyone whose reply is unanswered
+ * (an out-of-office notice is not such a reply, and a return day it names
+ * pushes the clock). Closing a Do Not Contact person sends nothing and is
+ * allowed; the Long-term loop is never started for one.
  * The pure rule is finishedCloseRules.ts (documentation and tests); the SQL
  * below states the same rule and runs twice: to find candidates, and again
  * under the record's lock so a reply that just arrived is never acted on.
@@ -34,23 +37,27 @@ const LONG_TERM_LOOP_KEY = "long_term_loop";
 /** Candidate predicate over alias r (crm_records) and st (its stage). */
 function candidateWhere(now: Date): SQL {
   const at = now.toISOString();
-  const lastActivity = sql`greatest(r.last_outbound_at, coalesce(r.last_inbound_at, '-infinity'::timestamptz), coalesce(r.stage_entered_at, '-infinity'::timestamptz))`;
+  // The day a reply named (an out-of-office's return day) counts as "something happens": nothing applies before it.
+  const lastActivity = sql`greatest(r.last_outbound_at, coalesce(r.last_inbound_at, '-infinity'::timestamptz), coalesce(r.stage_entered_at, '-infinity'::timestamptz),
+    coalesce((select cl.suggested_next_action_at from crm_classifications cl where cl.crm_record_id = r.id order by cl.created_at desc limit 1), '-infinity'::timestamptz))`;
+  // An out-of-office notice is an auto-reply: it is not "they replied and nobody answered".
+  const newestIsOutOfOffice = sql`coalesce((select ooo.key = 'out_of_office' from crm_classifications cl2
+        join crm_subcategories ooo on ooo.id = coalesce(cl2.applied_subcategory_id, cl2.proposed_subcategory_id)
+        where cl2.crm_record_id = r.id order by cl2.created_at desc limit 1), false)`;
   return sql`
     st.when_quiet in ('close', 'loop')
     and st.quiet_after_days is not null
-    and st.key not in ('out_of_office', '${sql.raw(DO_NOT_CONTACT_STAGE_KEY)}')
     and r.category_key is not null
     and r.workflow_state in ('idle', 'waiting')
     and r.next_action_at is null
     and r.last_outbound_at is not null
-    and r.last_outbound_at > coalesce(r.last_inbound_at, '-infinity'::timestamptz)
+    and (r.last_outbound_at > coalesce(r.last_inbound_at, '-infinity'::timestamptz) or ${newestIsOutOfOffice})
     and ${lastActivity} <= ${at}::timestamptz - make_interval(days => st.quiet_after_days)
     and r.person_id not in (select c.person_id from call_sessions c
       where c.person_id is not null and c.started_at > ${at}::timestamptz - make_interval(days => st.quiet_after_days))
-    and r.person_id not in (select p.person_id from crm_person_contact_policies p where p.do_not_contact and p.person_id is not null)
-    and not coalesce((select ooo.key = 'out_of_office' from crm_classifications cl
-        join crm_subcategories ooo on ooo.id = coalesce(cl.applied_subcategory_id, cl.proposed_subcategory_id)
-        where cl.crm_record_id = r.id order by cl.created_at desc limit 1), false)
+    and (st.when_quiet <> 'loop' or (
+      st.key <> '${sql.raw(DO_NOT_CONTACT_STAGE_KEY)}'
+      and r.person_id not in (select p.person_id from crm_person_contact_policies p where p.do_not_contact and p.person_id is not null)))
     and not exists (select 1 from crm_sequence_runs a where a.crm_record_id = r.id and a.status in ('active', 'paused'))
     and not exists (select 1 from crm_record_tasks t where t.crm_record_id = r.id and t.status = 'open')
     and not exists (select 1 from crm_drafts d where d.crm_record_id = r.id

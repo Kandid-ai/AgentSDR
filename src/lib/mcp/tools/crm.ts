@@ -141,10 +141,9 @@ type RunSummary = Awaited<ReturnType<typeof newestRunSummaries>>[number];
 /** Where a lead stands in its follow-ups, from its newest sequence run (null = it never had one). */
 type StageQuiet = { key: string; whenQuiet: string; quietAfterDays: number | null } | null | undefined;
 
-/** What happens when nothing is left to do: the record's STAGE decides (loop / close / bring_back after N days; automatic for out of office and do not contact). */
+/** What happens when nothing is left to do: the record's STAGE decides (loop / close / bring_back after N days). */
 function whenFinishedFact(stage: StageQuiet) {
   if (!stage) return null;
-  if (stage.key === "out_of_office" || stage.key === "do_not_contact") return { action: "automatic" as const, afterDays: null };
   const action = stage.whenQuiet === "loop" || stage.whenQuiet === "close" ? stage.whenQuiet : ("bring_back" as const);
   return { action, afterDays: stage.quietAfterDays };
 }

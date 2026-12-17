@@ -2,7 +2,6 @@ import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { CrmActionGroup } from "./actionGroups";
 import { FOLLOW_UP_EVENT } from "./followUpNote";
 import { WHATSAPP_GROUP_RECENT_DEMO_DAYS } from "./whatsappGroupContract";
-import { DO_NOT_CONTACT_STAGE_KEY } from "./fallbackStage";
 
 /** The crm_records columns the grouping reads — Drizzle columns, or raw `r.<column>` under an alias. */
 export type CrmRecordColumns = { id: SQLWrapper; workflowState: SQLWrapper; nextActionAt: SQLWrapper; pipelineId: SQLWrapper };
@@ -135,28 +134,28 @@ export function crmWhatsappGroupDueSql(r: Pick<CrmRecordColumns, "id">): SQL {
  * also rules out "Follow up later" parking), no open task, no open draft, no
  * active sequence run, no upcoming booked meeting.
  *
- * Nothing happened: the newest of our last message, their last message and
- * the day it entered the stage is at least N days old (and there is some
- * such date), and no call to the person in that time.
+ * Nothing happened: the newest of our last message, their last message, the
+ * day it entered the stage and the date their newest reply named (an
+ * out-of-office's return day: nothing applies before it) is at least N days
+ * old (and there is some such date), and no call to the person in that time.
  *
  * What then happens is the stage's choice (crm_subcategories.when_quiet):
  * "bring_back" puts the lead here; "close" and "loop" are done by the
  * nothing-left job (finishedClose.ts), which only touches a lead WE wrote to
  * last. A reply nobody answered always comes back here, whatever the stage
- * says: someone who wrote to us is never closed or looped.
- *
- * Left out: Do Not Contact (policy or stage), Out of Office (stage, or as the
- * newest classification: that flow restores outreach itself). Everything is
- * read through the record's own row in an
+ * says: someone who wrote to us is never closed or looped. The exception is
+ * an out-of-office notice (newest classification), an auto-reply that is not
+ * "waiting for us". Out of Office and Do Not Contact are ordinary stages here,
+ * set like any other. Everything is read through the record's own row in an
  * uncorrelated `id in (select …)`, for the reason given at
  * crmMeetingOutcomeDueSql; `r` only supplies the id.
  */
 export function crmNoReplyNeedsNextStepSql(r: Pick<CrmRecordColumns, "id">): SQL {
-  const lastActivity = sql`greatest(coalesce(quiet.last_outbound_at, '-infinity'::timestamptz), coalesce(quiet.last_inbound_at, '-infinity'::timestamptz), coalesce(quiet.stage_entered_at, '-infinity'::timestamptz))`;
+  const lastActivity = sql`greatest(coalesce(quiet.last_outbound_at, '-infinity'::timestamptz), coalesce(quiet.last_inbound_at, '-infinity'::timestamptz), coalesce(quiet.stage_entered_at, '-infinity'::timestamptz),
+    coalesce((select quiet_named.suggested_next_action_at from crm_classifications quiet_named where quiet_named.crm_record_id = quiet.id order by quiet_named.created_at desc limit 1), '-infinity'::timestamptz))`;
   return sql`${r.id} in (select quiet.id from crm_records quiet
     join crm_subcategories quiet_stage on quiet_stage.id = quiet.subcategory_id
     where quiet_stage.quiet_after_days is not null
-      and quiet_stage.key not in ('out_of_office', '${sql.raw(DO_NOT_CONTACT_STAGE_KEY)}')
       and quiet.workflow_state in ('idle', 'waiting')
       and quiet.next_action_at is null
       and quiet.category_key is not null
@@ -170,15 +169,13 @@ export function crmNoReplyNeedsNextStepSql(r: Pick<CrmRecordColumns, "id">): SQL
       and quiet.id not in (select quiet_run.crm_record_id from crm_sequence_runs quiet_run where quiet_run.status = 'active' and quiet_run.crm_record_id is not null)
       and quiet.id not in (select quiet_meeting.crm_record_id from crm_meetings quiet_meeting
         where quiet_meeting.status = 'booked' and quiet_meeting.start_at > now() and quiet_meeting.crm_record_id is not null)
-      and quiet.person_id not in (select quiet_policy.person_id from crm_person_contact_policies quiet_policy where quiet_policy.do_not_contact and quiet_policy.person_id is not null)
-      and (quiet.subcategory_id is null or quiet.subcategory_id not in (select dnc_stage.id from crm_subcategories dnc_stage where dnc_stage.key = '${sql.raw(DO_NOT_CONTACT_STAGE_KEY)}'))
-      and not coalesce((select ooo.key = 'out_of_office' from crm_classifications quiet_class
-          join crm_subcategories ooo on ooo.id = coalesce(quiet_class.applied_subcategory_id, quiet_class.proposed_subcategory_id)
-          where quiet_class.crm_record_id = quiet.id
-          order by quiet_class.created_at desc limit 1), false)
       and (quiet_stage.when_quiet = 'bring_back'
         or (quiet.last_inbound_at is not null
-          and quiet.last_inbound_at >= coalesce(quiet.last_outbound_at, '-infinity'::timestamptz))))`;
+          and quiet.last_inbound_at >= coalesce(quiet.last_outbound_at, '-infinity'::timestamptz)
+          and not coalesce((select ooo.key = 'out_of_office' from crm_classifications quiet_class
+            join crm_subcategories ooo on ooo.id = coalesce(quiet_class.applied_subcategory_id, quiet_class.proposed_subcategory_id)
+            where quiet_class.crm_record_id = quiet.id
+            order by quiet_class.created_at desc limit 1), false))))`;
 }
 
 /**

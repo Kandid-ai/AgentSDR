@@ -43,14 +43,12 @@ export type DefaultSubcategory = {
   reviewRequired?: boolean;
 };
 
-/** Stages handled automatically (out-of-office resumes outreach; Do Not Contact is never contacted): no reminder rule. */
-export const AUTOMATIC_STAGE_KEYS: readonly string[] = ["out_of_office", "do_not_contact"];
 /** Stages whose leads are closed once nothing is left to do. */
-const CLOSE_WHEN_QUIET_STAGE_KEYS: readonly string[] = ["left_company", "not_a_fit"];
+const CLOSE_WHEN_QUIET_STAGE_KEYS: readonly string[] = ["left_company", "not_a_fit", "do_not_contact"];
 
-/** A default stage's "After N days": none for the stages handled automatically. */
-export function defaultQuietAfterDays(entry: Pick<DefaultSubcategory, "key" | "name">): number | null {
-  return AUTOMATIC_STAGE_KEYS.includes(defaultSubcategoryKey(entry)) ? null : NO_REPLY_NEXT_STEP_DAYS;
+/** A default stage's "after N days". */
+export function defaultQuietAfterDays(_entry: Pick<DefaultSubcategory, "key" | "name">): number {
+  return NO_REPLY_NEXT_STEP_DAYS;
 }
 
 /** A default stage's "Then": close for Left Company and Not a Fit, else bring back (the template sets "loop" where its sequence continues into the Long-term loop). */

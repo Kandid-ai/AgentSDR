@@ -298,6 +298,15 @@ immediate reply. The rep may change the stage, then sends the reply from the
 CRM — AI draft or their own. That send (or confirming the stage after it)
 starts the stage's follow-ups; a reply typed outside AgentSDR does not.
 
+**Send and close** (Dec 2026): when the conversation is over (a last
+thank-you, a final no), the person picks "Send and close" instead of Send,
+with the usual close outcome + reason. The send route and the MCP
+`crm_send_draft` take an optional `close`; `closeAfterSend`
+(`src/lib/crm/sendAndClose.ts`) closes the record once the message is
+definitely sent, which stops the follow-ups the send started. A close that
+fails after the send is reported, never thrown. The person decides, never
+the AI; the MCP refuses it on an interested lead, like `crm_close_record`.
+
 A sequence with **Send follow-ups automatically** (`crm_sequences.
 auto_send_follow_ups`, off by default) hands its follow-up drafts to
 `src/lib/crm/autoFollowUps.ts` (`crm_drafts.auto_send_at`) instead of Action
@@ -337,9 +346,12 @@ a sooner follow-up moves to it; out-of-office keeps its own flow).
 
 **Each stage says what happens when nothing is left to do** (Dec 2026).
 Sequences are only the planned messages. Every stage (Settings → Lead
-categories, one row each: Sequence | After | Then) has `crm_subcategories.quiet_after_days`
-("After N days") and `when_quiet` ("Then": 🔴 `close`, 🟡 `bring_back`,
-🟢 `loop`); Out of Office and Do Not Contact are handled automatically. Once
+categories, one row each: Sequence | "When nothing is pending": [Close / Bring
+back to me / Long-term loop] after [N] days) has `crm_subcategories.when_quiet`
+(🔴 `close`, 🟡 `bring_back`, 🟢 `loop`) and `quiet_after_days`. Do Not
+Contact closes (the loop never starts for a Do Not Contact person); an
+out-of-office notice is not an unanswered reply, and the return day it names
+(the classification's `suggested_next_action_at`) counts as planned. Once
 nothing is planned (no due date, task, open draft, active run, upcoming
 meeting) and nothing has happened (our message, their reply, a stage change)
 for N days: `bring_back` puts the lead in Action required (group `next_step`,

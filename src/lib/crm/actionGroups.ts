@@ -18,7 +18,7 @@ export const CRM_ACTION_GROUPS = ["reply", "follow_up", "classification", "task"
  */
 export const NO_REPLY_NEXT_STEP_DAYS = 3;
 
-/** Stages that start with the rule off: nobody needs chasing there. */
+/** Stages that start with the rule off (a template default only; nothing is exempt from the rule itself). */
 export const QUIET_RULE_OFF_STAGE_KEYS: readonly string[] = ["out_of_office", "do_not_contact", "not_a_fit", "left_company"];
 
 export type CrmActionGroup = typeof CRM_ACTION_GROUPS[number];
@@ -47,7 +47,7 @@ function shortDate(d: Date): string {
 
 /**
  * Why a record is in the queue as "Needs a next step" (crmNoReplyNeedsNextStepSql),
- * in plain words, first match wins: its follow-ups ran out with no reply; they
+ * in plain words, first match wins: an out-of-office notice; its follow-ups ran out with no reply; they
  * wrote last and nobody answered; we wrote last with nothing following; else
  * the days of silence in the stage.
  */
@@ -59,8 +59,16 @@ export function nextStepWhyLabel(input: {
   /** The newest sequence run, when there is one. */
   run: { status: string; followUpsSent: number; followUpsLastSentAt: Date | null } | null;
   stageEnteredAt: Date | null;
+  /** The newest reply is an out-of-office notice (an auto-reply, not a reply to answer). */
+  outOfOffice?: boolean;
+  /** The return day that reply named, when it named one. */
+  namedDateAt?: Date | null;
 }): string {
   const { lastInboundAt: inbound, lastOutboundAt: outbound, run } = input;
+  if (input.outOfOffice) {
+    if (input.namedDateAt) return `Out of office · back on ${shortDate(input.namedDateAt)}`;
+    if (inbound) return `Out of office since ${shortDate(inbound)}`;
+  }
   const theyWroteLast = Boolean(inbound && (!outbound || inbound > outbound));
   if (!theyWroteLast && run?.status === "completed" && run.followUpsSent > 0) {
     const last = run.followUpsLastSentAt ?? outbound;

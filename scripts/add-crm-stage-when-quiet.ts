@@ -11,10 +11,10 @@
  *   continued with a sequence (the Long-term loop) → loop
  *   finish_action 'close' (Left Company, Not a Fit) → close
  *   everything else → bring_back
- * Stages with the rule off get 3 days, except Out of Office and Do Not
- * Contact, which stay handled automatically (no days). The Long-term loop
- * sequence's own stage choice is irrelevant: a record in the loop keeps its
- * stage, whose choice is 'loop'.
+ * Do Not Contact closes; Out of Office brings back (a return day the notice
+ * named counts as planned, so it waits for it). Every stage gets days: the
+ * ones it had, else 3. The Long-term loop sequence's own stage choice is
+ * irrelevant: a record in the loop keeps its stage, whose choice is 'loop'.
  *
  * Matches src/lib/crm/schema.ts.
  *
@@ -58,9 +58,12 @@ async function main() {
         WHERE a.subcategory_id = s.id AND q.then_sequence_id IS NULL AND q.finish_action = 'close'
         RETURNING s.name`,
     );
+    const dnc = await client.query<{ name: string }>(
+      "UPDATE crm_subcategories SET when_quiet = 'close', updated_at = now() WHERE key = 'do_not_contact' RETURNING name",
+    );
     const days = await client.query<{ name: string }>(
       `UPDATE crm_subcategories SET quiet_after_days = 3, updated_at = now()
-        WHERE quiet_after_days IS NULL AND key NOT IN ('out_of_office', 'do_not_contact')
+        WHERE quiet_after_days IS NULL
         RETURNING name`,
     );
     const unchained = await client.query(
@@ -68,7 +71,7 @@ async function main() {
     );
     await client.query("COMMIT");
     console.log(`loop: ${loop.rows.map((row) => row.name).join(", ") || "none"}`);
-    console.log(`close: ${close.rows.map((row) => row.name).join(", ") || "none"}`);
+    console.log(`close: ${[...close.rows, ...dnc.rows].map((row) => row.name).join(", ") || "none"}`);
     console.log(`3 days given to: ${days.rows.map((row) => row.name).join(", ") || "none"}`);
     console.log(`sequences no longer chaining or closing on their own: ${unchained.rowCount}`);
   } catch (error) {
