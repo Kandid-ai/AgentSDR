@@ -79,3 +79,25 @@ export const WILL_SHARE_CONTACT_SEQUENCE = {
     },
   ],
 } as const;
+
+/**
+ * Can't Help's follow-ups: one message. Its second step used to ask again (or
+ * thank them again) two days after someone said "no idea" — five messages to
+ * one person who could not help. With nothing to chase, the lead comes back to
+ * a person after the stage's quiet days instead.
+ */
+export const CANT_HELP_SEQUENCE = {
+  name: "Can't Help",
+  steps: [
+    {
+      name: "Reply",
+      delayMinutes: 0,
+      aiInstructions: [
+        "They are not the right person and have not given or offered us a contact.",
+        "If they already told us they don't know who handles it, are not in touch, or can't or won't share: thank them in one warm line and close. No question, no pitch, nothing about pricing or the product.",
+        "Otherwise thank them and ask once, lightly, who looks after paid ads or performance marketing there: a name is all we need and we will take it from there. Two or three sentences.",
+        NEVER_REPEAT,
+      ].join(" "),
+    },
+  ],
+} as const;

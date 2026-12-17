@@ -9,7 +9,9 @@
  *   comes back to Action required after the stage's quiet days;
  * - renames "Did Not Connect to Different POC" to "Can't Help" (key unchanged)
  *   and rewrites its guidance, and Connected to Different POC's, so the
- *   classifier tells "I'll send it" from "no idea" from "talk to X".
+ *   classifier tells "I'll send it" from "no idea" from "talk to X";
+ * - cuts Can't Help's sequence to one message (CANT_HELP_SEQUENCE): ask once,
+ *   or only thank someone who already said they don't know.
  *
  * Run with:
  *   bun run --conditions=react-server scripts/apply-crm-wrong-person-stages.ts --org <organizationId> [--apply]
@@ -17,13 +19,14 @@
  * Default is a DRY RUN. Re-runnable: the stage is found by key, the sequence by
  * the marker in its description; nothing is created twice.
  */
-import { and, eq, like } from "drizzle-orm";
+import { and, asc, eq, like } from "drizzle-orm";
 import { db } from "../src/lib/db";
 import { NO_REPLY_NEXT_STEP_DAYS } from "../src/lib/crm/actionGroups";
-import { crmPipelines, crmSequences, crmSubcategories, crmSubcategorySequenceAssignments } from "../src/lib/crm/schema";
+import { crmPipelines, crmSequenceSteps, crmSequences, crmSubcategories, crmSubcategorySequenceAssignments } from "../src/lib/crm/schema";
 import { assignSubcategorySequence, createSequence, publishSequence, updateSequence } from "../src/lib/crm/sequences";
 import {
   CANT_HELP_GUIDANCE,
+  CANT_HELP_SEQUENCE,
   CONNECTED_TO_DIFFERENT_POC_GUIDANCE,
   WILL_SHARE_CONTACT_GUIDANCE,
   WILL_SHARE_CONTACT_SEQUENCE,
@@ -119,6 +122,32 @@ await runInOrganization(organizationId, async () => {
       }).returning({ id: crmSubcategories.id });
       console.log("  Will Share Contact: added");
     } else console.log("  Will Share Contact: would be added");
+
+    // Can't Help's own sequence: one message.
+    const [cantHelpSequence] = await db.select({ id: crmSequences.id, name: crmSequences.name, published: crmSequences.latestPublishedVersionId })
+      .from(crmSubcategorySequenceAssignments)
+      .innerJoin(crmSequences, eq(crmSequences.id, crmSubcategorySequenceAssignments.sequenceId))
+      .where(eq(crmSubcategorySequenceAssignments.subcategoryId, cantHelp.id)).limit(1);
+    if (cantHelpSequence) {
+      const published = cantHelpSequence.published
+        ? await db.select({ aiInstructions: crmSequenceSteps.aiInstructions }).from(crmSequenceSteps)
+          .where(eq(crmSequenceSteps.sequenceVersionId, cantHelpSequence.published)).orderBy(asc(crmSequenceSteps.position))
+        : [];
+      const wanted = CANT_HELP_SEQUENCE.steps.map((step) => step.aiInstructions);
+      if (published.length === wanted.length && published.every((step, index) => step.aiInstructions === wanted[index])) {
+        console.log(`  "${cantHelpSequence.name}" sequence: already one message`);
+      } else if (apply) {
+        await updateSequence(cantHelpSequence.id, {
+          name: CANT_HELP_SEQUENCE.name,
+          steps: CANT_HELP_SEQUENCE.steps.map((step) => ({
+            name: step.name, delayMinutes: step.delayMinutes, subjectTemplate: null, bodyTemplate: null,
+            aiInstructions: step.aiInstructions, knowledgeTags: [], timing: "after_previous", channel: "same",
+          })),
+        });
+        await publishSequence(cantHelpSequence.id);
+        console.log(`  "${cantHelpSequence.name}" sequence: now "${CANT_HELP_SEQUENCE.name}", one message (was ${published.length} steps)`);
+      } else console.log(`  "${cantHelpSequence.name}" sequence: would become one message (now ${published.length} steps)`);
+    } else console.log("  Can't Help has no sequence; left alone");
 
     if (!willShare || !sequence) { console.log("  assignment: would assign the sequence"); continue; }
     const [assigned] = await db.select({ sequenceId: crmSubcategorySequenceAssignments.sequenceId }).from(crmSubcategorySequenceAssignments)
