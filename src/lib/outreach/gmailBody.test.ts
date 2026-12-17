@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { extractBodyText } from "./gmail";
+import { attachmentLabels, extractBodyText } from "./gmail";
 import { crmReplyText, EMPTY_REPLY_TEXT } from "./replyBridge";
 
 const b64 = (text: string) => Buffer.from(text, "utf-8").toString("base64");
@@ -46,5 +46,37 @@ describe("crmReplyText", () => {
     expect(crmReplyText(null)).toBe(EMPTY_REPLY_TEXT);
     expect(crmReplyText("\r\n")).toBe(EMPTY_REPLY_TEXT);
     expect(crmReplyText("Thanks!")).toBe("Thanks!");
+  });
+});
+
+describe("attachment labels", () => {
+  const pdf = { mimeType: "application/pdf", filename: "CV.pdf", body: { attachmentId: "a" }, headers: [{ name: "Content-Disposition", value: 'attachment; filename="CV.pdf"' }] };
+  const logo = { mimeType: "image/png", filename: "logo.png", body: { attachmentId: "b" }, headers: [{ name: "Content-ID", value: "<logo@x>" }, { name: "Content-Disposition", value: "inline" }] };
+  const cidOnly = { mimeType: "image/png", filename: "image001.png", body: { attachmentId: "c" }, headers: [{ name: "Content-ID", value: "<i1>" }] };
+
+  test("text is followed by one line per real attachment; inline images are skipped", () => {
+    expect(extractBodyText({
+      mimeType: "multipart/mixed",
+      parts: [{ mimeType: "text/plain", body: { data: b64("See attached.\n") } }, pdf, logo, cidOnly],
+    })).toBe("See attached.\n\n[Attachment: CV.pdf]");
+  });
+
+  test("an attachment-only email stores the labels, so it is not empty", () => {
+    const text = extractBodyText({ mimeType: "multipart/mixed", parts: [pdf] });
+    expect(text).toBe("[Attachment: CV.pdf]");
+    expect(crmReplyText(text)).toBe("[Attachment: CV.pdf]");
+    expect(crmReplyText(extractBodyText({ mimeType: "multipart/mixed", parts: [logo] }))).toBe(EMPTY_REPLY_TEXT);
+  });
+
+  test("an HTML body stays HTML with the labels as paragraphs", () => {
+    expect(extractBodyText({
+      mimeType: "multipart/mixed",
+      parts: [{ mimeType: "text/html", body: { data: b64("<p>Hi</p>") } }, { ...pdf, filename: "A&B.pdf" }],
+    })).toBe("<p>Hi</p><p>[Attachment: A&amp;B.pdf]</p>");
+  });
+
+  test("at most five labels, nested parts included", () => {
+    const many = Array.from({ length: 8 }, (_, i) => ({ ...pdf, filename: `f${i}.pdf` }));
+    expect(attachmentLabels({ mimeType: "multipart/mixed", parts: [{ mimeType: "multipart/mixed", parts: many }] })).toHaveLength(5);
   });
 });

@@ -74,4 +74,29 @@ describe("mentions", () => {
     ])).toBe("Please connect with @Asha Menon for further discussions.\n\n[Mentioned: Asha Menon — https://www.linkedin.com/in/asha-menon-123]");
     expect(withMentionLinks("Hi", [])).toBe("Hi");
   });
+
+  test("an unresolved mention says so, with no URL", () => {
+    expect(withMentionLinks("Ask @Asha Menon", [{ name: "Asha Menon", url: null }]))
+      .toBe("Ask @Asha Menon\n\n[Mentioned: Asha Menon — profile not found]");
+  });
+});
+
+describe("shared LinkedIn profile card (type names unverified)", () => {
+  test("a profile attachment with a public slug is named with its link", () => {
+    expect(inboundMessageText("", [{ attachment_type: "linkedin_profile", attachment_name: "Asha Menon", attachment_url: "https://www.linkedin.com/in/asha-menon-123/" }]))
+      .toBe("[Shared a LinkedIn profile: Asha Menon — https://www.linkedin.com/in/asha-menon-123]");
+  });
+  test("an unknown type carrying a /in/ slug is read as a profile", () => {
+    expect(inboundMessageText("fyi", [{ attachment_type: "mystery", attachment_url: "https://www.linkedin.com/in/raj-k" }]))
+      .toBe("fyi\n\n[Shared a LinkedIn profile: raj-k — https://www.linkedin.com/in/raj-k]");
+  });
+  test("a member URN or missing link is not visible", () => {
+    const hidden = "[Shared a LinkedIn profile — link not visible]";
+    expect(inboundMessageText("", [{ attachment_type: "profile", attachment_url: "https://www.linkedin.com/in/ACoAAExample0Provider0Id0Only" }])).toBe(hidden);
+    expect(inboundMessageText("", [{ attachment_type: "linkedin_profile" }])).toBe(hidden);
+  });
+  test("other types keep their labels", () => {
+    expect(inboundMessageText("", [{ attachment_type: "mystery" }])).toBe("[Attachment]");
+    expect(inboundMessageText("", [{ attachment_type: "linkedin_post", attachment_url: "https://www.linkedin.com/feed/update/urn:li:activity:1" }])).toBe("[Shared a LinkedIn post]");
+  });
 });

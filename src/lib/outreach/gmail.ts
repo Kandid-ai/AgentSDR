@@ -298,7 +298,41 @@ export type InboundMessage = {
  * carry an empty one ("\r\n") beside the HTML that holds the message.
  */
 export function extractBodyText(payload: import("googleapis").gmail_v1.Schema$MessagePart | undefined): string | null {
-  return findPart(payload, "text/plain") ?? findPart(payload, "text/html");
+  const plain = findPart(payload, "text/plain");
+  const html = plain === null ? findPart(payload, "text/html") : null;
+  const text = plain ?? html;
+  const labels = attachmentLabels(payload);
+  if (!labels.length) return text;
+  // An HTML body stays HTML (replyBridge converts it), so the labels are paragraphs there.
+  if (html !== null) return `${html}${labels.map((l) => `<p>${escapeHtml(l)}</p>`).join("")}`;
+  return text ? `${text.replace(/\s+$/, "")}\n\n${labels.join("\n")}` : labels.join("\n");
+}
+
+const MAX_ATTACHMENT_LABELS = 5;
+
+const escapeHtml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * "[Attachment: <filename>]" for each real attachment (up to 5): a part with a
+ * filename that is not inline. Inline parts (Content-Disposition inline, or a
+ * Content-ID with no explicit attachment disposition) are signature logos and
+ * embedded images, not attachments.
+ */
+export function attachmentLabels(payload: import("googleapis").gmail_v1.Schema$MessagePart | undefined): string[] {
+  const labels: string[] = [];
+  const walk = (part: import("googleapis").gmail_v1.Schema$MessagePart | undefined) => {
+    if (!part || labels.length >= MAX_ATTACHMENT_LABELS) return;
+    const name = part.filename?.trim();
+    if (name) {
+      const header = (n: string) => part.headers?.find((h) => h.name?.toLowerCase() === n)?.value?.trim().toLowerCase() ?? "";
+      const disposition = header("content-disposition");
+      const inline = disposition.startsWith("inline") || (!disposition.startsWith("attachment") && header("content-id") !== "");
+      if (!inline) labels.push(`[Attachment: ${name.replace(/\s+/g, " ")}]`);
+    }
+    for (const child of part.parts ?? []) walk(child);
+  };
+  walk(payload);
+  return labels;
 }
 
 function findPart(payload: import("googleapis").gmail_v1.Schema$MessagePart | undefined, mimeType: string): string | null {

@@ -13,6 +13,32 @@ type WebhookAttachment = {
   type?: unknown;
   file_name?: unknown;
   voice_note?: unknown;
+  attachment_url?: unknown;
+  url?: unknown;
+};
+
+/**
+ * Type names a shared profile card might arrive under. UNVERIFIED: no profile
+ * card was in the webhook ledger on 17 Dec 2026 (only img/file/linkedin_post
+ * seen), so the type list is a guess. A /in/<slug> link on any unknown
+ * attachment type is treated as a profile as well.
+ */
+const PROFILE_TYPES = new Set(["linkedin_profile", "profile", "user_profile", "linkedin_user", "linkedin_member"]);
+
+/** The public vanity slug in a LinkedIn profile URL; null for member URNs (ACoAA…) and non-profile links. */
+const publicProfileSlug = (url: unknown): string | null => {
+  if (typeof url !== "string") return null;
+  const match = /linkedin\.com\/in\/([^/?#\s]+)/i.exec(url.trim());
+  if (!match) return null;
+  let slug = match[1];
+  try { slug = decodeURIComponent(slug); } catch { /* keep raw */ }
+  return /^ACo[A-Za-z0-9_-]{6,}$/.test(slug) ? null : slug;
+};
+
+const profileLabel = (name: string, url: unknown): string => {
+  const slug = publicProfileSlug(url);
+  if (!slug) return "[Shared a LinkedIn profile — link not visible]";
+  return `[Shared a LinkedIn profile: ${name || slug} — https://www.linkedin.com/in/${encodeURIComponent(slug)}]`;
 };
 
 const attachmentLabel = (raw: unknown): string => {
@@ -31,8 +57,11 @@ const attachmentLabel = (raw: unknown): string => {
       return name ? `[File: ${name}]` : "[File]";
     case "linkedin_post":
       return "[Shared a LinkedIn post]";
-    default:
+    default: {
+      const url = a.attachment_url ?? a.url;
+      if (PROFILE_TYPES.has(type) || publicProfileSlug(url)) return profileLabel(name, url);
       return name ? `[Attachment: ${name}]` : "[Attachment]";
+    }
   }
 };
 
@@ -77,13 +106,13 @@ export const inboundMentions = (mentions: unknown): InboundMention[] => {
   return found;
 };
 
-/** A LinkedIn profile link for a vanity slug or, when unresolved, the provider id itself. */
+/** A LinkedIn profile link for a vanity slug (or any id the caller wants linked). */
 export const linkedinProfileUrl = (slugOrProviderId: string): string =>
   `https://www.linkedin.com/in/${encodeURIComponent(slugOrProviderId)}`;
 
 /** The text with one "[Mentioned: <name> — <profile>]" line per mention, after any attachment labels. */
-export const withMentionLinks = (text: string, mentions: Array<{ name: string; url: string }>): string => {
-  const lines = mentions.map((mention) => `[Mentioned: ${mention.name} — ${mention.url}]`);
+export const withMentionLinks = (text: string, mentions: Array<{ name: string; url: string | null }>): string => {
+  const lines = mentions.map((mention) => `[Mentioned: ${mention.name} — ${mention.url || "profile not found"}]`);
   if (!lines.length) return text;
   return text ? `${text}\n\n${lines.join("\n")}` : lines.join("\n");
 };

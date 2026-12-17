@@ -6,16 +6,16 @@ const LOOKUP_TIMEOUT_MS = 8_000;
 
 /**
  * Each @mentioned person's public LinkedIn profile, looked up through the
- * receiving account (`GET /users/{provider id}`). A lookup that fails or times
- * out falls back to the provider-id link: it still opens the profile for a
- * person, and referralRules never takes it for a public identity. Never throws,
+ * receiving account (`GET /users/{provider id}`). A lookup that fails, times
+ * out or finds no public identifier yields url null, which the text reads as
+ * "profile not found" (a provider-id link is useless as identity). Never throws,
  * so a slow or failing Unipile cannot lose the reply.
  */
 export async function resolveMentionLinks(
   mentions: InboundMention[],
   unipileAccountId: string,
   log: (message: string) => void = () => {},
-): Promise<Array<{ name: string; url: string }>> {
+): Promise<Array<{ name: string; url: string | null }>> {
   return Promise.all(mentions.map(async (mention) => {
     try {
       const profile = await Promise.race([
@@ -23,10 +23,10 @@ export async function resolveMentionLinks(
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timed out")), LOOKUP_TIMEOUT_MS)),
       ]);
       if (profile.publicIdentifier) return { name: mention.name, url: linkedinProfileUrl(profile.publicIdentifier) };
-      log(`Mention ${mention.name}: no public profile — keeping the provider-id link`);
+      log(`Mention ${mention.name}: no public profile — leaving it unresolved`);
     } catch (error) {
-      log(`Mention ${mention.name}: profile lookup failed (${error instanceof Error ? error.message : String(error)}) — keeping the provider-id link`);
+      log(`Mention ${mention.name}: profile lookup failed (${error instanceof Error ? error.message : String(error)}) — leaving it unresolved`);
     }
-    return { name: mention.name, url: linkedinProfileUrl(mention.providerId) };
+    return { name: mention.name, url: null };
   }));
 }
