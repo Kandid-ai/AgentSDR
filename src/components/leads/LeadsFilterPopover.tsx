@@ -12,11 +12,11 @@ export type Subcategory = { id: string; name: string; categoryKey: string };
 
 const STATES = ["unclassified", "classifying", "action_required", "waiting", "idle", "paused", "closed", "error"];
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+export function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return <div className="space-y-1.5"><span className="block text-label-xs text-text-sub-600">{label}</span>{children}</div>;
 }
 
-function Check({ id, label, checked, onChange }: { id: string; label: string; checked: boolean; onChange: (value: boolean) => void }) {
+export function Check({ id, label, checked, onChange }: { id: string; label: string; checked: boolean; onChange: (value: boolean) => void }) {
   return (
     <label htmlFor={id} className="flex cursor-pointer items-center gap-2 text-paragraph-sm text-text-strong-950">
       <Checkbox.Root id={id} checked={checked} onCheckedChange={(value) => onChange(value === true)} />

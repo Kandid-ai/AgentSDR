@@ -1,5 +1,19 @@
 import type { EnrichmentConfig } from "@/lib/grid/types";
 import { responsePointerFromOutputKey, valueAtJsonPointer } from "@/lib/grid/json-pointer";
+import type { IntegrationActionDefinition } from "../types";
+
+type Output = IntegrationActionDefinition["outputs"][number];
+
+/** Use the same mapping on a new run and when adding outputs to a past run. */
+export function outputValue(output: Output, response: unknown, domain = "") {
+  const path = output.path.replace("{domain}", domain);
+  if (path === "/person/mobile/mobile" || path === "/person/email/email") {
+    const parent = path.slice(0, path.lastIndexOf("/"));
+    if (valueAtJsonPointer(response, parent + "/revealed") === false) return undefined;
+  }
+  const value = valueAtJsonPointer(response, path);
+  return typeof value === "number" && output.columnType === "text" ? String(value) : value;
+}
 
 const MAX_AUDIT_BYTES = 256 * 1024;
 
@@ -17,12 +31,6 @@ export function mapConfiguredOutputs(
   );
 }
 
-export function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
-}
-
 export function normalizeDomain(value: string): string {
   const trimmed = value.trim();
   try {
@@ -30,20 +38,6 @@ export function normalizeDomain(value: string): string {
   } catch {
     return trimmed.replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0];
   }
-}
-
-export function parseJson(text: string): unknown {
-  try {
-    return text ? JSON.parse(text) : {};
-  } catch {
-    return text;
-  }
-}
-
-export function errorMessage(body: unknown, fallback: string): string {
-  const record = asRecord(body);
-  const value = record.error ?? record.message;
-  return typeof value === "string" ? value.slice(0, 300) : fallback.slice(0, 300);
 }
 
 export function truncate(value: unknown): unknown {

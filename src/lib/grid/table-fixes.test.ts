@@ -3,7 +3,7 @@ import * as XLSX from "xlsx";
 import { coerceClipboardValue, parseNumericText } from "./clipboard";
 import { inferColumnType, looksLikeDate, parseSpreadsheet } from "./import";
 import { describeAcceptedInputTypes, inputAcceptsColumnType } from "./value-types";
-import { findOutputInResponse } from "./enrichments";
+import { outputValue } from "@/lib/integrations/server/helpers";
 import { assertFormulaSyntax, excelOnlyOperator } from "./runners/formula";
 import { bracketProblem } from "./runners/sandbox";
 
@@ -87,12 +87,12 @@ describe("enrichment input compatibility", () => {
 });
 
 describe("enrichment backfill lookup", () => {
-  test("finds the shallowest field named like the output", () => {
-    const response = { result: { emails: [{ email: "a@b.co", mxProvider: "google" }] } };
-    expect(findOutputInResponse(response, "mxProvider")).toBe("google");
-    expect(findOutputInResponse(response, "MXPROVIDER")).toBe("google");
-    expect(findOutputInResponse(response, "missing")).toBeUndefined();
-    expect(findOutputInResponse(null, "x")).toBeUndefined();
+  test("uses the same nested output paths as the original run", () => {
+    const output = { key: "name", name: "Full name", columnType: "text" as const, path: "/person/full_name" };
+    expect(outputValue(output, { name: "Other", person: { full_name: "Robin" } })).toBe("Robin");
+    expect(outputValue(output, null)).toBeUndefined();
+    expect(outputValue({ ...output, path: "/companies/{domain}/name" }, { companies: { "a.test": { name: "A" } } }, "a.test")).toBe("A");
+    expect(outputValue({ ...output, path: "/person/mobile/mobile" }, { person: { mobile: { revealed: false, mobile: "***" } } })).toBeUndefined();
   });
 });
 

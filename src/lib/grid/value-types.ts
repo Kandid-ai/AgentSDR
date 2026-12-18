@@ -1,5 +1,10 @@
 import { getIntegrationAction } from "@/lib/integrations/catalog";
-import type { AiOutputConfig, ColumnConfig, ColumnType, IntegrationOutputConfig, StaticColumnType } from "./types";
+import type { AiOutputConfig, CellMetaMap, CellValues, ColumnConfig, ColumnType, IntegrationOutputConfig, StaticColumnType } from "./types";
+
+export function prospectPersonId(cells: CellValues, meta: CellMetaMap | undefined, key: string) {
+  const match = meta?.[key]?.prospect;
+  return match?.kind === "people" && match.value === cells[key] ? match.id : undefined;
+}
 
 type ColumnLike = { type: ColumnType; config?: ColumnConfig; name?: string };
 

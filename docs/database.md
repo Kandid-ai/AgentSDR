@@ -18,7 +18,7 @@ the entry point (`drizzle.config.ts` points at it) and re-exports the rest.
 | `src/lib/outreach/schema.ts` | Email campaigns, leads, mailboxes, emails, send queue, suppression list |
 | `src/lib/crm/schema.ts` | CRM workflow, conversations, sequences, knowledge |
 | `src/lib/inbox/schema.ts` | Master Inbox and inbound-delivery diagnostics |
-| `src/lib/qualification/schema.ts` | Domain qualification |
+| `src/lib/prospecting/schema.ts` | Saved searches |
 | `src/lib/grid/schema.ts` | Tables (enrichment), providers and their encrypted credentials |
 | `src/lib/calls/schema.ts` | WhatsApp calls placed from the app (`call_sessions`) and call campaigns |
 | `src/lib/whatsapp/schema.ts` | WhatsApp accounts, chats and messages |
@@ -39,6 +39,21 @@ the entry point (`drizzle.config.ts` points at it) and re-exports the rest.
   failure leaves the database untouched.
 - `bun run db:check` audits a database against the tenancy registry (see
   below).
+
+## Upgrade an existing installation to Treg
+
+Back up the database and stop the app and workers before applying the cutover.
+The migration removes legacy domain qualification records and direct enrichment
+accounts. It turns the old enrichment columns into static columns while keeping
+their stored cell values and run history. Export any qualification records you
+want to keep before running it.
+
+```sh
+bun run scripts/migrate-data-to-treg.ts
+```
+
+After starting the updated app, connect Treg in **Settings → Data → Connection**.
+Add new enrichment actions to the tables you want to keep enriching.
 
 ## Migration history: `scripts/`
 

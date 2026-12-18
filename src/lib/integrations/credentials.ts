@@ -2,16 +2,6 @@ import "server-only";
 
 import { decryptCredentialText, encryptCredentialText } from "./credential-crypto";
 
-/** Encrypts a provider credential for storage in grid_providers.config. */
-export function encryptIntegrationCredential(value: string): string {
-  return encryptCredentialText(value);
-}
-
-/** Decrypts only inside the server runner immediately before a provider call. */
-export function decryptIntegrationCredential(payload: string): string {
-  return decryptCredentialText(payload);
-}
-
 export function encryptIntegrationCredentials(credentials: Record<string, string>): string {
   return encryptCredentialText(JSON.stringify(credentials));
 }

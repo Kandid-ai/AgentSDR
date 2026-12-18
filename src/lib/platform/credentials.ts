@@ -29,9 +29,8 @@ import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
  * Each platform is one row in grid_providers under the fixed key
  * `platform-<key>` — the same singleton pattern as the OpenRouter BYOK
  * settings — with its whole credential object encrypted in
- * grid_provider_credentials, exactly as enrichment and AI accounts are. The
- * row's config carries `platformKey`, so neither the integrations nor the AI
- * listings (which filter on their own markers) ever pick it up.
+ * grid_provider_credentials. The AI and platform lists filter by their
+ * respective markers. Treg reads bypass the cache.
  *
  * Reads are cached in-process for CACHE_TTL_MS: the Unipile client and the
  * Gmail sender sit on hot paths, and a DB round trip plus an AES-GCM decrypt
@@ -82,7 +81,7 @@ function rowKey(key: PlatformKey): string {
 }
 
 async function load(key: PlatformKey): Promise<Record<string, string> | null> {
-  const hit = cache.get(cacheKey(key));
+  const hit = key === "treg" ? null : cache.get(cacheKey(key));
   if (hit && hit.expires > Date.now()) return hit.value;
 
   const [row] = await db
@@ -93,7 +92,7 @@ async function load(key: PlatformKey): Promise<Record<string, string> | null> {
     .limit(1);
 
   const value = row?.enabled && row.encryptedPayload ? decryptIntegrationCredentials(row.encryptedPayload) : null;
-  cache.set(cacheKey(key), { value, expires: Date.now() + CACHE_TTL_MS });
+  if (key !== "treg") cache.set(cacheKey(key), { value, expires: Date.now() + CACHE_TTL_MS });
   return value;
 }
 
@@ -328,6 +327,7 @@ function normalize<K extends PlatformKey>(key: K, raw: Record<string, string>): 
     const value: PlatformCredentials["langfuse"] = { baseUrl, publicKey: text("publicKey"), secretKey: text("secretKey") };
     return value as PlatformCredentials[K];
   }
+  if (key === "treg") return { apiKey: text("apiKey") } as PlatformCredentials[K];
   if (key === "elevenlabs") {
     const value: PlatformCredentials["elevenlabs"] = { apiKey: text("apiKey") };
     return value as PlatformCredentials[K];

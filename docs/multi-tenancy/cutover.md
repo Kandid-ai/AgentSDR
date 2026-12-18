@@ -32,7 +32,6 @@ and password — this person signs in first and invites everyone else.
 
 ```sh
 pg_dump --format=custom --no-owner --no-privileges \
-  --exclude-table-data=public.domains --exclude-table-data=public.clean_domains \
   --file agentsdr-before-tenancy.dump "$DATABASE_URL"
 ```
 

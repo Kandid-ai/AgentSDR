@@ -1,4 +1,5 @@
 import { and, asc, count, countDistinct, desc, eq, isNull, sql } from "drizzle-orm";
+import type { GridExecutor } from "./scope";
 import { db } from "@/lib/db";
 import {
   gridColumns,
@@ -111,8 +112,8 @@ export async function createWorkbook(input: {
   firstTableName?: string;
   /** NULL/omitted files the workbook at the root of All Files. */
   folderId?: string | null;
-}): Promise<{ workbook: GridWorkbook; table: GridTable }> {
-  return db.transaction(async (tx) => {
+}, executor: GridExecutor = db): Promise<{ workbook: GridWorkbook; table: GridTable }> {
+  return executor.transaction(async (tx) => {
     // A stale folder id from a tab left open on a deleted folder would fail
     // the FK and lose the whole workbook; drop it to the root instead.
     let folderId: string | null = null;

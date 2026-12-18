@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { gridColumns, gridRows, type GridColumn } from "./schema";
 import { inOrgTables } from "./scope";
 import { runInOrganization } from "@/lib/tenancy/scope";
-import { claim, type ClaimedJob, completeJob, deferJob, failJob, recoverStaleJobs, skipJob } from "./queue";
+import { claim, type ClaimedJob, completeJob, failJob, recoverStaleJobs, skipJob } from "./queue";
 import { setCellMeta } from "./rows";
 import { textColumnKeys } from "./formula-lookups";
 import {
@@ -16,7 +16,7 @@ import {
   type RunSession,
   type Sandbox,
 } from "./runners";
-import type { CellResult, CellValues, PendingCellResult } from "./types";
+import type { CellValues } from "./types";
 import { isMigrationControlPaused } from "@/lib/migration/controls";
 
 /**
@@ -101,10 +101,6 @@ async function disposeSessions(sessions: SessionCache): Promise<void> {
   sessions.clear();
 }
 
-function isPendingResult(result: CellResult | PendingCellResult): result is PendingCellResult {
-  return "pending" in result && result.pending === true;
-}
-
 async function loadColumns(tableId: string): Promise<GridColumn[]> {
   return db
     .select()
@@ -112,13 +108,13 @@ async function loadColumns(tableId: string): Promise<GridColumn[]> {
     .where(and(inOrgTables(gridColumns.tableId), eq(gridColumns.tableId, tableId)));
 }
 
-async function loadRow(tableId: string, rowId: string): Promise<CellValues | null> {
+async function loadRow(tableId: string, rowId: string) {
   const [row] = await db
-    .select({ cells: gridRows.cells })
+    .select({ cells: gridRows.cells, cellMeta: gridRows.cellMeta })
     .from(gridRows)
     .where(and(inOrgTables(gridRows.tableId), eq(gridRows.tableId, tableId), eq(gridRows.id, rowId)))
     .limit(1);
-  return row?.cells ?? null;
+  return row;
 }
 
 async function runJob(job: ClaimedJob, sessions: SessionCache): Promise<void> {
@@ -138,20 +134,21 @@ async function runJob(job: ClaimedJob, sessions: SessionCache): Promise<void> {
     return;
   }
 
-  const cells = await loadRow(job.tableId, job.rowId);
-  if (!cells) {
+  const row = await loadRow(job.tableId, job.rowId);
+  if (!row) {
     await failJob(job, "Row no longer exists", { permanent: true });
     return;
   }
 
+  const { cells } = row;
   // "Only run if" is checked here, against the row as it stands now, so it
   // holds for every way a job gets queued. A false condition (or one that
   // cannot be evaluated) leaves the cell idle instead of spending a call. An
   // AI, HTTP or formula column whose referenced inputs all went blank since
   // queuing is skipped the same way.
   const condition = columnRunCondition(column);
-  const skip = !job.providerState && (allReferencedInputsEmpty(column, cells)
-    || (condition !== undefined && !(await conditionHolds(sessions, column, condition, cells))));
+  const skip = allReferencedInputsEmpty(column, cells)
+    || (condition !== undefined && !(await conditionHolds(sessions, column, condition, cells)));
   if (skip) {
     await skipJob(job);
     return;
@@ -183,15 +180,10 @@ async function runJob(job: ClaimedJob, sessions: SessionCache): Promise<void> {
         rowId: job.rowId,
         columnKey: job.columnKey,
         timeoutMs: CELL_TIMEOUT_MS,
-        providerState: job.providerState,
+        cellMeta: row.cellMeta,
       },
       session,
     );
-
-    if (isPendingResult(result)) {
-      await deferJob(job, result);
-      return;
-    }
 
     // The cascade runs inside completeJob's transaction, from the row as the
     // database holds it NOW rather than the snapshot taken when this job

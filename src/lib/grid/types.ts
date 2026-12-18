@@ -20,12 +20,7 @@ export type StaticColumnType =
   | "multiselect"
   | "json";
 
-/**
- * Column types whose value is produced by executing something. These mirror
- * the enrichment half of Clay's "Add column" menu; only `http` is implemented
- * (Phase 2), the rest are declared so the menu and the DAG already know about
- * them.
- */
+/** Calculated columns and the output columns they populate. */
 export type RunnerColumnType =
   | "enrichment"
   | "integration_output"
@@ -107,7 +102,7 @@ export type HttpConfig = {
   /** Dot path into the JSON response, e.g. "data.person.email". */
   responsePath?: string;
   authEnvVar?: string;
-  /** Which grid_providers row this call bills against, if any. */
+  /** Label for this HTTP call in the run history. */
   providerKey?: string;
   /** Flat per-call cost when the provider doesn't report one. */
   costCents?: number;
@@ -211,14 +206,11 @@ export type IntegrationInputBinding = {
 export type EnrichmentConfig = {
   integrationKey: string;
   actionKey: string;
-  handlerKey: string;
   inputs: Record<string, IntegrationInputBinding>;
   /** Action output key -> physical grid column key. */
   outputs: Record<string, string>;
-  connectionId: string;
   runCondition?: string;
   delaySeconds?: number;
-  runInBatches?: boolean;
 };
 
 export type IntegrationOutputConfig = {
@@ -250,7 +242,7 @@ export type ColumnConfig =
  * `idle` means "never run". Static columns stay idle forever — they have no
  * runner, so absence of metadata is the normal case, not an error state.
  */
-export type CellStatus = "idle" | "queued" | "running" | "processing" | "success" | "error" | "skipped";
+export type CellStatus = "idle" | "queued" | "running" | "success" | "error" | "skipped";
 
 /**
  * The metadata plane, stored in grid_rows.cellMeta keyed by column key —
@@ -259,6 +251,8 @@ export type CellStatus = "idle" | "queued" | "running" | "processing" | "success
  */
 export type CellMeta = {
   status: CellStatus;
+  /** A Prospecting match is valid only while its imported name is unchanged. */
+  prospect?: { kind: "people" | "companies"; id: string; value: string };
   /** Error message from the last failed run, cleared on success. */
   error?: string;
   /** Which provider produced the value — the winning step, for waterfalls. */
@@ -295,14 +289,7 @@ export type CellResult = {
   response?: unknown;
 };
 
-/** A provider accepted the request but has not produced its terminal result. */
-export type PendingCellResult = {
-  pending: true;
-  state: Record<string, unknown>;
-  pollAfterMs: number;
-};
-
-export type JobStatus = "queued" | "running" | "waiting" | "done" | "error" | "cancelled";
+export type JobStatus = "queued" | "running" | "done" | "error" | "cancelled";
 
 export type RunOutcome = "hit" | "miss" | "error" | "skipped";
 

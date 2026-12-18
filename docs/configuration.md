@@ -28,7 +28,7 @@ encrypted in the database. There is no environment fallback for any of it:
 |---|---|
 | Unipile (LinkedIn and WhatsApp), Google Workspace (Gmail), Cloudflare R2 | **Integrations** (`/integrations`), or the Connection page of each channel. See [integrations.md](integrations.md). |
 | OpenRouter (AI) | **Settings → AI provider**. See [OpenRouter](integrations/openrouter.mdx). |
-| Enrichment providers | **Integrations**. See [Enrichment providers](integrations/enrichment-providers.mdx). |
+| Prospecting and enrichment | **Settings → Data → Connection**. See [Enrichment providers](integrations/enrichment-providers.mdx). |
 | Emails a day, send gaps, sending hours, LinkedIn invitations, WhatsApp warm-up and new chats a day | **Sending rules** (`/workspace/sending-rules`). See [Sending rules](workspace/sending-rules.mdx). |
 
 If you are looking for `UNIPILE_API_KEY`, `OPENROUTER_API_KEY`, `R2_*` or a
@@ -188,7 +188,7 @@ when configured.
 |---|---|
 | **Required?** | Yes. Without it the app throws `INTEGRATION_CREDENTIALS_KEY must be configured before saving or reading integration credentials` the first time an integration is saved or read. |
 | **Default** | None. |
-| **What it does** | The key for AES-256-GCM encryption of every saved integration credential (Unipile, Google Workspace, R2, OpenRouter, enrichment providers) for every organization. |
+| **What it does** | The key for AES-256-GCM encryption of every saved integration credential (Unipile, Google Workspace, R2, OpenRouter, Treg) for every organization. |
 | **How to get it** | `openssl rand -hex 32`. Use the **same value on every instance** that shares the database. |
 | **Example** | `INTEGRATION_CREDENTIALS_KEY=9c1e...` (64 hex characters) |
 | **Read in** | `src/lib/integrations/credential-crypto.ts` |
@@ -480,20 +480,9 @@ and sending stops without touching any data. Remove it and restart to resume.
 `.env.example` lists them as `false`; `PAUSE_WHATSAPP_OUTBOUND` is read by the
 code but is not in `.env.example`, so add it yourself.
 
-## Prospecting (domain qualification)
+## Prospecting and enrichment
 
-Used only by the Domains / qualification feature, which is slated for removal.
-Apollo for Tables is a separate per-organization connection, see
-[Enrichment providers](integrations/enrichment-providers.mdx). Read in
-`src/lib/qualification/config.ts`.
-
-| Variable | Required | Default | What it does |
-|---|---|---|---|
-| `APOLLO_API_KEY` | For qualification | empty | A **master** Apollo API key. The `mixed_people/api_search` endpoint needs one; other keys get `403`. Get it in Apollo under your API settings. Without it, qualification cannot call Apollo. |
-| `APOLLO_BASE_URL` | No | `https://api.apollo.io/api/v1` | Apollo API base. |
-| `APOLLO_THROTTLE_MS` | No | `0` | Minimum milliseconds between Apollo search calls. The endpoint allows roughly 600 an hour; use about `6000` in production. |
-| `ADS_PROVIDER` | No | `mock` | Ads-check provider. The stage is deferred; leave unset. |
-| `ADS_API_KEY`, `ADS_BASE_URL` | No | empty | Credentials for the deferred ads stage. |
+An owner or admin saves one Treg team API key under **Settings → Data → Connection**. Prospeo powers searches. Tables offers actions from the same [Treg connection](integrations/enrichment-providers.mdx).
 
 ## User-named variables (Tables HTTP column)
 
@@ -563,7 +552,6 @@ Read by tooling in `scripts/`, never by the running app.
 | `LEGACY_INTEGRATION_CREDENTIALS_KEYS`, `AUTH_SECRET` | `scripts/rotate-integration-credentials.ts` | Old keys to re-encrypt credentials from. See [rotating the key](#rotating-the-encryption-key). |
 | `BASE_URL`, `INITIAL_OWNER_EMAIL`, `INITIAL_OWNER_PASSWORD`, `ISOLATION_SKIP_WRITES` | `scripts/e2e/tenancy-isolation.ts` | See [development.md](development.md#tenancy-isolation-test). |
 | `INITIAL_ORG_NAME`, `INITIAL_ORG_SLUG`, `INITIAL_OWNER_NAME`, `INITIAL_OWNER_EMAIL`, `INITIAL_OWNER_PASSWORD` | `scripts/add-organization-scope.ts` | The one-time migration that introduced organizations. |
-| `LIVE_TEST_PERSON` | `scripts/test-integrations-live.ts` | Path to a JSON file describing a test person. |
 | `PEOPLE_BACKFILL_CONCURRENCY` | `scripts/backfill-campaign-people.ts` | Backfill concurrency (default 8). |
 | `LINKEDIN_PARITY_DATABASE_URL`, `LINKEDIN_PARITY_EXPECTED_DATABASE` | `scripts/audit-linkedin-migration-parity.ts` | Explicit target for a parity audit. |
 | `APP_GIT_SHA` (or `VERCEL_GIT_COMMIT_SHA`, `RAILWAY_GIT_COMMIT_SHA`, `GIT_SHA`) | `scripts/export-people-migration-reconciliation.ts`, `scripts/rollback-people-migration.ts` | Recorded in migration reports. |

@@ -55,7 +55,7 @@ export default function ResponsiveHeroBanner({
   backgroundImageUrl = "https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=2400&q=88",
   navLinks = defaultNavLinks,
   ctaButtonText = "Open workspace",
-  ctaButtonHref = "/domains",
+  ctaButtonHref = "/prospecting/people",
   badgeLabel = "Open source",
   badgeText = "Self-host the full outbound workflow",
   title = "One system from target account",

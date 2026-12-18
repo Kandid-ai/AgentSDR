@@ -39,10 +39,12 @@ export function PlatformConnection({
   status,
   note,
   webhookUrl,
+  canManage = true,
 }: {
   platformKey: PlatformKey;
   status: PlatformStatus | null;
   note?: string;
+  canManage?: boolean;
   /**
    * A URL to paste into the provider's webhook settings (Cal.com), built on
    * the server with the organization in it. Undefined: none; null: this
@@ -55,8 +57,10 @@ export function PlatformConnection({
   return (
     <div className="flex flex-col gap-4">
       {note && <Callout tone="info">{note}</Callout>}
-      <PlatformCard integration={integration} status={status} webhookUrl={webhookUrl} onEdit={() => setEditing(true)} />
-      {editing && <IntegrationDialog key={integration.key} integration={integration} status={status} onClose={() => setEditing(false)} />}
+      <PlatformCard integration={integration} status={status} webhookUrl={webhookUrl}
+        key={integration.key === "treg" ? status?.verifiedAt : undefined}
+        onEdit={canManage ? () => setEditing(true) : undefined} />
+      {canManage && editing && <IntegrationDialog key={integration.key} integration={integration} status={status} onClose={() => setEditing(false)} />}
     </div>
   );
 }
@@ -96,20 +100,36 @@ function PlatformCard({
   integration: PlatformIntegration;
   status: PlatformStatus | null;
   webhookUrl?: string | null;
-  onEdit: () => void;
+  onEdit?: () => void;
 }) {
   const router = useRouter();
   const dialogs = useDialogs();
   const [, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
   const connected = status?.connected ?? false;
+  const [test, setTest] = useState<{ balanceMicro?: number; error?: string }>();
+  const balance = test?.balanceMicro ?? status?.balanceMicro;
 
   const shownValues = integration.fields.filter((field) => !field.secret && status?.values[field.key]);
+
+  async function checkConnection() {
+    setBusy(true);
+    setTest(undefined);
+    try {
+      const response = await fetch("/api/settings/integrations/treg", { method: "POST" });
+      const result = await response.json();
+      setTest(response.ok ? { balanceMicro: result.balanceMicro } : { error: result.error || "Check failed. Try again." });
+    } catch {
+      setTest({ error: "Could not reach AgentSDR. Try again." });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function disconnect() {
     const confirmed = await dialogs.confirm({
       title: `Disconnect ${integration.name}?`,
-      description: `${integration.enables.join(" and ")} will stop working until it is connected again.`,
+      description: integration.key === "treg" ? undefined : `${integration.enables.join(" and ")} will stop working until it is connected again.`,
       confirmLabel: "Disconnect",
       variant: "error",
     });
@@ -139,7 +159,7 @@ function PlatformCard({
                   {connected ? "Connected" : "Not connected"}
                 </Badge.Root>
               </div>
-              <p className="mt-1 text-paragraph-sm text-text-sub-600">{integration.description}</p>
+              {integration.description && <p className="mt-1 text-paragraph-sm text-text-sub-600">{integration.description}</p>}
               <p className="mt-1 text-paragraph-xs text-text-soft-400">Powers: {integration.enables.join(", ")}</p>
               {connected && integration.guideUrl && (
                 <DocsLink href={integration.guideUrl} appearance="inline" className="mt-1.5 text-paragraph-xs">
@@ -149,20 +169,29 @@ function PlatformCard({
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {onEdit && connected && integration.key === "treg" && (
+              <Button.Root variant="neutral" mode="stroke" size="small" disabled={busy} onClick={checkConnection}>
+                {busy ? "Checking…" : "Test connection"}
+              </Button.Root>
+            )}
             {!connected && integration.guideUrl && <DocsLink href={integration.guideUrl} />}
-            {connected && (
+            {onEdit && connected && (
               <Button.Root variant="error" mode="ghost" size="small" disabled={busy} onClick={disconnect}>
                 Disconnect
               </Button.Root>
             )}
-            <Button.Root variant={connected ? "neutral" : "primary"} mode={connected ? "stroke" : "filled"} size="small" onClick={onEdit}>
+            {onEdit && <Button.Root variant={connected ? "neutral" : "primary"} mode={connected ? "stroke" : "filled"} size="small" onClick={onEdit}>
               {connected ? "Edit" : "Connect"}
-            </Button.Root>
+            </Button.Root>}
           </div>
         </div>
 
-        {connected && (shownValues.length > 0 || status?.verifiedAt) && (
+        {connected && test?.error && <Callout tone="error">{test.error}</Callout>}
+        {connected && test?.balanceMicro != null && <Callout tone="success">Connection verified.</Callout>}
+        {connected && (balance != null || shownValues.length > 0 || status?.verifiedAt) && (
           <dl className="grid gap-x-6 gap-y-2 border-t border-stroke-soft-200 pt-3 text-paragraph-xs sm:grid-cols-2">
+            {balance != null && <div><dt className="text-text-sub-600">Available balance</dt>
+              <dd className="mt-1 text-label-sm text-text-strong-950">{(balance / 1_000_000).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 })}</dd></div>}
             {shownValues.map((field) => (
               <div key={field.key} className="min-w-0">
                 <dt className="text-text-soft-400">{field.label}</dt>

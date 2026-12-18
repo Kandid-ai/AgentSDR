@@ -1,7 +1,4 @@
-import { pgTable, text, numeric, bigint, boolean } from "drizzle-orm/pg-core";
-
-// Brand qualification pipeline tables (campaigns, targeted_domains, qualification_jobs).
-export * from "./qualification/schema";
+export * from "./prospecting/schema";
 
 // Canonical CRM workflow, classification, sequence, and conversation tables.
 export * from "./crm/schema";
@@ -44,52 +41,3 @@ export * from "./auth/schema";
 // columns at runtime, so the definitions here are structurally incomplete by
 // design and drizzle-kit must never diff them. See src/lib/leads/schema.ts.
 export * from "./leads/schema";
-
-export const domains = pgTable("domains", {
-  domain: text("domain").primaryKey(),
-  merchantName: text("merchant_name"),
-  title: text("title"),
-  categories: text("categories"),
-  countryCode: text("country_code"),
-  annualSales: numeric("annual_sales"),
-  estimatedYearlySales: text("estimated_yearly_sales"),
-  estimatedMonthlySales: text("estimated_monthly_sales"),
-  rank: bigint("rank", { mode: "number" }),
-  platformRank: bigint("platform_rank", { mode: "number" }),
-  platform: text("platform"),
-  employeeCount: bigint("employee_count", { mode: "number" }),
-  region: text("region"),
-  subregion: text("subregion"),
-  city: text("city"),
-  state: text("state"),
-  status: text("status"),
-  description: text("description"),
-  domainUrl: text("domain_url"),
-  combinedFollowers: bigint("combined_followers", { mode: "number" }),
-  combinedReviews: bigint("combined_reviews", { mode: "number" }),
-  productsSold: bigint("products_sold", { mode: "number" }),
-  installedAppsCount: bigint("installed_apps_count", { mode: "number" }),
-  created: text("created"),
-  currency: text("currency"),
-  languageCode: text("language_code"),
-  headless: boolean("headless"),
-  tags: text("tags"),
-});
-
-export const cleanDomains = pgTable("clean_domains", {
-  domain: text("domain").primaryKey(),
-  merchantName: text("merchant_name"),
-  platform: text("platform"),
-  rank: bigint("rank", { mode: "number" }),
-  countryCode: text("country_code"),
-  annualSales: numeric("annual_sales"),
-  categories: text("categories"),
-  c1: text("c1"),
-  c2: text("c2"),
-  c3: text("c3"),
-  installedApps: text("installed_apps"),
-  installedAppsNames: text("installed_apps_names"),
-  installedAppsArray: text("installed_apps_array").array(),
-  emails: text("emails"),
-  phones: text("phones"),
-});

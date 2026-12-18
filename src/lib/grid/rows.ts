@@ -1,9 +1,9 @@
 import { and, asc, count, eq, gt, inArray, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { inOrgTables, tableInOrganization } from "./scope";
+import { inOrgTables, tableInOrganization, type GridExecutor } from "./scope";
 import { gridJobs, gridRows, gridTables, type GridRow } from "./schema";
 import { currentOrganizationId } from "@/lib/tenancy/scope";
-import type { CellMeta, CellValues, ColumnType } from "./types";
+import type { CellMeta, ColumnType } from "./types";
 import { reconcileIdleTable } from "./queue";
 import { assertKnownColumns, buildOrderBy, buildWhere, type GridQuery } from "./query";
 
@@ -89,8 +89,8 @@ export async function countRows(
 }
 
 /** Highest position in the table — the append point. */
-async function maxPosition(tableId: string): Promise<number> {
-  const [row] = await db
+async function maxPosition(tableId: string, executor: GridExecutor = db): Promise<number> {
+  const [row] = await executor
     .select({ max: sql<number | null>`max(${gridRows.position})` })
     .from(gridRows)
     .where(and(inOrgTables(gridRows.tableId), eq(gridRows.tableId, tableId)));
@@ -122,21 +122,23 @@ export async function addBlankRows(tableId: string, n: number): Promise<GridRow[
  * Chunked because a single INSERT with tens of thousands of rows blows past
  * Postgres' bind-parameter limit; 500 keeps each statement well inside it.
  */
-export async function insertRows(tableId: string, records: CellValues[]): Promise<number> {
+export async function insertRows(
+  tableId: string, records: Pick<GridRow, "cells" | "cellMeta">[], executor: GridExecutor = db,
+): Promise<number> {
   if (!records.length) return 0;
-  if (!(await tableInOrganization(tableId))) throw new Error("That table no longer exists");
-  const start = await maxPosition(tableId);
+  if (!(await tableInOrganization(tableId, executor))) throw new Error("That table no longer exists");
+  const start = await maxPosition(tableId, executor);
   const CHUNK = 500;
   let inserted = 0;
 
   for (let i = 0; i < records.length; i += CHUNK) {
     const chunk = records.slice(i, i + CHUNK);
-    await db.insert(gridRows).values(
-      chunk.map((cells, j) => ({
+    await executor.insert(gridRows).values(
+      chunk.map(({ cells, cellMeta }, j) => ({
         tableId,
         position: start + i + j + 1,
         cells,
-        cellMeta: {},
+        cellMeta,
         version: NEXT_VERSION as unknown as number,
       })),
     );
@@ -306,7 +308,7 @@ export async function changesSince(
       and(
         inOrgTables(gridJobs.tableId),
         eq(gridJobs.tableId, tableId),
-        inArray(gridJobs.status, ["queued", "running", "waiting"]),
+        inArray(gridJobs.status, ["queued", "running"]),
       ),
     );
 

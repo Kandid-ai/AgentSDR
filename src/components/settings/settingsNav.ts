@@ -20,7 +20,7 @@ import {
   type RemixiconComponentType,
 } from "@remixicon/react";
 
-export type SettingsTab = { href: string; label: string; icon: RemixiconComponentType };
+export type SettingsTab = { href: string; label: string; icon: RemixiconComponentType; keywords?: string };
 
 /** A row in the settings rail. With `tabs`, it opens the first and stays active on any of them. */
 export type SettingsNavItem = SettingsTab & { tabs?: SettingsTab[] };
@@ -82,6 +82,10 @@ export const SETTINGS_NAV: { label: string; items: SettingsNavItem[] }[] = [
         ],
       },
     ],
+  },
+  {
+    label: "Data",
+    items: [{ href: "/settings/data-connection", label: "Connection", icon: RiPlugLine, keywords: "Treg Prospeo Prospecting Tables Data" }],
   },
   {
     label: "AI",
