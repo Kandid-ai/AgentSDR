@@ -15,13 +15,8 @@ import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
 /**
  * AI provider accounts.
  *
- * These live in grid_providers alongside integration connections — same two
- * tables, same envelope encryption, same operational story for key rotation.
- * They are told apart by which marker the config carries: integrations set
- * `integrationKey`, AI providers set `aiProviderKey`. That keeps the AI
- * catalog out of the integrations catalog (an AI model is not an action with
- * declared inputs) without duplicating credential storage, which is the part
- * that is genuinely security-sensitive and worth having exactly once.
+ * AI and platform credentials share the same storage and key rotation.
+ * Only rows marked with aiProviderKey are AI connections.
  */
 export type AiConnection = {
   id: string;
@@ -68,7 +63,7 @@ export async function getAiConnection(id: string): Promise<AiConnection | null> 
   const [row] = await db
     .select()
     .from(gridProviders)
-    .where(and(inOrg(gridProviders), eq(gridProviders.id, id)))
+    .where(and(inOrg(gridProviders), eq(gridProviders.id, id), sql`${gridProviders.config} ? 'aiProviderKey'`))
     .limit(1);
   if (!row) return null;
   const connection = toConnection(row);
@@ -142,7 +137,7 @@ export async function getAiCredentials(id: string): Promise<Record<string, strin
     })
     .from(gridProviders)
     .leftJoin(gridProviderCredentials, eq(gridProviderCredentials.providerId, gridProviders.id))
-    .where(and(inOrg(gridProviders), eq(gridProviders.id, id)))
+    .where(and(inOrg(gridProviders), eq(gridProviders.id, id), sql`${gridProviders.config} ? 'aiProviderKey'`))
     .limit(1);
 
   if (!row?.provider.enabled || !row.encryptedPayload) return null;

@@ -1,19 +1,22 @@
+import { assertSameOriginMutation, crmRequestErrorResponse } from "@/lib/crm/http";
 import { NextRequest, NextResponse } from "next/server";
 import { listColumns, topoSort } from "@/lib/grid/columns";
 import { listRows, listRowsByIds } from "@/lib/grid/rows";
 import { getTable } from "@/lib/grid/tables";
 import { activeJobCount, cancelTableJobs, enqueue, type EnqueueTarget } from "@/lib/grid/queue";
-import { getIntegrationConnection, getIntegrationCredentials } from "@/lib/grid/providers";
+import { isPlatformConnected } from "@/lib/platform/credentials";
 import { getIntegrationAction } from "@/lib/integrations/catalog";
-import { allReferencedInputsEmpty, columnDelaySeconds, hasCellValue, isRunnable } from "@/lib/grid/runners";
+import { allReferencedInputsEmpty, columnDelaySeconds, isRunnable } from "@/lib/grid/runners";
+import { prospectPersonId } from "@/lib/grid/value-types";
 import { ownCell } from "@/lib/grid/runners/types";
 import { parseRunRequest } from "@/lib/grid/run-request";
-import type { AiOutputConfig, EnrichmentConfig, IntegrationOutputConfig } from "@/lib/grid/types";
+import type { AiOutputConfig, CellMetaMap, EnrichmentConfig, IntegrationOutputConfig } from "@/lib/grid/types";
 import { authContextErrorResponse, withOrgContext } from "@/lib/auth/context";
 
 function hasRequiredInputs(
   column: Awaited<ReturnType<typeof listColumns>>[number],
   cells: Record<string, unknown>,
+  cellMeta: CellMetaMap,
 ): boolean {
   // AI, HTTP and formula columns have no declared required inputs, so they are
   // skipped only when every {{token}} they reference is empty.
@@ -22,50 +25,14 @@ function hasRequiredInputs(
   const action = getIntegrationAction(config.integrationKey, config.actionKey);
   if (!action) return true;
 
-  const requiredPresent = action.inputs.every((input) => {
+  return action.inputs.every((input) => {
     if (!input.required) return true;
     const binding = config.inputs[input.key];
     if (!binding) return false;
+    if (input.valueType === "prospect") return !!prospectPersonId(cells, cellMeta, binding.columnKey);
     const value = ownCell(cells, binding.columnKey);
     return value !== undefined && value !== null && (typeof value !== "string" || value.trim() !== "");
   });
-  if (!requiredPresent) return false;
-  if (!action.filterBuilder) return true;
-
-  const populatedFilters = action.inputs.filter((input) => {
-    if (input.group !== "filter") return false;
-    const binding = config.inputs[input.key];
-    if (!binding) return false;
-    return hasCellValue(ownCell(cells, binding.columnKey));
-  });
-  return populatedFilters.length >= action.filterBuilder.minFilters;
-}
-
-async function validateEnrichmentAccounts(
-  columns: Awaited<ReturnType<typeof listColumns>>,
-): Promise<string | null> {
-  for (const column of columns) {
-    if (column.type !== "enrichment") continue;
-    const config = column.config as EnrichmentConfig;
-    const connection = await getIntegrationConnection(config.connectionId);
-    if (
-      !connection ||
-      !connection.enabled ||
-      !connection.configured ||
-      !connection.verified ||
-      connection.integrationKey !== config.integrationKey
-    ) {
-      return `Connect a verified ${config.integrationKey} account before running “${column.name}”`;
-    }
-    try {
-      if (!(await getIntegrationCredentials(config.connectionId))) {
-        return `Reconnect the ${config.integrationKey} account before running “${column.name}”`;
-      }
-    } catch {
-      return `Reconnect the ${config.integrationKey} account before running “${column.name}”`;
-    }
-  }
-  return null;
 }
 
 /**
@@ -83,13 +50,13 @@ export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ tableId: string }> },
 ) {
-  // Started before the organization scope opens: a timer inherits the async
-  // context it was created in, and the worker must not run as one organization.
-  if (process.env.NODE_ENV !== "production") {
-    const { startGridWorker } = await import("@/lib/grid/worker");
-    startGridWorker();
-  }
   try {
+    assertSameOriginMutation(req);
+    // Start outside the organization scope so the worker timer never inherits it.
+    if (process.env.NODE_ENV !== "production") {
+      const { startGridWorker } = await import("@/lib/grid/worker");
+      startGridWorker();
+    }
     return await withOrgContext(req, async () => {
       const { tableId } = await params;
       if (!(await getTable(tableId))) {
@@ -139,11 +106,8 @@ export async function POST(
         );
       }
 
-      // This is deliberately enforced at the server boundary, not only by the
-      // setup drawer. It prevents direct requests from queueing a paid provider
-      // action when its API key is missing, disabled, or belongs to another
-      // integration.
-      const accountError = await validateEnrichmentAccounts(targetColumns);
+      const accountError = targetColumns.some((c) => c.type === "enrichment") && !(await isPlatformConnected("treg"))
+        ? "Connect Treg in Settings → Data → Connection." : null;
       if (accountError) {
         return NextResponse.json({ error: accountError }, { status: 400 });
       }
@@ -154,7 +118,7 @@ export async function POST(
           for (const row of rows) {
             // A blank required source cannot produce a useful provider result. Do
             // not queue it, mark it as running, or spend a provider credit.
-            if (!hasRequiredInputs(column, row.cells ?? {})) continue;
+            if (!hasRequiredInputs(column, row.cells, row.cellMeta)) continue;
             // "Only empty" is the cheap re-run: skip cells that already hold a
             // value, so a partial failure can be resumed without paying twice for
             // everything that already succeeded.
@@ -193,7 +157,7 @@ export async function POST(
       return NextResponse.json({ queued, activeJobs: await activeJobCount(tableId) });
     });
   } catch (error) {
-    const response = authContextErrorResponse(error);
+    const response = authContextErrorResponse(error) ?? crmRequestErrorResponse(error);
     if (response) return response;
     throw error;
   }
@@ -205,13 +169,14 @@ export async function DELETE(
   { params }: { params: Promise<{ tableId: string }> },
 ) {
   try {
+    assertSameOriginMutation(_req);
     return await withOrgContext(_req, async () => {
       const { tableId } = await params;
       const cancelled = await cancelTableJobs(tableId);
       return NextResponse.json({ cancelled, activeJobs: await activeJobCount(tableId) });
     });
   } catch (error) {
-    const response = authContextErrorResponse(error);
+    const response = authContextErrorResponse(error) ?? crmRequestErrorResponse(error);
     if (response) return response;
     throw error;
   }

@@ -205,8 +205,6 @@ export const gridJobs = pgTable(
     runAfter: timestamp("run_after", { withTimezone: true }).defaultNow(),
     /** Set on claim; a stale value means the worker died mid-run. */
     lockedAt: timestamp("locked_at", { withTimezone: true }),
-    /** Opaque provider continuation data, such as Snov.io's task_hash. */
-    providerState: jsonb("provider_state").$type<Record<string, unknown>>(),
     error: text("error"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
@@ -254,14 +252,7 @@ export const gridCellRuns = pgTable(
   ],
 );
 
-/**
- * Registered enrichment providers.
- *
- * Each row is a connected integration account with its own UUID. User-entered
- * Credentials live in the one-to-one grid_provider_credentials table below.
- * `authEnvVar` remains only so old rows can be shown as needing reconnection;
- * integration actions never read credentials from it.
- */
+/** Organization connections. Secret values live in grid_provider_credentials. */
 export const gridProviders = pgTable("grid_providers", {
   organizationId: uuid("organization_id")
     .notNull()
@@ -269,15 +260,6 @@ export const gridProviders = pgTable("grid_providers", {
   id: uuid("id").primaryKey().defaultRandom(),
   key: text("key").notNull(),
   name: text("name").notNull(),
-  baseUrl: text("base_url"),
-  /** Deprecated. Integration actions never resolve credentials from this field. */
-  authEnvVar: text("auth_env_var"),
-  /** Fallback per-call cost when the provider doesn't report one. */
-  defaultCostCents: numeric("default_cost_cents", { precision: 12, scale: 6 })
-    .notNull()
-    .default("0"),
-  /** Feeds the per-provider semaphore in the worker pool. */
-  rateLimitPerMin: integer("rate_limit_per_min"),
   config: jsonb("config").$type<Record<string, unknown>>().notNull().default({}),
   enabled: boolean("enabled").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),

@@ -7,8 +7,8 @@ import { listColumns, toColumnKey, uniqueColumnKey, uniqueColumnName } from "./c
 import { coerceClipboardValue, parseNumericText } from "./clipboard";
 import { MAX_NAME_LENGTH } from "./validate";
 import { insertRows } from "./rows";
-import { inOrgTables, tableInOrganization } from "./scope";
-import { isStaticColumnType, type CellValues, type ColumnType, type StaticColumnType } from "./types";
+import { inOrgTables, tableInOrganization, type GridExecutor } from "./scope";
+import { isStaticColumnType, type CellMetaMap, type CellValues, type ColumnType, type StaticColumnType } from "./types";
 
 /**
  * Ceiling on one import. Higher than the outreach importer's 5,000 because an
@@ -303,11 +303,13 @@ export async function importRows(
   tableId: string,
   sheet: ParsedSheet,
   mapping: ColumnMapping[],
+  executor: GridExecutor = db,
+  rowMeta?: (index: number, target: ReadonlyMap<number, string>, cells: CellValues) => CellMetaMap,
 ): Promise<ImportResult> {
-  if (!(await tableInOrganization(tableId))) throw new Error("That table no longer exists");
+  if (!(await tableInOrganization(tableId, executor))) throw new Error("That table no longer exists");
   const [existing, existingRows] = await Promise.all([
-    listColumns(tableId),
-    db
+    listColumns(tableId, executor),
+    executor
       .select({ id: gridRows.id, cells: gridRows.cells, cellMeta: gridRows.cellMeta })
       .from(gridRows)
       .where(and(inOrgTables(gridRows.tableId), eq(gridRows.tableId, tableId)))
@@ -342,7 +344,7 @@ export async function importRows(
   if (seedMapping) {
     const seed = existing[0];
     const nextName = seedMapping.name.trim() || seed.name;
-    await db
+    await executor
       .update(gridColumns)
       .set({ name: nextName, type: seedMapping.type, updatedAt: new Date() })
       .where(and(inOrgTables(gridColumns.tableId), eq(gridColumns.id, seed.id)));
@@ -371,7 +373,7 @@ export async function importRows(
       };
     });
 
-    await db.transaction(async (tx) => {
+    await executor.transaction(async (tx) => {
       await tx.insert(gridColumns).values(toInsert);
     });
   }
@@ -386,22 +388,23 @@ export async function importRows(
     if (key) typeByKey.set(key, m.type);
   }
 
-  const records: CellValues[] = sheet.rows.map((row) => {
+  const records = sheet.rows.flatMap((row, index) => {
     const out: CellValues = {};
     for (const [headerIndex, key] of target) {
       const value = coerceValue(row[headerIndex] ?? "", typeByKey.get(key) ?? "text");
       if (value !== null) out[key] = value;
     }
-    return out;
-  }).filter((record) => Object.keys(record).length > 0);
+    if (!Object.keys(out).length) return [];
+    return [{ cells: out, cellMeta: rowMeta?.(index, target, out) ?? {} }];
+  });
 
-  const rowsInserted = await insertRows(tableId, records);
+  const rowsInserted = await insertRows(tableId, records, executor);
 
   // Insert before deleting so a failed import leaves a fresh table usable.
   // Re-check the JSONB fields in the DELETE in case another editor populated
   // the placeholder while the import was being parsed.
   if (rowsInserted > 0 && placeholderId) {
-    await db
+    await executor
       .delete(gridRows)
       .where(and(
         inOrgTables(gridRows.tableId),

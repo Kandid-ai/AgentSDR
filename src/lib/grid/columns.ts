@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { currentOrganizationId, inOrg } from "@/lib/tenancy/scope";
-import { inOrgTables, tableInOrganization } from "./scope";
+import { inOrgTables, tableInOrganization, type GridExecutor } from "./scope";
 import { gridColumns, gridJobs, gridRows, gridTables, type GridColumn } from "./schema";
 import { getIntegrationAction } from "@/lib/integrations/catalog";
 import { getAiModel, promptColumnKeys } from "@/lib/ai/catalog";
@@ -151,7 +151,7 @@ export function validateColumnConfig(
       typeof http.authEnvVar !== "string" || !isAllowedHttpSecretEnvVar(http.authEnvVar)
     )) {
       throw new Error(
-        `The credential env var must be named ${HTTP_SECRET_ENV_PREFIX}<NAME>, using capital letters, digits and underscores (for example ${HTTP_SECRET_ENV_PREFIX}APOLLO)`,
+        `The credential env var must be named ${HTTP_SECRET_ENV_PREFIX}<NAME>, using capital letters, digits and underscores`,
       );
     }
     if (http.costCents !== undefined && (!Number.isFinite(http.costCents) || http.costCents < 0)) {
@@ -163,8 +163,6 @@ export function validateColumnConfig(
     const enrichment = config as EnrichmentConfig;
     const action = getIntegrationAction(enrichment.integrationKey, enrichment.actionKey);
     if (!action) throw new Error("Unknown integration action");
-    if (enrichment.handlerKey !== action.handlerKey) throw new Error("Integration handler does not match the action");
-    if (!enrichment.connectionId) throw new Error("Select a connected integration account");
     if (
       enrichment.delaySeconds !== undefined &&
       (!Number.isInteger(enrichment.delaySeconds) || enrichment.delaySeconds < 0 || enrichment.delaySeconds > 600)
@@ -174,17 +172,6 @@ export function validateColumnConfig(
     const knownInputs = new Set(action.inputs.map((input) => input.key));
     if (Object.keys(enrichment.inputs ?? {}).some((key) => !knownInputs.has(key))) {
       throw new Error("The enrichment contains an unknown input");
-    }
-
-    if (action.filterBuilder) {
-      const mappedFilters = action.inputs.filter(
-        (input) => input.group === "filter" && enrichment.inputs?.[input.key]?.columnKey,
-      );
-      if (mappedFilters.length < action.filterBuilder.minFilters) {
-        throw new Error(
-          `Map at least ${action.filterBuilder.minFilters} search filter${action.filterBuilder.minFilters === 1 ? "" : "s"}`,
-        );
-      }
     }
 
     for (const input of action.inputs) {
@@ -348,8 +335,8 @@ export function columnsDependingOn(columns: GridColumn[], key: string): GridColu
 // CRUD
 // ---------------------------------------------------------------------------
 
-export async function listColumns(tableId: string): Promise<GridColumn[]> {
-  return db
+export async function listColumns(tableId: string, executor: GridExecutor = db): Promise<GridColumn[]> {
+  return executor
     .select()
     .from(gridColumns)
     .where(and(inOrgTables(gridColumns.tableId), eq(gridColumns.tableId, tableId)))

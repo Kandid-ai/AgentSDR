@@ -1,4 +1,5 @@
 import "server-only";
+import { verifyTreg } from "@/lib/integrations/treg/client";
 
 import { HeadBucketCommand, S3Client } from "@aws-sdk/client-s3";
 import { google } from "googleapis";
@@ -14,6 +15,7 @@ export async function verifyPlatformCredentials<K extends PlatformKey>(
   key: K,
   credentials: PlatformCredentials[K],
 ): Promise<void> {
+  if (key === "treg") { await verifyTreg((credentials as PlatformCredentials["treg"]).apiKey); return; }
   if (key === "unipile") return verifyUnipile(credentials as PlatformCredentials["unipile"]);
   if (key === "google") return verifyGoogle(credentials as PlatformCredentials["google"]);
   if (key === "r2") return verifyR2(credentials as PlatformCredentials["r2"]);

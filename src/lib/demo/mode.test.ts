@@ -38,10 +38,9 @@ describe("demoRequestBlock", () => {
     expect(demoRequestBlock("/api/outreach/tick", "POST", demo)).toEqual({ kind: "refuse" });
   });
 
-  test("refuses reads that start paid or background work", () => {
-    expect(demoRequestBlock("/api/qualify", "GET", demo)).toEqual({ kind: "refuse" });
-    expect(demoRequestBlock("/api/debug-env", "GET", demo)).toEqual({ kind: "refuse" });
-    expect(demoRequestBlock("/api/campaigns/123/stream", "GET", demo)).toEqual({ kind: "refuse" });
+  test("refuses prospecting and Treg checks in the read-only demo", () => {
+    expect(demoRequestBlock("/api/prospecting", "POST", demo)).toEqual({ kind: "refuse" });
+    expect(demoRequestBlock("/api/settings/integrations/treg", "POST", demo)).toEqual({ kind: "refuse" });
   });
 
   test("allows Better Auth's reads and organization switching, nothing else", () => {

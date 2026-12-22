@@ -1,3 +1,4 @@
+import { assertSameOriginMutation, crmRequestErrorResponse } from "@/lib/crm/http";
 import { NextRequest, NextResponse } from "next/server";
 import { createEnrichmentColumns, updateEnrichmentColumns } from "@/lib/grid/enrichments";
 import { getTable } from "@/lib/grid/tables";
@@ -9,6 +10,7 @@ export async function POST(
   { params }: { params: Promise<{ tableId: string }> },
 ) {
   try {
+    assertSameOriginMutation(request);
     return await withOrgContext(request, async () => {
       const { tableId } = await params;
       if (!isUuid(tableId) || !(await getTable(tableId))) {
@@ -20,11 +22,9 @@ export async function POST(
         actionKey?: string;
         inputs?: Record<string, string>;
         selectedOutputs?: string[];
-        connectionId?: string;
         autoRun?: boolean;
         runCondition?: string;
         delaySeconds?: number;
-        runInBatches?: boolean;
         afterColumnId?: string;
         beforeColumnId?: string;
       };
@@ -39,8 +39,8 @@ export async function POST(
       if (!body.integrationKey || !body.actionKey) {
         return NextResponse.json({ error: "integrationKey and actionKey are required" }, { status: 400 });
       }
-      if (!body.inputs || !body.selectedOutputs || !body.connectionId) {
-        return NextResponse.json({ error: "inputs, outputs, and a connection are required" }, { status: 400 });
+      if (!body.inputs || !body.selectedOutputs) {
+        return NextResponse.json({ error: "inputs and outputs are required" }, { status: 400 });
       }
 
       if (typeof body.integrationKey !== "string" || typeof body.actionKey !== "string") {
@@ -52,9 +52,6 @@ export async function POST(
       if (!Array.isArray(body.selectedOutputs) || body.selectedOutputs.some((v) => typeof v !== "string")) {
         return NextResponse.json({ error: "outputs must be a list of output keys" }, { status: 400 });
       }
-      if (!isUuid(body.connectionId)) {
-        return NextResponse.json({ error: "connectionId is not a valid id" }, { status: 400 });
-      }
 
       try {
         const columns = await createEnrichmentColumns({
@@ -63,11 +60,9 @@ export async function POST(
           actionKey: body.actionKey,
           inputs: body.inputs,
           selectedOutputs: body.selectedOutputs,
-          connectionId: body.connectionId,
-          autoRun: body.autoRun ?? true,
+          autoRun: body.autoRun === true,
           runCondition: body.runCondition,
           delaySeconds: body.delaySeconds,
-          runInBatches: body.runInBatches,
           afterColumnId: body.afterColumnId,
           beforeColumnId: body.beforeColumnId,
         });
@@ -80,7 +75,7 @@ export async function POST(
       }
     });
   } catch (error) {
-    const response = authContextErrorResponse(error);
+    const response = authContextErrorResponse(error) ?? crmRequestErrorResponse(error);
     if (response) return response;
     throw error;
   }
@@ -91,6 +86,7 @@ export async function PATCH(
   { params }: { params: Promise<{ tableId: string }> },
 ) {
   try {
+    assertSameOriginMutation(request);
     return await withOrgContext(request, async () => {
       const { tableId } = await params;
       if (!isUuid(tableId) || !(await getTable(tableId))) {
@@ -103,11 +99,9 @@ export async function PATCH(
         actionKey?: string;
         inputs?: Record<string, string>;
         selectedOutputs?: string[];
-        connectionId?: string;
         autoRun?: boolean;
         runCondition?: string;
         delaySeconds?: number;
-        runInBatches?: boolean;
       };
       try {
         const parsed = await request.json();
@@ -116,8 +110,8 @@ export async function PATCH(
       } catch {
         return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
       }
-      if (!body.columnId || !body.integrationKey || !body.actionKey || !body.inputs || !body.selectedOutputs || !body.connectionId) {
-        return NextResponse.json({ error: "column, action, inputs, outputs, and connection are required" }, { status: 400 });
+      if (!body.columnId || !body.integrationKey || !body.actionKey || !body.inputs || !body.selectedOutputs) {
+        return NextResponse.json({ error: "column, action, inputs and outputs are required" }, { status: 400 });
       }
 
       if (typeof body.integrationKey !== "string" || typeof body.actionKey !== "string") {
@@ -129,9 +123,6 @@ export async function PATCH(
       if (!Array.isArray(body.selectedOutputs) || body.selectedOutputs.some((v) => typeof v !== "string")) {
         return NextResponse.json({ error: "outputs must be a list of output keys" }, { status: 400 });
       }
-      if (!isUuid(body.connectionId)) {
-        return NextResponse.json({ error: "connectionId is not a valid id" }, { status: 400 });
-      }
 
       try {
         const columns = await updateEnrichmentColumns({
@@ -141,11 +132,9 @@ export async function PATCH(
           actionKey: body.actionKey,
           inputs: body.inputs,
           selectedOutputs: body.selectedOutputs,
-          connectionId: body.connectionId,
-          autoRun: body.autoRun ?? true,
+          autoRun: body.autoRun === true,
           runCondition: body.runCondition,
           delaySeconds: body.delaySeconds,
-          runInBatches: body.runInBatches,
         });
         const primary = columns.find((column) => column.id === body.columnId);
         return NextResponse.json({ columns, primaryColumnKey: primary?.key });
@@ -157,7 +146,7 @@ export async function PATCH(
       }
     });
   } catch (error) {
-    const response = authContextErrorResponse(error);
+    const response = authContextErrorResponse(error) ?? crmRequestErrorResponse(error);
     if (response) return response;
     throw error;
   }

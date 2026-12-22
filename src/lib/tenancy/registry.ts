@@ -30,9 +30,7 @@ export const SCOPED_TABLES: readonly ScopedTable[] = [
   snake("companies"),
   snake("entity_columns"),
   snake("import_runs"),
-  // Prospecting / qualification
-  snake("campaigns"),
-  snake("targeted_domains"),
+  snake("prospect_searches"),
   // Email outreach
   snake("outreach_mailboxes"),
   snake("outreach_suppression_list"),
@@ -96,7 +94,6 @@ export const SCOPED_TABLES: readonly ScopedTable[] = [
 
 /** Children scoped through a NOT NULL foreign key to a scoped table. */
 export const INHERITED: Readonly<Record<string, string>> = {
-  qualification_jobs: "campaigns",
   outreach_leads: "outreach_campaigns",
   outreach_emails: "outreach_leads",
   outreach_mailbox_queue: "outreach_mailboxes",
@@ -140,8 +137,6 @@ export const INHERITED: Readonly<Record<string, string>> = {
 
 /** Shared by every organization: public reference data, fixed system rows, job logs. */
 export const GLOBAL: readonly string[] = [
-  "domains",
-  "clean_domains",
   "crm_categories",
   // Legacy Master Inbox lead statuses; nothing writes them now, but
   // crm_leads.current_status_key still references them.
@@ -171,7 +166,6 @@ export const PER_ORG_UNIQUES: readonly { table: string; name: string; global: st
   { table: "crm_pipelines", name: "crm_pipelines_org_name_uq", global: "crm_pipelines_name_uq", definition: "(organization_id, name)" },
   { table: "crm_pipelines", name: "crm_pipelines_org_one_default_uq", global: "crm_pipelines_one_default_uq", definition: "(organization_id) WHERE is_default IS TRUE" },
   { table: "grid_providers", name: "grid_providers_org_key_uq", global: "grid_providers_key_key", definition: "(organization_id, key)" },
-  { table: "targeted_domains", name: "targeted_domains_org_domain_uq", global: "targeted_domains_domain_key", definition: "(organization_id, domain)" },
   { table: "crm_leads", name: "crm_leads_org_email_uq", global: "crm_leads_email_key", definition: "(organization_id, email)" },
 ];
 

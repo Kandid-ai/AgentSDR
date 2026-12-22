@@ -76,7 +76,7 @@ docs/                    This documentation
 | `auth/` | Better Auth server and client, permissions (owner, admin, member), `requireOrgContext` and friends, auth email, auth tables |
 | `tenancy/` | The organization scope (`scope.ts`) and the table registry (`registry.ts`) |
 | `platform/` | Unipile, Google and R2 connections: catalog, credential store, live verification, client factories |
-| `integrations/` | Enrichment providers used by Tables, encrypted credential store |
+| `integrations/` | Treg client and action catalog, encrypted credential store |
 | `ai/` | OpenRouter connection, BYOK settings, model catalog, the one runtime all model calls go through |
 | `leads/` | The lead database: People and Companies, identity, imports, runtime custom columns |
 | `grid/` | Tables: workbooks, columns, cell runners, formulas, the enrichment worker and its queue |
@@ -87,7 +87,7 @@ docs/                    This documentation
 | `crm/` | CRM: pipelines, records, conversations, classification and drafting jobs, sequences, knowledge, AI instructions, worker |
 | `inbox/` | Master Inbox queries, notes, tasks and inbound-delivery diagnostics |
 | `analytics/` | Dashboard queries per channel |
-| `qualification/` | Domain qualification (prospecting); slated for removal |
+| `prospecting/` | Prospeo search, saved filters and import into Tables and Leads |
 | `migration/` | Kill switches (`PAUSE_*`) from the unified-People migration |
 | `email/`, `format/`, `http/` | Small shared helpers (HTML to text, contact formatting, request validation) |
 | `db.ts`, `schema.ts`, `queries.ts` | The single Drizzle pool; the schema entry point that re-exports every domain schema; shared queries |
@@ -167,11 +167,11 @@ recorded in the CRM timeline. See [mcp.mdx](mcp.mdx).
 
 ## Integrations store
 
-Platform integrations (Unipile, Google Workspace, R2) are one row each per
+Platform integrations (including Treg, Unipile, Google Workspace and R2) are one row each per
 organization in `grid_providers` (key `platform-<key>`), with the credentials
 encrypted in `grid_provider_credentials` using `INTEGRATION_CREDENTIALS_KEY`
-(AES-256-GCM). Reads are cached 30 seconds per process. OpenRouter and the
-enrichment providers use the same tables. Code that calls one of these services
+(AES-256-GCM). Treg bypasses the 30-second credential cache.
+OpenRouter uses the same tables. Code that calls one of these services
 asks `src/lib/platform/credentials.ts` (`getPlatformCredentials`,
 `requirePlatformCredentials`, `isPlatformConnected`) inside the organization
 scope, and never reads keys from `process.env`. See
@@ -192,7 +192,7 @@ scope, and never reads keys from `process.env`. See
 | WhatsApp calling | `call_sessions`, `call_campaigns`, `call_campaign_contacts`, `call_messages` |
 | CRM | `crm_pipelines`, `crm_records`, `crm_conversations`, `crm_conversation_messages`, `crm_classifications`, `crm_drafts`, `crm_jobs`, `crm_tasks`, `crm_notes`, `crm_sequences` and its step, version and run tables, `crm_knowledge_documents` and versions, `crm_settings`, `crm_categories`, `crm_subcategories`, `crm_status_config`, `crm_person_contact_policies`, `crm_send_attempts`, `crm_events`, `crm_identity_exceptions` |
 | Master Inbox | `crm_leads`, `crm_messages`, `crm_email_drafts`, `crm_lead_ccs`, `crm_webhook_events` |
-| Prospecting | `campaigns`, `targeted_domains`, `qualification_jobs`, `domains`, `clean_domains` |
+| Prospecting | `prospect_searches` |
 
 `people.id` is the permanent identity shared by every channel. `people` and
 `companies` gain user-defined columns at runtime. Details and the rules for

@@ -35,6 +35,8 @@ const nextConfig: NextConfig = {
     // and there is no SEO to preserve on an authenticated internal tool.
     // Query strings (?folder=, ?table=) are carried over automatically.
     return [
+      { source: "/domains", destination: "/prospecting/companies", permanent: false },
+      { source: "/campaigns", destination: "/prospecting/saved", permanent: false },
       { source: "/grid", destination: "/tables", permanent: false },
       { source: "/grid/:path*", destination: "/tables/:path*", permanent: false },
 

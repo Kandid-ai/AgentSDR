@@ -1,15 +1,6 @@
-import type { CellResult, CellValues, ColumnConfig, ColumnType, PendingCellResult } from "../types";
+import type { CellMetaMap, CellResult, CellValues, ColumnConfig, ColumnType } from "../types";
 
-/**
- * What every column runner implements — see docs/design/enrichment-plan.md §6.
- *
- * The shape is deliberately wider than the two runners that exist today: the
- * AI column, and each action of each integration (OpenAI → send message /
- * generate image; Apollo → find email / find person), all become runners
- * behind this same interface. That is why `prepare` exists — an integration
- * action needs to resolve credentials and a rate limit once per run rather
- * than once per row.
- */
+/** Shared contract for formula, HTTP, AI and Treg actions. */
 export interface ColumnRunner<C = ColumnConfig> {
   /** Column type this runner serves. */
   readonly type: ColumnType;
@@ -28,7 +19,7 @@ export interface ColumnRunner<C = ColumnConfig> {
   prepare?(config: C, ctx: RunContext): Promise<RunSession>;
 
   /** Execute for one row. */
-  run(config: C, row: CellValues, ctx: RunContext, session?: RunSession): Promise<CellResult | PendingCellResult>;
+  run(config: C, row: CellValues, ctx: RunContext, session?: RunSession): Promise<CellResult>;
 
   /** Cents this will cost for one row, shown before the user commits. */
   estimateCost(config: C): number;
@@ -43,11 +34,10 @@ export type RunContext = {
   tableId: string;
   rowId: string;
   columnKey: string;
+  cellMeta?: CellMetaMap;
   /** Wall-clock budget for one cell. Runners should respect it. */
   timeoutMs: number;
   signal?: AbortSignal;
-  /** Persisted continuation data supplied when an asynchronous provider is polled. */
-  providerState?: Record<string, unknown> | null;
 };
 
 /** Thrown by a runner when the failure is the user's config, not a transient

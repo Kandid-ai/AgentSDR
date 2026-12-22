@@ -88,7 +88,7 @@ service-account*.json
 *.xlsx
 /*.csv
 
-# Real copies of scripts/examples/* (mailboxes, sender knowledge, test person)
+# Real copies of scripts/examples/* (mailboxes, sender knowledge)
 /scripts/local/
 
 # Bundled demo seed (scripts/db/build-demo-seed.ts; built into the Docker image)

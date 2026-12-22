@@ -8,7 +8,7 @@ AgentSDR talks to outside services in two ways:
 
 - **Per organization**, connected inside the app and stored encrypted in the
   database. This covers Unipile, Google Workspace, Cloudflare R2,
-  OpenRouter, Langfuse and the enrichment providers. Each organization connects its own accounts.
+  OpenRouter, Langfuse and Treg. Each organization connects its own accounts.
 - **Per instance**, configured in the environment: Resend (auth email) and the
   Google OAuth client for "Continue with Google" sign-in. See
   [configuration.md](configuration.md).
@@ -47,14 +47,12 @@ Connecting, editing and disconnecting an integration needs the **owner** or
 | Cloudflare R2 | WhatsApp call recordings and contact photos | Settings, WhatsApp, Integrations | [Cloudflare R2](integrations/cloudflare-r2.mdx) |
 | OpenRouter | Every AI feature: reply classification and drafts, AI columns, call transcription | Settings, AI provider | [OpenRouter](integrations/openrouter.mdx) |
 | Langfuse (optional) | Editing the AI's prompts (versioned) and tracing every AI call | Settings, AI provider | [Langfuse](integrations/langfuse.mdx) |
-| Enrichment providers (17) | Enrichment columns in Tables | Inside Tables: Actions, Add enrichment, Add account | [Enrichment providers](integrations/enrichment-providers.mdx) |
+| Treg | Prospeo search and Tables enrichment | Settings → Data → Connection | [Enrichment providers](integrations/enrichment-providers.mdx) |
 | Resend (per instance) | Verification, password-reset and invitation email | Environment: `RESEND_API_KEY`, `AUTH_EMAIL_FROM` | [Resend](integrations/resend.mdx) |
 | Google sign-in (per instance) | The "Continue with Google" button | Environment: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | [Google sign-in](integrations/google-sign-in.mdx) |
 
-Two things are deliberately **not** stored in the database: the HTTP column's
-bearer token (read from an environment variable whose name the user chooses; see
-[configuration.md](configuration.md#user-named-variables-tables-http-column)),
-and the prospecting master `APOLLO_API_KEY`.
+The generic HTTP column can use a named environment variable for a
+[bearer token](configuration.md#user-named-variables-tables-http-column).
 
 AI assistants (Claude, Claude Code, any MCP client) are not an integration you
 connect: they connect to AgentSDR, per person, at `/api/mcp`. See

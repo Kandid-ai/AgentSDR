@@ -203,11 +203,9 @@ const PARAM_TABLE: [RegExp, Record<string, string>][] = [
   [/^\/api\/outreach\/inbox\/notes\//, { id: "crm_notes" }],
   [/^\/api\/outreach\/inbox\/tasks\//, { id: "crm_tasks" }],
   [/^\/api\/outreach\/mailboxes\//, { id: "outreach_mailboxes" }],
-  [/^\/api\/campaigns\//, { id: "campaigns" }],
   [/^\/linkedin\/campaigns\//, { id: "Campaign" }],
   [/^\/linkedin\/search\//, { id: "SearchBatch" }],
   [/^\/crm\/records\//, { id: "crm_records" }],
-  [/^\/campaigns\//, { id: "campaigns" }],
   [/^\/tables\//, { workbookId: "grid_workbooks", tableId: "grid_tables" }],
 ];
 const FIXED_PARAMS: Record<string, string> = {
@@ -215,18 +213,17 @@ const FIXED_PARAMS: Record<string, string> = {
   view: "overview",
   action: "acknowledge",
   providerKey: "openrouter",
-  integrationKey: "hunter",
+  kind: "people",
   key: "unipile",
 };
 /** Not tenant-session routes: Better Auth itself, the recorder extension (bearer tokens), public webhooks/links. */
 const SKIP = [/^\/api\/auth\//, /^\/api\/call-recorder\//, /^\/api\/webhooks\/(connection-accepted|message-received|unipile-account|whatsapp-message)/, /^\/api\/outreach\/(tick|build-queue|webhooks|unsubscribe|mailboxes\/watch)/, /^\/api\/linkedin\/jobs\/(run|reset|replay)/];
 
-function fill(pattern: string, idsByTable: Map<string, string[]>, aTargetedDomain: string | null, aPhotoPerson: string | null): { url: string; table: string | null; id: string | null } | null {
+function fill(pattern: string, idsByTable: Map<string, string[]>, aPhotoPerson: string | null): { url: string; table: string | null; id: string | null } | null {
   const rule = PARAM_TABLE.find(([re]) => re.test(pattern))?.[1] ?? {};
   let table: string | null = null;
   let id: string | null = null;
   const url = pattern.replace(/\[(\.\.\.)?([A-Za-z]+)\]/g, (_, __, name: string) => {
-    if (name === "domain") return aTargetedDomain ?? "example.com";
     if (name === "file") return "missing.jpg";
     const source = rule[name] ?? (FIXED_PARAMS[name] === "people" ? "people" : null);
     if (source) {
@@ -368,7 +365,6 @@ async function main() {
   if (!orgA) throw new Error(`No organization to test: none is flagged initial and ${ownerEmail} owns none`);
 
   const { markers, idsByTable } = await fingerprintsOfA(orgA.id);
-  const [{ domain: aDomain } = { domain: null }] = await sql<{ domain: string | null }[]>`select domain from targeted_domains where organization_id = ${orgA.id} limit 1`;
   console.log(`A = ${orgA.id}; ${markers.size} fingerprints from ${[...idsByTable.values()].filter((v) => v.length).length} tables`);
 
   const sessionA = await signIn(ownerEmail, ownerPassword, "A");
@@ -408,7 +404,7 @@ async function main() {
   // 2. Reads as B.
   let reads = 0;
   for (const r of all.filter((x) => x.methods.includes("GET"))) {
-    const target = r.dynamic ? fill(r.url, idsByTable, aDomain, idsByTable.get("people")?.[0] ?? null) : { url: r.url, table: null, id: null };
+    const target = r.dynamic ? fill(r.url, idsByTable, idsByTable.get("people")?.[0] ?? null) : { url: r.url, table: null, id: null };
     if (!target) continue;
     const res = await call(sessionB, "GET", target.url);
     reads++;
@@ -422,7 +418,7 @@ async function main() {
   let writes = 0;
   for (const r of process.env.ISOLATION_SKIP_WRITES ? [] : all.filter((x) => x.dynamic)) {
     for (const method of r.methods.filter((m) => m !== "GET")) {
-      const target = fill(r.url, idsByTable, aDomain, idsByTable.get("people")?.[0] ?? null);
+      const target = fill(r.url, idsByTable, idsByTable.get("people")?.[0] ?? null);
       if (!target?.table || !target.id) continue;
       const before = await rowSnapshot(target.table, target.id);
       const res = await call(sessionB, method, target.url, {});
@@ -439,7 +435,7 @@ async function main() {
   let pageCount = 0;
   for (const p of pages()) {
     if (/^\/(sign-in|sign-up|forgot-password|reset-password|accept-invitation|login|unsubscribe|onboarding)/.test(p)) continue;
-    const target = p.includes("[") ? fill(p, idsByTable, aDomain, null) : { url: p, table: null, id: null };
+    const target = p.includes("[") ? fill(p, idsByTable, null) : { url: p, table: null, id: null };
     if (!target) continue;
     const res = await call(sessionB, "GET", target.url);
     pageCount++;

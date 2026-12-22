@@ -6,8 +6,8 @@ import {
   RiLightbulbLine,
   RiShieldCheckLine,
   RiChat3Line,
-  RiFilter3Line,
-  RiGlobalLine,
+  RiBookmarkLine,
+  RiBuildingLine,
   RiHistoryLine,
   RiInboxLine,
   RiLinkM,
@@ -163,8 +163,9 @@ export const NAV_SECTIONS: NavSection[] = [
         label: "Prospecting",
         icon: RiDatabase2Line,
         children: [
-          link("/domains", "All domains", RiGlobalLine),
-          link("/campaigns", "Qualification campaigns", RiFilter3Line),
+          link("/prospecting/people", "People", RiUserSearchLine),
+          link("/prospecting/companies", "Companies", RiBuildingLine),
+          link("/prospecting/saved", "Saved searches", RiBookmarkLine),
         ],
       },
     ],
@@ -243,8 +244,8 @@ export function paletteItems(): PaletteItem[] {
   }
   for (const g of SETTINGS_NAV) {
     for (const s of g.items) {
-      if (!s.tabs) items.push({ href: s.href, label: s.label, group: "Settings", icon: s.icon, keywords: g.label });
-      else for (const t of s.tabs) items.push({ href: t.href, label: `${s.label} · ${t.label}`, group: "Settings", icon: t.icon, keywords: g.label });
+      if (!s.tabs) items.push({ href: s.href, label: s.label, group: "Settings", icon: s.icon, keywords: [g.label, s.keywords].filter(Boolean).join(" ") });
+      else for (const t of s.tabs) items.push({ href: t.href, label: `${s.label} · ${t.label}`, group: "Settings", icon: t.icon, keywords: [g.label, t.keywords].filter(Boolean).join(" ") });
     }
   }
   items.push(
