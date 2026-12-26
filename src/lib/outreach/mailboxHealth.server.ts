@@ -18,6 +18,15 @@ import { bouncePauseMessage, bounceRateVerdict, bounceWindowStart, failedMailbox
  * mailbox's organization scope.
  */
 export async function recordMailboxRefusal(mailboxId: string, failure: SendFailure, now: Date): Promise<"rest" | "mark_failed"> {
+  if (!failure.definite) {
+    // A bare 403 with no wording that says the mailbox may not send: Google
+    // also answers that for passing reasons, so the mailbox only rests and the
+    // count of refusals in a row is left as it is.
+    await db.update(mailboxes)
+      .set({ lastError: `send failed: ${failure.message}`, nextEmailTime: new Date(now.getTime() + MAILBOX_FAILURE_BACKOFF_MS) })
+      .where(and(inOrg(mailboxes), eq(mailboxes.id, mailboxId)));
+    return "rest";
+  }
   const [counted] = await db.update(mailboxes)
     .set({
       consecutiveRefusals: sql`${mailboxes.consecutiveRefusals} + 1`,

@@ -91,3 +91,40 @@ describe("sending limits", () => {
     expect(quotaRestUntil({ kind: "quota", message: "", limit: "daily" }, late, "America/New_York").toISOString()).toBe("2026-12-17T15:00:00.000Z");
   });
 });
+
+describe("short limits are never mistaken for the daily allowance", () => {
+  test("Google's per-minute API quota rests the mailbox minutes, not a day", () => {
+    const failure = classifySendError(new EmailSendError(
+      "send",
+      httpError(403, "Quota exceeded for quota metric 'Queries' and limit 'Queries per minute per user' of service 'gmail.googleapis.com'"),
+    ));
+    expect(failure).toMatchObject({ kind: "quota", limit: "rate" });
+    const now = new Date("2026-12-16T12:00:00.000Z");
+    expect(quotaRestUntil(failure, now, "Europe/Zurich").getTime() - now.getTime()).toBe(RATE_LIMIT_BACKOFF_MS);
+  });
+
+  test("too many requests at once is a burst", () => {
+    const failure = classifySendError(new EmailSendError("send", httpError(429, "Too many concurrent requests for user")));
+    expect(failure).toMatchObject({ kind: "quota", limit: "rate" });
+  });
+
+  test("the daily sending allowance is still daily", () => {
+    const failure = classifySendError(new EmailSendError("send", httpError(403, "Daily user sending quota exceeded")));
+    expect(failure).toMatchObject({ kind: "quota", limit: "daily" });
+  });
+});
+
+describe("only a definite refusal counts towards marking a mailbox Failed", () => {
+  test("a bare 403 while sending rests the mailbox but is not definite", () => {
+    const failure = classifySendError(new EmailSendError("send", httpError(403, "The caller does not have permission")));
+    expect(failure.kind).toBe("mailbox");
+    expect(failure.definite).toBe(false);
+  });
+
+  test("delegation removed, a suspended user, or a refused token is definite", () => {
+    expect(classifySendError(new EmailSendError("send", httpError(403, "Delegation denied for sender@acme.test"))).definite).toBe(true);
+    expect(classifySendError(new EmailSendError("send", httpError(403, "User account is suspended"))).definite).toBe(true);
+    expect(classifySendError(new EmailSendError("send", httpError(401, "Invalid Credentials"))).definite).toBe(true);
+    expect(classifySendError(new EmailSendError("auth", httpError(403, "forbidden"))).definite).toBe(true);
+  });
+});

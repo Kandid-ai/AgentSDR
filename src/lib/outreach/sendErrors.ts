@@ -52,16 +52,36 @@ export type SendFailureKind = "not_sent" | "mailbox" | "quota" | "uncertain";
  * 24 hours at Google), `rate` for a short burst limit. `retryAt` is the time
  * Gmail named, when it named one.
  */
-export type SendFailure = { kind: SendFailureKind; message: string; limit?: "daily" | "rate"; retryAt?: Date };
+export type SendFailure = {
+  kind: SendFailureKind;
+  message: string;
+  limit?: "daily" | "rate";
+  retryAt?: Date;
+  /**
+   * `mailbox` only: Google said in so many words that this mailbox may not
+   * send (delegation removed, user suspended, token refused). Only these
+   * count towards marking the mailbox Failed (mailboxHealth.server.ts); a
+   * bare 403 with no such wording only rests it, since Google also answers
+   * 403 for passing reasons.
+   */
+  definite?: boolean;
+};
 
 /** Network errors raised before a single byte of the request left this machine. */
 const NEVER_CONNECTED = new Set(["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"]);
 
 /** Google's answers that mean this mailbox may not send (or sign in) at all. */
-const MAILBOX_REFUSED = /unauthorized_client|invalid_grant|access_denied|delegation denied|mail service not enabled/i;
+const MAILBOX_REFUSED = /unauthorized_client|invalid_grant|invalid_client|access_denied|delegation denied|mail service not enabled|insufficient\s*permissions|insufficient authentication scopes|(user|account)( account)? (is |has been )?(suspended|disabled|deleted)/i;
 
+/**
+ * Google's per-second / per-minute API quotas ("Quota exceeded for quota
+ * metric 'Queries' and limit 'Queries per minute per user'"), and too many
+ * requests at once. Checked first: they say "quota exceeded" too, but lift
+ * within a minute, so they must never rest a mailbox for a day.
+ */
+const SHORT_LIMIT = /per\s*(user\s*)?(second|minute|100\s*seconds)|concurrent/i;
 /** Gmail's answers that mean the mailbox's sending allowance is used up. */
-const DAILY_LIMIT = /daily\s*(user\s*)?sending\s*quota|daily\s*limit|dailyLimitExceeded|sending limit exceeded|mail sending limit|quota exceeded|5\.4\.5/i;
+const DAILY_LIMIT = /daily\s*(user\s*)?sending\s*quota|daily\s*limit|dailyLimitExceeded|sending limit exceeded|mail sending limit|5\.4\.5/i;
 /** Gmail's answers that mean "too many requests right now". */
 const RATE_LIMIT = /rate\s*limit|rateLimitExceeded|too many requests/i;
 /** "Retry after 2026-12-16T18:04:05.123Z", which Gmail adds to a sending-limit refusal. */
@@ -78,6 +98,7 @@ function retryAfter(message: string): Date | undefined {
 function quotaFailure(status: number | null, message: string): SendFailure | null {
   if (status !== 403 && status !== 429) return null;
   const at = retryAfter(message);
+  if (SHORT_LIMIT.test(message)) return { kind: "quota", message, limit: "rate", retryAt: at };
   if (DAILY_LIMIT.test(message)) return { kind: "quota", message, limit: "daily", retryAt: at };
   if (RATE_LIMIT.test(message) || status === 429 || /quota|limit/i.test(message)) {
     // Gmail answers a sending-limit breach as a 429 "User-rate limit exceeded.
@@ -133,7 +154,8 @@ export function classifySendError(err: unknown): SendFailure {
 
   if (err.phase === "auth") {
     // Signing in to Google happens before the send request, so nothing went out.
-    if (refused || status === 401 || status === 403) return { kind: "mailbox", message };
+    // Google's token endpoint refusing the mailbox is a definite answer.
+    if (refused || status === 401 || status === 403) return { kind: "mailbox", message, definite: true };
     return { kind: "not_sent", message };
   }
 
@@ -143,7 +165,7 @@ export function classifySendError(err: unknown): SendFailure {
     const quota = quotaFailure(status, message);
     if (quota) return quota;
     if (status === 401 || status === 403 || refused) {
-      return { kind: "mailbox", message };
+      return { kind: "mailbox", message, definite: refused || status === 401 };
     }
     return { kind: "not_sent", message };
   }
