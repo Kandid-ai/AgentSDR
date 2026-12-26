@@ -31,6 +31,13 @@ function createDb() {
     ssl: process.env.DATABASE_SSL === "disable" ? false : "require",
     max: Number(process.env.DB_POOL_MAX ?? 8),
     idle_timeout: 20,
+    // JIT off for every session. The CRM queue queries (listCrmActions and
+    // the action-group CASE in crm/actionGroups.server.ts) carry dozens of
+    // subplans, so the planner's cost estimate clears jit_optimize_above_cost
+    // and Postgres spent ~11.8s compiling LLVM for a query that runs in ~36ms:
+    // every Action required page (and each "Load more") took ~12s. Nothing
+    // here is an analytic scan that JIT would pay off on.
+    connection: { jit: "off" },
   });
   return drizzle(client, { schema });
 }
