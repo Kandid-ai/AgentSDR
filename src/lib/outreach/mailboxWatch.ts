@@ -1,8 +1,8 @@
 import "server-only";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { mailboxes } from "@/lib/outreach/schema";
+import { INBOX_SYNCED_STATUSES, mailboxes } from "@/lib/outreach/schema";
 import { registerWatch } from "@/lib/outreach/gmail";
 import { syncMailboxInbox } from "@/lib/outreach/gmailSync";
 import { getPlatformCredentials } from "@/lib/platform/credentials";
@@ -14,7 +14,8 @@ export type MailboxWatchResult = {
 };
 
 /**
- * (Re)registers Gmail Pub/Sub push notifications for every connected mailbox,
+ * (Re)registers Gmail Pub/Sub push notifications for every connected or
+ * paused mailbox (a paused one still reads its inbox),
  * or only those of `organizationIds`. Watches expire after ~7 days, so this
  * runs daily: in each organization's daily rollover, or from
  * /api/outreach/mailboxes/watch.
@@ -29,7 +30,7 @@ export type MailboxWatchResult = {
  * organization, so one without it is skipped rather than failing the run.
  */
 export async function renewMailboxWatches(options: { organizationIds?: string[] } = {}): Promise<MailboxWatchResult> {
-  const connected = await db.select().from(mailboxes).where(eq(mailboxes.status, "connected"));
+  const connected = await db.select().from(mailboxes).where(inArray(mailboxes.status, [...INBOX_SYNCED_STATUSES]));
   const wanted = options.organizationIds ? new Set(options.organizationIds) : null;
   const byOrganization = new Map<string, (typeof connected)[number][]>();
   for (const mailbox of connected) {

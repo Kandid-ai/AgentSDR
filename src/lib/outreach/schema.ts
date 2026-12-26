@@ -15,6 +15,8 @@ import { people } from "@/lib/leads/schema";
 import { organizations } from "@/lib/auth/schema";
 
 export type MailboxStatus = "connecting" | "connected" | "failed" | "disabled";
+/** Mailboxes whose inbox is watched and synced: connected, and paused (`disabled`), which only stops sending. */
+export const INBOX_SYNCED_STATUSES: readonly MailboxStatus[] = ["connected", "disabled"];
 
 export type WorkingDay = { enabled: boolean; from: string; to: string }; // from/to as "HH:mm" 24h
 
