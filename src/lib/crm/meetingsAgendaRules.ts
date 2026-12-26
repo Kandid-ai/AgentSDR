@@ -2,6 +2,8 @@
  * Pure helpers for the CRM Meetings agenda (client-safe, no imports from the
  * database). Times travel as ISO strings; "local day" is the viewer's.
  */
+import { formatShortDay } from "@/lib/shortDay";
+
 export type AgendaMeeting = {
   id: string;
   recordId: string;
@@ -101,5 +103,5 @@ export function dayLabel(key: string, now: Date): string {
   if (diff === 0) return "Today";
   if (diff === 1) return "Tomorrow";
   if (diff === -1) return "Yesterday";
-  return day.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  return formatShortDay(day);
 }

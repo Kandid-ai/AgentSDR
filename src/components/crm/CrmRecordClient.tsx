@@ -379,7 +379,7 @@ export default function CrmRecordClient({ recordId, variant = "page" }: { record
             onChange={(custom: DealFieldValues) => { setData((current) => ({ ...current, custom })); }}
             onSaved={() => announceRecordChanged(recordId)}
           />
-          <WhatsappGroupCard recordId={recordId} onChanged={() => { announceRecordChanged(recordId); void load(); }} />
+          <WhatsappGroupCard key={recordId} recordId={recordId} onChanged={() => { announceRecordChanged(recordId); void load(); }} />
           <RecordMeetingsCard
             meetings={asList<Data>(data.meetings)}
             linkSentCount={Number(data.bookingLinkSentCount ?? 0)}

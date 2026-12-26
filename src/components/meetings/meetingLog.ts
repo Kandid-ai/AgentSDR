@@ -9,6 +9,7 @@
  * src/lib/meetings/types.ts; the entry the screens hold is a parsed copy whose
  * recording carries its notes as one NotesState.
  */
+import { formatShortDay } from "@/lib/shortDay";
 import { localDayKey } from "@/lib/crm/meetingsAgendaRules";
 import type {
   CrmRecordSearchResult,
@@ -307,8 +308,6 @@ export function notesBadge(recording: MeetingLogRecording | null): "ready" | "pe
 
 /* ---------- Grouping by day ---------- */
 
-const sameYearDay = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" });
-
 /** "Today", "Tomorrow", "Yesterday", "Thu 4 Dec", or "Thu 4 Dec 2025" in another year. `key` is a local YYYY-MM-DD. */
 export function logDayLabel(key: string, now: Date): string {
   const [y, m, d] = key.split("-").map(Number);
@@ -318,7 +317,7 @@ export function logDayLabel(key: string, now: Date): string {
   if (diff === 0) return "Today";
   if (diff === 1) return "Tomorrow";
   if (diff === -1) return "Yesterday";
-  const label = sameYearDay.format(day);
+  const label = formatShortDay(day);
   return y === now.getFullYear() ? label : `${label} ${y}`;
 }
 

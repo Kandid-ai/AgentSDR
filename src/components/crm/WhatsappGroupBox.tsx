@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { RiAddLine, RiCloseLine, RiWhatsappLine } from "@remixicon/react";
 import * as Modal from "@/components/alignui/modal";
 import { cn } from "@/utils/cn";
@@ -41,6 +41,10 @@ function adminLine(station: GroupStationOption | undefined): string | null {
   return `Also added as admin: ${station.groupAdmins.map((admin) => `${admin.name} (${admin.phone})`).join(", ")}`;
 }
 
+function defaultStationId(data: RecordWhatsappGroupResponse): string {
+  return (data.stations.find((station) => station.status === "active") ?? data.stations[0])?.id ?? "";
+}
+
 /**
  * Create a customer WhatsApp group for a record: name, their number, optional
  * colleagues, and the customer number it is made from. Loads what it needs
@@ -54,33 +58,50 @@ export function CreateWhatsappGroupDialog({ recordId, open, onOpenChange, initia
   initial?: RecordWhatsappGroupResponse | null;
   onCreated: (group: WhatsappGroupView) => void;
 }) {
-  const [info, setInfo] = useState<RecordWhatsappGroupResponse | null>(initial ?? null);
-  const [name, setName] = useState("");
-  const [leadPhone, setLeadPhone] = useState("");
-  const [others, setOthers] = useState<PersonRow[]>([]);
-  const [stationId, setStationId] = useState("");
   const [working, setWorking] = useState(false);
+  return (
+    // Portaled, but React still bubbles clicks into a table row: swallow them.
+    <div className="contents" onClick={(event) => event.stopPropagation()}>
+      <Modal.Root open={open} onOpenChange={(next) => { if (!working) onOpenChange(next); }}>
+        <Modal.Content size="max-w-md">
+          <CreateGroupForm recordId={recordId} initial={initial} onCreated={onCreated} working={working} setWorking={setWorking} onClose={() => onOpenChange(false)} />
+        </Modal.Content>
+      </Modal.Root>
+    </div>
+  );
+}
+
+/** Mounted while the dialog is open, so every opening starts from the record's defaults. */
+function CreateGroupForm({ recordId, initial, onCreated, working, setWorking, onClose }: {
+  recordId: string;
+  initial?: RecordWhatsappGroupResponse | null;
+  onCreated: (group: WhatsappGroupView) => void;
+  working: boolean;
+  setWorking: (working: boolean) => void;
+  onClose: () => void;
+}) {
+  const [info, setInfo] = useState<RecordWhatsappGroupResponse | null>(initial ?? null);
+  const [name, setName] = useState(initial?.defaults.name ?? "");
+  const [leadPhone, setLeadPhone] = useState(initial?.defaults.leadPhone ?? "");
+  const [others, setOthers] = useState<PersonRow[]>([]);
+  const [stationId, setStationId] = useState(initial ? defaultStationId(initial) : "");
   const [error, setError] = useState<string | null>(null);
 
-  const prefill = useCallback((data: RecordWhatsappGroupResponse) => {
-    setInfo(data);
-    setName(data.defaults.name);
-    setLeadPhone(data.defaults.leadPhone ?? "");
-    setOthers([]);
-    setStationId((data.stations.find((station) => station.status === "active") ?? data.stations[0])?.id ?? "");
-  }, []);
-
+  const preloaded = Boolean(initial);
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setWorking(false);
-    if (initial) { prefill(initial); return; }
+    if (preloaded) return;
     let cancelled = false;
     crmFetch<RecordWhatsappGroupResponse>(`/records/${recordId}/whatsapp-group`)
-      .then((data) => { if (!cancelled) prefill(data); })
+      .then((data) => {
+        if (cancelled) return;
+        setInfo(data);
+        setName(data.defaults.name);
+        setLeadPhone(data.defaults.leadPhone ?? "");
+        setStationId(defaultStationId(data));
+      })
       .catch((cause) => { if (!cancelled) setError(errorMessage(cause)); });
     return () => { cancelled = true; };
-  }, [open, recordId, initial, prefill]);
+  }, [recordId, preloaded]);
 
   const stations = info?.stations ?? [];
   const station = stations.find((option) => option.id === stationId);
@@ -94,7 +115,7 @@ export function CreateWhatsappGroupDialog({ recordId, open, onOpenChange, initia
       const body: CreateRecordWhatsappGroupRequest = { stationId, name: name.trim(), leadPhone: leadPhone.trim(), others: filled(others) };
       const result = await crmFetch<WhatsappGroupMutationResponse>(`/records/${recordId}/whatsapp-group`, { method: "POST", body: JSON.stringify(body) });
       onCreated(result.group);
-      onOpenChange(false);
+      onClose();
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -104,48 +125,43 @@ export function CreateWhatsappGroupDialog({ recordId, open, onOpenChange, initia
 
   const admins = adminLine(station);
   return (
-    // Portaled, but React still bubbles clicks into a table row: swallow them.
-    <div className="contents" onClick={(event) => event.stopPropagation()}>
-      <Modal.Root open={open} onOpenChange={(next) => { if (!working) onOpenChange(next); }}>
-        <Modal.Content size="max-w-md">
-          <Modal.Header icon={RiWhatsappLine}>
-            <Modal.Title>Create WhatsApp group</Modal.Title>
-            <Modal.Description>Made from a customer number, a minute or so after you press Create.</Modal.Description>
-          </Modal.Header>
-          <Modal.Body className="space-y-3">
-            {!info && !error && <p className="text-paragraph-sm text-text-sub-600">Loading…</p>}
-            {info && <>
-              <label className="block space-y-1">
-                <span className="text-label-xs text-text-sub-600">Group name</span>
-                <input className={fieldClass} value={name} maxLength={100} disabled={working} onChange={(event) => setName(event.target.value)} />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-label-xs text-text-sub-600">Their number{info.defaults.leadName ? ` (${info.defaults.leadName})` : ""}</span>
-                <input className={fieldClass} placeholder="+91 98765 43210" inputMode="tel" value={leadPhone} disabled={working} onChange={(event) => setLeadPhone(event.target.value)} />
-              </label>
-              <div className="space-y-1">
-                <span className="text-label-xs text-text-sub-600">Colleagues of theirs</span>
-                <PersonRows rows={others} onChange={setOthers} max={MAX_OTHERS} disabled={working} />
-              </div>
-              <div className="space-y-1">
-                <span className="text-label-xs text-text-sub-600">From</span>
-                {stations.length > 1
-                  ? <select className={fieldClass} value={stationId} disabled={working} onChange={(event) => setStationId(event.target.value)}>
-                    {stations.map((option) => <option key={option.id} value={option.id}>{option.name} ({option.phone}){option.status === "active" ? "" : ` · ${option.status}`}</option>)}
-                  </select>
-                  : <p className="text-paragraph-sm text-text-strong-950">{station ? `${station.name} (${station.phone})` : "No customer number"}</p>}
-                {admins && <p className="text-paragraph-xs text-text-sub-600">{admins}</p>}
-              </div>
-            </>}
-            {error && <p role="alert" className="text-paragraph-sm text-error-base">{error}</p>}
-          </Modal.Body>
-          <Modal.Footer>
-            <button type="button" className={secondaryButtonClass} disabled={working} onClick={() => onOpenChange(false)}>Cancel</button>
-            <button type="button" className={primaryButtonClass} disabled={!ready} onClick={() => void submit()}>{working ? "Creating…" : "Create group"}</button>
-          </Modal.Footer>
-        </Modal.Content>
-      </Modal.Root>
-    </div>
+    <>
+      <Modal.Header icon={RiWhatsappLine}>
+        <Modal.Title>Create WhatsApp group</Modal.Title>
+        <Modal.Description>Made from a customer number, a minute or so after you press Create.</Modal.Description>
+      </Modal.Header>
+      <Modal.Body className="space-y-3">
+        {!info && !error && <p className="text-paragraph-sm text-text-sub-600">Loading…</p>}
+        {info && <>
+          <label className="block space-y-1">
+            <span className="text-label-xs text-text-sub-600">Group name</span>
+            <input className={fieldClass} value={name} maxLength={100} disabled={working} onChange={(event) => setName(event.target.value)} />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-label-xs text-text-sub-600">Their number{info.defaults.leadName ? ` (${info.defaults.leadName})` : ""}</span>
+            <input className={fieldClass} placeholder="+91 98765 43210" inputMode="tel" value={leadPhone} disabled={working} onChange={(event) => setLeadPhone(event.target.value)} />
+          </label>
+          <div className="space-y-1">
+            <span className="text-label-xs text-text-sub-600">Colleagues of theirs</span>
+            <PersonRows rows={others} onChange={setOthers} max={MAX_OTHERS} disabled={working} />
+          </div>
+          <div className="space-y-1">
+            <span className="text-label-xs text-text-sub-600">From</span>
+            {stations.length > 1
+              ? <select className={fieldClass} value={stationId} disabled={working} onChange={(event) => setStationId(event.target.value)}>
+                {stations.map((option) => <option key={option.id} value={option.id}>{option.name} ({option.phone}){option.status === "active" ? "" : ` · ${option.status}`}</option>)}
+              </select>
+              : <p className="text-paragraph-sm text-text-strong-950">{station ? `${station.name} (${station.phone})` : "No customer number"}</p>}
+            {admins && <p className="text-paragraph-xs text-text-sub-600">{admins}</p>}
+          </div>
+        </>}
+        {error && <p role="alert" className="text-paragraph-sm text-error-base">{error}</p>}
+      </Modal.Body>
+      <Modal.Footer>
+        <button type="button" className={secondaryButtonClass} disabled={working} onClick={onClose}>Cancel</button>
+        <button type="button" className={primaryButtonClass} disabled={!ready} onClick={() => void submit()}>{working ? "Creating…" : "Create group"}</button>
+      </Modal.Footer>
+    </>
   );
 }
 
@@ -156,10 +172,28 @@ export function AddGroupMembersDialog({ recordId, open, onOpenChange, onAdded }:
   onOpenChange: (open: boolean) => void;
   onAdded: (group: WhatsappGroupView) => void;
 }) {
-  const [rows, setRows] = useState<PersonRow[]>([{ phone: "", name: "" }]);
   const [working, setWorking] = useState(false);
+  return (
+    // Portaled, but React still bubbles clicks into a table row: swallow them.
+    <div className="contents" onClick={(event) => event.stopPropagation()}>
+      <Modal.Root open={open} onOpenChange={(next) => { if (!working) onOpenChange(next); }}>
+        <Modal.Content size="max-w-md">
+          <AddMembersForm recordId={recordId} onAdded={onAdded} working={working} setWorking={setWorking} onClose={() => onOpenChange(false)} />
+        </Modal.Content>
+      </Modal.Root>
+    </div>
+  );
+}
+
+function AddMembersForm({ recordId, onAdded, working, setWorking, onClose }: {
+  recordId: string;
+  onAdded: (group: WhatsappGroupView) => void;
+  working: boolean;
+  setWorking: (working: boolean) => void;
+  onClose: () => void;
+}) {
+  const [rows, setRows] = useState<PersonRow[]>([{ phone: "", name: "" }]);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (open) { setRows([{ phone: "", name: "" }]); setWorking(false); setError(null); } }, [open]);
   const members = filled(rows);
   const submit = async () => {
     if (!members.length || working) return;
@@ -169,7 +203,7 @@ export function AddGroupMembersDialog({ recordId, open, onOpenChange, onAdded }:
       const body: AddWhatsappGroupMembersRequest = { members };
       const result = await crmFetch<WhatsappGroupMutationResponse>(`/records/${recordId}/whatsapp-group/members`, { method: "POST", body: JSON.stringify(body) });
       onAdded(result.group);
-      onOpenChange(false);
+      onClose();
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -177,24 +211,20 @@ export function AddGroupMembersDialog({ recordId, open, onOpenChange, onAdded }:
     }
   };
   return (
-    <div className="contents" onClick={(event) => event.stopPropagation()}>
-      <Modal.Root open={open} onOpenChange={(next) => { if (!working) onOpenChange(next); }}>
-        <Modal.Content size="max-w-md">
-          <Modal.Header icon={RiWhatsappLine}>
-            <Modal.Title>Add people to the group</Modal.Title>
-            <Modal.Description>They are added the next time the customer number is free.</Modal.Description>
-          </Modal.Header>
-          <Modal.Body className="space-y-3">
-            <PersonRows rows={rows} onChange={setRows} max={MAX_OTHERS} disabled={working} />
-            {error && <p role="alert" className="text-paragraph-sm text-error-base">{error}</p>}
-          </Modal.Body>
-          <Modal.Footer>
-            <button type="button" className={secondaryButtonClass} disabled={working} onClick={() => onOpenChange(false)}>Cancel</button>
-            <button type="button" className={primaryButtonClass} disabled={!members.length || working} onClick={() => void submit()}>{working ? "Adding…" : "Add"}</button>
-          </Modal.Footer>
-        </Modal.Content>
-      </Modal.Root>
-    </div>
+    <>
+      <Modal.Header icon={RiWhatsappLine}>
+        <Modal.Title>Add people to the group</Modal.Title>
+        <Modal.Description>They are added the next time the customer number is free.</Modal.Description>
+      </Modal.Header>
+      <Modal.Body className="space-y-3">
+        <PersonRows rows={rows} onChange={setRows} max={MAX_OTHERS} disabled={working} />
+        {error && <p role="alert" className="text-paragraph-sm text-error-base">{error}</p>}
+      </Modal.Body>
+      <Modal.Footer>
+        <button type="button" className={secondaryButtonClass} disabled={working} onClick={onClose}>Cancel</button>
+        <button type="button" className={primaryButtonClass} disabled={!members.length || working} onClick={() => void submit()}>{working ? "Adding…" : "Add"}</button>
+      </Modal.Footer>
+    </>
   );
 }
 

@@ -27,7 +27,7 @@ function Chip({ label, className }: { label: string; className: string }) {
   return <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-label-xs", className)}>{label}</span>;
 }
 
-/** The record's customer WhatsApp group: create it, watch it being made, see who is in. */
+/** The record's customer WhatsApp group: create it, watch it being made, see who is in. Give it key={recordId}. */
 export function WhatsappGroupCard({ recordId, onChanged }: { recordId: string; onChanged?: () => void }) {
   const [data, setData] = useState<RecordWhatsappGroupResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -37,7 +37,7 @@ export function WhatsappGroupCard({ recordId, onChanged }: { recordId: string; o
   const [actionError, setActionError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const changed = useRef(onChanged);
-  changed.current = onChanged;
+  useEffect(() => { changed.current = onChanged; });
 
   const load = useCallback(async () => {
     try {
@@ -48,7 +48,10 @@ export function WhatsappGroupCard({ recordId, onChanged }: { recordId: string; o
     }
   }, [recordId]);
 
-  useEffect(() => { setData(null); void load(); }, [load]);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial fetch on mount
+    void load();
+  }, [load]);
 
   const group = data?.group ?? null;
   const pending = Boolean(group?.pending);

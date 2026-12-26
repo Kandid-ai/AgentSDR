@@ -118,7 +118,11 @@ function PendingReferral({ referral, others, targets, targetsError, onChanged }:
   const [withOthers, setWithOthers] = useState(true);
   const [editing, setEditing] = useState(false);
   const [fields, setFields] = useState<Fields>(() => fieldsOf(referral));
-  const [chosen, setChosen] = useState<Partial<Record<ReferralChannel, string>>>({});
+  // The campaigns the person picked; a channel they have not touched has the suggested one.
+  const [picked, setPicked] = useState<Partial<Record<ReferralChannel, string>>>({});
+  const chosen: Partial<Record<ReferralChannel, string>> = Object.fromEntries(REFERRAL_CHANNELS.map((channel) => [
+    channel, picked[channel] ?? targets?.[channel]?.find((target) => target.suggested)?.id ?? "",
+  ]));
   // Only what the person changed; otherwise referralDefaultChannels decides (email / LinkedIn when the referral has them, never WhatsApp or AI call).
   const [off, setOff] = useState<Partial<Record<ReferralChannel, boolean>>>({});
   // Phone only: "Create lead" (a call task) instead of a campaign, unless the person asks for a campaign.
@@ -132,18 +136,6 @@ function PendingReferral({ referral, others, targets, targetsError, onChanged }:
   const [emailChoice, setEmailChoice] = useState<ReferralEmailChoice>(() => referralDefaultEmailChoice(referral));
   const copyMode = emailChoice.ccReferrer ? "cc" : emailChoice.bccReferrer ? "bcc" : "none";
   const referrerFirst = emailOptions?.referrerName?.split(/\s+/)[0] ?? "the referrer";
-
-  // Default each channel's campaign to the suggested one, once targets arrive.
-  useEffect(() => {
-    if (!targets) return;
-    setChosen((current) => {
-      const next = { ...current };
-      for (const channel of REFERRAL_CHANNELS) {
-        if (next[channel] === undefined) next[channel] = targets[channel]?.find((target) => target.suggested)?.id ?? "";
-      }
-      return next;
-    });
-  }, [targets]);
 
   const run = async (work: () => Promise<string>) => {
     setBusy(true);
@@ -279,7 +271,7 @@ function PendingReferral({ referral, others, targets, targetsError, onChanged }:
                     aria-label={`${REFERRAL_CHANNEL_LABELS[channel]} campaign`}
                     value={chosen[channel] ?? ""}
                     disabled={!targets}
-                    onChange={(event) => { setChosen((current) => ({ ...current, [channel]: event.target.value })); setOff((current) => ({ ...current, [channel]: false })); }}
+                    onChange={(event) => { setPicked((current) => ({ ...current, [channel]: event.target.value })); setOff((current) => ({ ...current, [channel]: false })); }}
                   >
                     <option value="">{!targets ? "Loading campaigns…" : options.length ? "No campaign" : "No campaigns available"}</option>
                     {options.map((target) => <option key={target.id} value={target.id}>{target.name}{target.status ? ` (${target.status})` : ""}</option>)}

@@ -87,7 +87,7 @@ import { crmSendErrorMessage } from "./sendErrors";
 
 const CHANNEL_PAUSE: Record<CrmChannel, MigrationControl> = {
   email: "emailOutbound",
-  linkedin: "linkedinOutbound",
+  linkedin: "linkedinOutbound", // a switch name, not a secret: gitleaks:allow
   whatsapp: "whatsappOutbound",
 };
 

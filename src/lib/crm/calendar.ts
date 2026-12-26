@@ -12,6 +12,7 @@
  * API only when a person (or the auto-sender) sends the draft
  * (calendar.server.ts), so a draft that is edited or discarded books nothing.
  */
+import { formatShortDay } from "@/lib/shortDay";
 
 /** The literal a draft writes where the booked meeting's join link goes. */
 export const MEETING_LINK_TOKEN = "{{meeting_link}}";
@@ -228,9 +229,8 @@ export function describeMeetingAction(action: Pick<CrmDraftMeetingAction, "actio
   const at = new Date(action.startAt);
   let when: string;
   try {
-    when = new Intl.DateTimeFormat("en-GB", {
-      timeZone: action.timeZone, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short",
-    }).format(at);
+    const time = new Intl.DateTimeFormat("en-GB", { timeZone: action.timeZone, hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short" }).format(at);
+    when = `${formatShortDay(at, action.timeZone)} at ${time}`;
   } catch {
     when = at.toISOString();
   }
