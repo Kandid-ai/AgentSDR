@@ -12,12 +12,13 @@ const WORD: Record<DomainCheckStatus, string> = { ok: "Set up", warn: "Check", f
 
 /**
  * SPF, DKIM, DMARC and MX for each domain the mailboxes send from
- * (src/lib/outreach/domainCheck.ts). Read from DNS each time it is opened or
- * refreshed; nothing is stored.
+ * (src/lib/outreach/domainCheck.ts). Read from DNS, reusing an answer from the
+ * last few minutes when the page opens; "Check again" looks again. Nothing is
+ * stored in the database.
  */
-async function fetchDomains(): Promise<{ domains: DomainCheckResult[] } | { error: string }> {
+async function fetchDomains(fresh = false): Promise<{ domains: DomainCheckResult[] } | { error: string }> {
   try {
-    const response = await fetch("/api/outreach/domains/check");
+    const response = await fetch(`/api/outreach/domains/check${fresh ? "?fresh=1" : ""}`);
     const data = (await response.json()) as { domains?: DomainCheckResult[]; error?: string };
     if (!response.ok || !data.domains) return { error: data.error ?? "Could not check the sending domains" };
     return { domains: data.domains };
@@ -52,7 +53,7 @@ export default function SendingDomainsCard() {
 
   function refresh() {
     setLoading(true);
-    void fetchDomains().then(show);
+    void fetchDomains(true).then(show);
   }
 
   return (

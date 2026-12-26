@@ -46,11 +46,47 @@ export async function readDomainRecords(domain: string): Promise<DomainDnsRecord
   return { mx: recordsOf(mx), txt: recordsOf(rootTxt), dkimGoogle: recordsOf(dkimGoogle), dmarc: recordsOf(dmarc) };
 }
 
-/** Checks every domain the organization's mailboxes send from. */
-export async function checkSendingDomains(): Promise<DomainCheckResult[]> {
+/**
+ * DNS answers are public, so one cache serves every organization. A page load
+ * reuses an answer for CACHE_MS; "Check again" (`fresh`) looks again, but not
+ * more than once per FRESH_MIN_MS for a domain, so the button cannot be used
+ * to fire lookups in a loop. An answer with a failed lookup is kept only
+ * briefly, so a resolver hiccup does not stick.
+ */
+const CACHE_MS = 10 * 60 * 1000;
+const FAILED_CACHE_MS = 60 * 1000;
+const FRESH_MIN_MS = 30 * 1000;
+const MAX_CACHED_DOMAINS = 1_000;
+const cache = new Map<string, { at: number; records: Promise<DomainDnsRecords> }>();
+
+function hasFailedLookup(records: DomainDnsRecords): boolean {
+  return records.mx === null || records.txt === null || records.dkimGoogle === null || records.dmarc === null;
+}
+
+export async function cachedDomainRecords(
+  domain: string,
+  options: { fresh?: boolean; now?: number; read?: (domain: string) => Promise<DomainDnsRecords> } = {},
+): Promise<DomainDnsRecords> {
+  const now = options.now ?? Date.now();
+  const hit = cache.get(domain);
+  if (hit) {
+    const age = now - hit.at;
+    const records = await hit.records.catch(() => null);
+    const ttl = records && !hasFailedLookup(records) ? CACHE_MS : FAILED_CACHE_MS;
+    if (records && age < (options.fresh ? FRESH_MIN_MS : ttl)) return records;
+  }
+  // Concurrent requests for the same domain share one lookup.
+  const records = (options.read ?? readDomainRecords)(domain);
+  if (cache.size >= MAX_CACHED_DOMAINS && !cache.has(domain)) cache.delete(cache.keys().next().value as string);
+  cache.set(domain, { at: now, records });
+  return records;
+}
+
+/** Checks every domain the organization's mailboxes send from. `fresh`: "Check again", not a page load. */
+export async function checkSendingDomains(options: { fresh?: boolean } = {}): Promise<DomainCheckResult[]> {
   const rows = await db.select({ emailAddress: mailboxes.emailAddress }).from(mailboxes).where(inOrg(mailboxes));
   return Promise.all(
     sendingDomains(rows.map((row) => row.emailAddress)).map(async ({ domain, mailboxes: addresses }) =>
-      evaluateDomain(domain, await readDomainRecords(domain), addresses)),
+      evaluateDomain(domain, await cachedDomainRecords(domain, { fresh: options.fresh }), addresses)),
   );
 }
