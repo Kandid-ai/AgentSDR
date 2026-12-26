@@ -8,11 +8,11 @@
  *     it Failed (it stops being used), and a send that goes through starts
  *     the count again.
  *   - Bounces: a bounce notice that pushes a mailbox's bounces past the
- *     organization's limit (5% by default, over at least 20 emails) pauses
- *     it; one below the limit does not.
+ *     organization's limit (5% by default, over at least 20 emails and at
+ *     least 3 hard bounces) pauses it; fewer, or soft bounces, do not.
  *   - Pausing by hand stops a mailbox sending; a soft bounce (mailbox full)
  *     stops the lead without listing the address; an "unsubscribe" email
- *     from a lead unsubscribes them.
+ *     from a lead unsubscribes them; a paused mailbox still reads its inbox.
  *
  *   DATABASE_URL=postgres://postgres@127.0.0.1:55432/agentsdr_e2e DATABASE_SSL=disable \
  *     bun run --conditions=react-server scripts/e2e/mailbox-health.ts
@@ -37,6 +37,7 @@ const { people } = await import("@/lib/leads/schema");
 const { mailboxes, outreachCampaigns, outreachLeads, outreachMailboxQueue, outreachEmails } = await import("@/lib/outreach/schema");
 const { runSchedulerTick } = await import("@/lib/outreach/scheduler");
 const { ingestGmailReply } = await import("@/lib/outreach/replyBridge");
+const { syncMailboxInbox } = await import("@/lib/outreach/gmailSync");
 const { createStepLogger } = await import("@/lib/debugLog");
 const { pauseMailbox } = await import("@/lib/outreach/mailboxes");
 const { suppressionList } = await import("@/lib/outreach/schema");
@@ -162,11 +163,11 @@ async function refusalScenario() {
 
 async function bounceScenario() {
   const { mailbox, lead: queuedLead } = await mailboxWithQueuedLead("bounces");
-  // 40 people this mailbox emailed in the last days.
+  // 60 people this mailbox emailed in the last days.
   const recipients = await runInOrganization(orgId, async () => {
     const [campaign] = await db.select().from(outreachCampaigns).where(eq(outreachCampaigns.id, queuedLead.campaignId));
     const list: string[] = [];
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 60; i++) {
       const email = `bounce-${i}-${crypto.randomUUID().slice(0, 6)}@lead.test`;
       const [person] = await db.insert(people).values({ organizationId: currentOrganizationId(), email, firstName: `B${i}`, source: "mailbox-health-e2e" }).returning();
       const [lead] = await db.insert(outreachLeads).values({ personId: person!.id, campaignId: campaign!.id, sequenceStatus: "initial_sent", currentStep: 1, mailboxId: mailbox.id }).returning();
@@ -175,7 +176,7 @@ async function bounceScenario() {
     }
     return list;
   });
-  const bounceNotice = (recipient: string) => runInOrganization(orgId, () => ingestGmailReply(mailbox.emailAddress, {
+  const bounceNotice = (recipient: string, bodyText = `Address not found\n\nYour message wasn't delivered to ${recipient} because the address couldn't be found.`) => runInOrganization(orgId, () => ingestGmailReply(mailbox.emailAddress, {
     gmailMessageId: `ndr-${crypto.randomUUID()}`,
     threadId: `ndr-thread-${crypto.randomUUID()}`,
     fromEmail: "mailer-daemon@googlemail.com",
@@ -183,28 +184,45 @@ async function bounceScenario() {
     toEmail: mailbox.emailAddress,
     to: [], cc: [], replyTo: [], ccEmails: [],
     subject: "Delivery Status Notification (Failure)",
-    bodyText: `Address not found\n\nYour message wasn't delivered to ${recipient} because the address couldn't be found.`,
+    bodyText,
     messageId: `<ndr-${crypto.randomUUID()}@googlemail.com>`,
     inReplyTo: null,
     internalDate: new Date(),
   } as never, createStepLogger()));
   const status = async () => (await db.select().from(mailboxes).where(eq(mailboxes.id, mailbox.id)))[0]!;
 
-  await check("one bounce in 40 (2.5%) leaves the mailbox sending", async () => {
+  await check("two bounces in 60 leave the mailbox sending", async () => {
     const result = await bounceNotice(recipients[0]!);
     assert.deepEqual(result, { leadId: null, skipped: false });
+    await bounceNotice(recipients[1]!);
     assert.equal((await status()).status, "connected");
   });
 
-  await check("a second (5%, the default limit) pauses it with the numbers, and it stops sending", async () => {
-    await bounceNotice(recipients[1]!);
+  await check("soft bounces (mailbox full) do not count towards the limit", async () => {
+    for (const recipient of recipients.slice(10, 14)) {
+      await bounceNotice(recipient, `The recipient's inbox is out of storage space. 552 5.2.2 The email account that you tried to reach is over quota: ${recipient}`);
+    }
+    assert.equal((await status()).status, "connected");
+  });
+
+  await check("a third hard bounce (5%, the default limit) pauses it with the numbers, and it stops sending", async () => {
+    await bounceNotice(recipients[2]!);
     const row = await status();
     assert.equal(row.status, "disabled");
-    assert.match(row.lastError ?? "", /2 of 40/);
+    assert.match(row.lastError ?? "", /3 of 60/);
     let calls = 0;
     await db.update(mailboxes).set({ nextEmailTime: null }).where(eq(mailboxes.id, mailbox.id));
     await runSchedulerTick({ send: async () => { calls += 1; throw new Error("a paused mailbox must not send"); }, now: new Date() });
     assert.equal(calls, 0);
+  });
+
+  await check("a paused mailbox still reads its inbox (replies, bounces, unsubscribes)", async () => {
+    await db.update(mailboxes).set({ lastHistoryId: "1" }).where(eq(mailboxes.id, mailbox.id));
+    let fetched = 0;
+    await runInOrganization(orgId, () => syncMailboxInbox(mailbox.id, {
+      fetch: async () => { fetched += 1; return { messages: [], newHistoryId: "2" }; },
+    }));
+    assert.equal(fetched, 1);
   });
 }
 

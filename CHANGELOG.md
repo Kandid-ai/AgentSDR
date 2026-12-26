@@ -18,13 +18,17 @@ Each release lists the database migrations it needs; see
 - **Sending domains check.** Email → Mailboxes shows, for each domain the
   mailboxes send from, whether MX, SPF (one record, including Google), DKIM
   (Google's `google` selector) and DMARC are set up, with what to change.
-  Read live from DNS (`GET /api/outreach/domains/check`); nothing stored.
+  Read from DNS (`GET /api/outreach/domains/check`); an answer is reused for
+  up to 10 minutes when the page opens, and **Check again** looks again (at
+  most every 30 seconds per domain). Nothing stored in the database.
   No migration.
 
 ### Changed
 
 - **Pause a mailbox by hand.** **Pause sending** in a mailbox's **...** menu
-  stops its campaign emails and automatic follow-ups until **Resume**.
+  stops its campaign emails and automatic follow-ups until **Resume**. A
+  paused mailbox still reads its inbox, so replies, bounces and unsubscribe
+  emails are handled while it is paused.
 - **Soft bounces keep the address.** A final delivery report that only says
   the mailbox is full or over quota stops the campaign for that lead but no
   longer puts the address on the suppression list.
@@ -33,13 +37,15 @@ Each release lists the database migrations it needs; see
   suppresses them and is never answered.
 - **A mailbox whose emails bounce too much is paused.** When a bounce comes
   back and at least 5% of the people the mailbox emailed in the last 7 days
-  bounced (and it emailed at least 20), the mailbox becomes **Paused**,
+  bounced for good (and it emailed at least 20, and at least 3 bounced;
+  soft bounces such as a full mailbox do not count), the mailbox becomes **Paused**,
   stops sending, and owners and admins get one email. **Resume** on its row
   starts the count again. The percentage is a new email Sending rule, **Pause
   a mailbox when this share of its emails bounce** (1% to 25%). No migration:
   the status `disabled`, which nothing set before, is shown as Paused.
 - **A mailbox Google keeps refusing is marked Failed.** After three refusals
-  in a row (delegation removed, user suspended, Gmail turned off), the
+  in a row (delegation removed, user suspended, Gmail turned off; only
+  answers that say so count, a bare 403 only rests the mailbox), the
   mailbox becomes Failed and stops trying, and the organization's owners and
   admins get one email. A send that goes through, or a passing Test
   connection, starts the count again. Before, it stayed Connected and was
@@ -48,7 +54,8 @@ Each release lists the database migrations it needs; see
 - **A mailbox over Gmail's sending limit rests.** When Gmail refuses an
   email because the mailbox is over a sending limit, the mailbox waits until
   the time Gmail names, else until its next day (at least 12 hours), or 15
-  minutes for a short burst limit, instead of retrying every few minutes.
+  minutes for a short burst limit (Google's per-minute API quotas included),
+  instead of retrying every few minutes.
   The refusal no longer counts as one of the lead's three attempts.
   Automatic CRM follow-ups rest the mailbox the same way. No migration.
 
