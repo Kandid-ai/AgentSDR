@@ -6,7 +6,8 @@ import { authEmail, sendAuthEmail } from "@/lib/auth/email";
 import { listOrgMembers } from "@/lib/auth/members";
 import { publicAppUrl } from "@/lib/http/publicAppUrl";
 import { channelRules } from "@/lib/channels/rules.server";
-import { mailboxes, outreachEmails, outreachLeads } from "./schema";
+import { people } from "@/lib/leads/schema";
+import { mailboxes, outreachEmails, outreachLeads, suppressionList } from "./schema";
 import { MAILBOX_FAILURE_BACKOFF_MS, type SendFailure } from "./sendErrors";
 import { bouncePauseMessage, bounceRateVerdict, bounceWindowStart, failedMailboxError, mailboxAlertRecipients, refusalVerdict } from "./mailboxHealth";
 
@@ -58,13 +59,24 @@ export async function checkMailboxBounceRate(mailboxAddress: string, now: Date =
       .where(and(inOrg(mailboxes), eq(mailboxes.emailAddress, mailboxAddress.toLowerCase()))).limit(1);
     if (!mailbox || mailbox.status !== "connected") return false;
     const since = bounceWindowStart(now, mailbox.lastTestedAt);
-    // Recipients this mailbox emailed in the window, and those of them whose lead bounced.
+    // Recipients this mailbox emailed in the window, and those of them that
+    // hard-bounced in it. A hard bounce puts the address on the suppression
+    // list as `bounced` (replyBridge.ts handleBounce); a soft bounce (mailbox
+    // full) marks the lead bounced but leaves the list alone, so the list is
+    // what tells the two apart.
+    const hardBounced = sql`${outreachLeads.sequenceStatus} = 'bounced' and exists (
+      select 1 from ${suppressionList}
+      where ${suppressionList.organizationId} = ${mailbox.organizationId}
+        and ${suppressionList.email} = lower(${people.email})
+        and ${suppressionList.reason} = 'bounced'
+        and ${suppressionList.createdAt} >= ${since.toISOString()}::timestamptz)`;
     const [counts] = await db.select({
       sent: sql<number>`count(distinct ${outreachEmails.leadId})::int`,
-      bounced: sql<number>`count(distinct ${outreachEmails.leadId}) filter (where ${outreachLeads.sequenceStatus} = 'bounced')::int`,
+      bounced: sql<number>`(count(distinct ${outreachEmails.leadId}) filter (where ${hardBounced}))::int`,
     })
       .from(outreachEmails)
       .innerJoin(outreachLeads, eq(outreachLeads.id, outreachEmails.leadId))
+      .innerJoin(people, eq(people.id, outreachLeads.personId))
       .where(and(eq(outreachEmails.mailboxId, mailbox.id), eq(outreachEmails.status, "sent"), gte(outreachEmails.sentAt, since)));
     const { bouncePausePercent } = await channelRules("email");
     const verdict = bounceRateVerdict(counts ?? { sent: 0, bounced: 0 }, bouncePausePercent);

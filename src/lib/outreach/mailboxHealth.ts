@@ -12,7 +12,8 @@
  *
  * Bounces (bounceRateVerdict): a mailbox whose emails bounce past the
  * organization's bouncePausePercent Sending rule, over BOUNCE_WINDOW_DAYS and
- * at least MIN_SENT_FOR_BOUNCE_RATE emails, is paused (status `disabled`)
+ * at least MIN_SENT_FOR_BOUNCE_RATE emails and MIN_BOUNCES_FOR_PAUSE hard
+ * bounces, is paused (status `disabled`)
  * until someone resumes it, and the owners and admins are told once.
  */
 
@@ -49,11 +50,23 @@ export function mailboxAlertRecipients(members: readonly MailboxAlertMember[]): 
 export const BOUNCE_WINDOW_DAYS = 7;
 /** Below this many emails sent in the window, a few bounces say nothing yet. */
 export const MIN_SENT_FOR_BOUNCE_RATE = 20;
+/**
+ * And never on fewer hard bounces than this: at the 5% default, one bad
+ * address among the first 20 emails would otherwise pause the mailbox.
+ */
+export const MIN_BOUNCES_FOR_PAUSE = 3;
 
-/** Whether a mailbox's bounces over the window pass the organization's limit (the bouncePausePercent Sending rule). */
+/**
+ * Whether a mailbox's bounces over the window pass the organization's limit
+ * (the bouncePausePercent Sending rule). `bounced` counts hard bounces only:
+ * a full mailbox says nothing about the list's quality.
+ */
 export function bounceRateVerdict(counts: { sent: number; bounced: number }, pausePercent: number): { pause: boolean; percent: number } {
   const percent = counts.sent > 0 ? (counts.bounced / counts.sent) * 100 : 0;
-  return { pause: counts.sent >= MIN_SENT_FOR_BOUNCE_RATE && percent >= pausePercent, percent };
+  return {
+    pause: counts.sent >= MIN_SENT_FOR_BOUNCE_RATE && counts.bounced >= MIN_BOUNCES_FOR_PAUSE && percent >= pausePercent,
+    percent,
+  };
 }
 
 /** The message stored on a paused mailbox and shown in its row. */

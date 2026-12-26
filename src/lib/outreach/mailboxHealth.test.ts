@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bouncePauseMessage, bounceRateVerdict, bounceWindowStart, failedMailboxError, MAILBOX_REFUSALS_BEFORE_FAILED, MIN_SENT_FOR_BOUNCE_RATE, mailboxAlertRecipients, refusalVerdict } from "./mailboxHealth";
+import { bouncePauseMessage, bounceRateVerdict, bounceWindowStart, failedMailboxError, MAILBOX_REFUSALS_BEFORE_FAILED, MIN_BOUNCES_FOR_PAUSE, MIN_SENT_FOR_BOUNCE_RATE, mailboxAlertRecipients, refusalVerdict } from "./mailboxHealth";
 
 describe("mailbox health", () => {
   test("a refusal rests the mailbox until enough come in a row", () => {
@@ -30,11 +30,18 @@ describe("mailbox health", () => {
 
 describe("bounce rate", () => {
   test("pauses at the organization's percentage, once enough was sent to judge", () => {
-    expect(bounceRateVerdict({ sent: 40, bounced: 2 }, 5)).toEqual({ pause: true, percent: 5 });
-    expect(bounceRateVerdict({ sent: 40, bounced: 1 }, 5).pause).toBe(false);
+    expect(bounceRateVerdict({ sent: 60, bounced: 3 }, 5)).toEqual({ pause: true, percent: 5 });
+    expect(bounceRateVerdict({ sent: 60, bounced: 2 }, 5).pause).toBe(false);
     // 3 of 10 is 30%, but 10 emails say nothing yet.
     expect(bounceRateVerdict({ sent: MIN_SENT_FOR_BOUNCE_RATE - 1, bounced: 6 }, 5).pause).toBe(false);
     expect(bounceRateVerdict({ sent: 0, bounced: 0 }, 5)).toEqual({ pause: false, percent: 0 });
+  });
+
+  test("one or two bad addresses never pause a mailbox, whatever the percentage", () => {
+    // 1 of 20 is exactly the 5% default: one typo must not stop a mailbox.
+    expect(bounceRateVerdict({ sent: MIN_SENT_FOR_BOUNCE_RATE, bounced: 1 }, 5).pause).toBe(false);
+    expect(bounceRateVerdict({ sent: 40, bounced: MIN_BOUNCES_FOR_PAUSE - 1 }, 5).pause).toBe(false);
+    expect(bounceRateVerdict({ sent: 40, bounced: MIN_BOUNCES_FOR_PAUSE }, 5).pause).toBe(true);
   });
 
   test("the window is the last 7 days, or since the mailbox was resumed", () => {

@@ -123,7 +123,7 @@ export const CHANNEL_RULES = {
       key: "bouncePausePercent",
       kind: "number",
       label: "Pause a mailbox when this share of its emails bounce",
-      help: "Counted over the mailbox's last 7 days, once it has sent at least 20 emails in them. A paused mailbox stops sending until someone resumes it, and the owners and admins are emailed.",
+      help: "Counted over the mailbox's last 7 days, once it has sent at least 20 emails in them and at least 3 addresses bounced for good (a full mailbox does not count). A paused mailbox stops sending until someone resumes it, and the owners and admins are emailed.",
       unit: "% bounced",
       default: 5,
       min: 1,
