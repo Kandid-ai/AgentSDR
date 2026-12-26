@@ -10,7 +10,7 @@
  */
 import { and, count, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { mailboxes } from "./schema";
+import { INBOX_SYNCED_STATUSES, mailboxes } from "./schema";
 import { inboundEvents } from "@/lib/inbox/schema";
 import { fetchNewInboundMessages, isStaleHistoryCursorError, testMailboxConnection } from "./gmail";
 import { isPlatformConnected } from "@/lib/platform/credentials";
@@ -53,7 +53,10 @@ export async function syncMailboxInbox(mailboxId: string, options: SyncMailboxOp
     return { synced: 0 };
   }
   const [mailbox] = await db.select().from(mailboxes).where(and(inOrg(mailboxes), eq(mailboxes.id, mailboxId))).limit(1);
-  if (!mailbox || mailbox.status !== "connected") return { synced: 0 };
+  // A paused mailbox (`disabled`: by hand or for bounces) still reads its
+  // inbox: its replies, bounces and "unsubscribe" emails must not wait for
+  // someone to resume it. Pausing only stops sending.
+  if (!mailbox || !INBOX_SYNCED_STATUSES.includes(mailbox.status)) return { synced: 0 };
   if (!mailbox.lastHistoryId) return { synced: 0 }; // nothing to diff against yet
 
   let syncResult;

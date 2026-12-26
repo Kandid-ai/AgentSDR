@@ -69,13 +69,36 @@ Each row shows a status, how many emails went out today against the mailbox's da
 | Status | Meaning |
 | --- | --- |
 | **Connected** | Can send. |
-| **Failed** | The last connection test failed. The error appears under the address; click **Test again**. |
+| **Failed** | The last connection test failed, or Google refused to let it send three times in a row. The error appears under the address; click **Test again**. |
 | **Connecting** | The first test has not finished. |
-| **Disabled** | Not sending. |
+| **Paused** | Paused by a person, or because too many of its emails bounced. The reason appears under the address; click **Resume** to send again. |
 
 Only **Connected** mailboxes send. The cards above the table summarise **Connected**, **Needs attention**, **Sent today** and **Left today** (daily limits of connected mailboxes minus what they sent). Failed mailboxes are sorted to the top.
 
-Use the **...** menu on a row for **Test connection**, **Send test email** (connected mailboxes only), **Name and daily limit**, **Sending hours**, **Signature** and **Remove mailbox**. Removing a mailbox stops it sending, and emails scheduled from it do not go out.
+### When Google refuses a mailbox
+
+Sometimes Google refuses to let a mailbox send at all: its domain-wide delegation was removed, the user was suspended, or Gmail was turned off for them. One refusal only rests the mailbox for 30 minutes, because Google sometimes refuses for a moment. After three refusals in a row, AgentSDR marks the mailbox **Failed** and stops sending from it, and emails the organization's owners and admins once. Fix the access in Google Workspace, then use **Test connection**: a passing test makes it **Connected** again. A refusal never counts against the lead.
+
+### When too many emails bounce
+
+Sending on to addresses that bounce is one of the fastest ways to hurt a domain's reputation. Each time a bounce comes back to a mailbox, AgentSDR counts how many of the people it emailed in the last 7 days bounced. If that reaches the **Pause on bounces** [Sending rule](/workspace/sending-rules) (5% by default), and the mailbox emailed at least 20 people, the mailbox is **Paused**: it stops sending and the owners and admins get one email.
+
+Bounces usually mean a list with bad or guessed addresses, so check the campaign's leads before resuming. **Resume** tests the connection and starts the count again from that moment, so the bounces that paused it do not pause it again.
+
+Use the **...** menu on a row for **Test connection** (**Resume** on a paused mailbox), **Pause sending** and **Send test email** (connected mailboxes only), **Name and daily limit**, **Sending hours**, **Signature** and **Remove mailbox**. **Pause sending** stops a mailbox's campaign emails and automatic CRM follow-ups without removing it; its leads keep their place until you resume it. Removing a mailbox stops it sending, and emails scheduled from it do not go out.
+
+## Sending domains
+
+Below the mailboxes, **Sending domains** checks the DNS of each domain your mailboxes send from. Since 2024, Gmail and Yahoo expect these from any domain that sends cold email; without them, mail goes to spam or is refused.
+
+| Check | What it looks for |
+| --- | --- |
+| **MX** | The domain can receive mail, so replies and bounces reach you. |
+| **SPF** | Exactly one `v=spf1` record, and it includes Google (`include:_spf.google.com`). |
+| **DKIM** | A key at `google._domainkey`, Google Workspace's default. Set it up in the Google Admin console under **Apps → Google Workspace → Gmail → Authenticate email**. |
+| **DMARC** | One `v=DMARC1` record at `_dmarc` with a policy. `p=none` is enough to start. |
+
+Each check shows **Set up**, **Check** or **Missing**, what it found and what to change. DNS changes can take a while to show; use **Check again**. If the server running AgentSDR cannot reach DNS, every check says it could not be checked rather than reporting the records as missing. A DKIM key under a selector other than `google` is reported as **Check**, not **Missing**.
 
 ## Daily limit
 
@@ -84,6 +107,16 @@ A new mailbox starts with the organization's **Emails per day, per mailbox** rul
 The page warns above about 50 a day from one Google Workspace mailbox, because deliverability usually drops and Google may throttle it. New mailboxes should start low. You change the default under [Sending rules](/workspace/sending-rules).
 
 The limit is copied from the organization rule when the mailbox is added, so changing the rule later does not change mailboxes you already have. To change one mailbox, choose **Name and daily limit** in its **...** menu and set **Emails per day** (1 to 200). The dialog warns above 50. A lower limit takes effect at once; a higher one fills more of the queue from the next daily build.
+
+### When Gmail says the mailbox is over its limit
+
+Google has its own sending limits besides yours. When Gmail refuses an email because the mailbox is over one, the mailbox rests instead of trying again every few minutes, which is what gets a mailbox suspended:
+
+- If Gmail says when to try again, the mailbox waits until then.
+- If it is the daily allowance and Gmail names no time, the mailbox waits until the start of its next day in its own time zone, and at least 12 hours, because Google counts a rolling 24 hours.
+- If it is a short burst limit, the mailbox waits 15 minutes.
+
+The row shows why it is resting. The refusal does not count against the lead: it keeps its place in the queue and goes out when the mailbox sends again. Automatic CRM follow-ups from that mailbox wait too.
 
 ## Display name
 

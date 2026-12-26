@@ -15,6 +15,8 @@ import { people } from "@/lib/leads/schema";
 import { organizations } from "@/lib/auth/schema";
 
 export type MailboxStatus = "connecting" | "connected" | "failed" | "disabled";
+/** Mailboxes whose inbox is watched and synced: connected, and paused (`disabled`), which only stops sending. */
+export const INBOX_SYNCED_STATUSES: readonly MailboxStatus[] = ["connected", "disabled"];
 
 export type WorkingDay = { enabled: boolean; from: string; to: string }; // from/to as "HH:mm" 24h
 
@@ -59,6 +61,8 @@ export const mailboxes = pgTable("outreach_mailboxes", {
   displayName: text("display_name"),
   status: text("status").notNull().default("connecting").$type<MailboxStatus>(),
   lastError: text("last_error"),
+  /** Google refusals in a row (scripts/add-mailbox-refusal-count.ts); reset by a send or a passing test. */
+  consecutiveRefusals: integer("consecutive_refusals").notNull().default(0),
   lastTestedAt: timestamp("last_tested_at", { withTimezone: true }),
   /** Gmail History API cursor — set once the first successful sync/watch runs. */
   lastHistoryId: text("last_history_id"),

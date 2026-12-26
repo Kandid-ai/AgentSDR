@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/page/EmptyState";
 import { ACCOUNTS_PAGE_SIZE, AccountsFrame, AccountsNoMatch, AccountsPager, type AccountFilter } from "@/components/settings/AccountsOverview";
 import AddMailboxButton from "./AddMailboxButton";
 import MailboxTable from "./MailboxTable";
+import SendingDomainsCard from "./SendingDomainsCard";
 import type { mailboxes } from "@/lib/outreach/schema";
 
 type Mailbox = typeof mailboxes.$inferSelect;
@@ -25,6 +26,7 @@ export default function MailboxesPageClient({ mailboxes, sendGapMinutes }: { mai
   const connected = mailboxes.filter(healthy).length;
   const attention = mailboxes.length - connected;
   const failed = mailboxes.filter((m) => m.status === "failed").length;
+  const paused = mailboxes.filter((m) => m.status === "disabled").length;
   const sentToday = mailboxes.reduce((sum, m) => sum + m.todayEmailsSent, 0);
   // Only a connected mailbox can send, so only its limit is capacity.
   const capacity = mailboxes.filter(healthy).reduce((sum, m) => sum + m.dailySendLimit, 0);
@@ -76,8 +78,8 @@ export default function MailboxesPageClient({ mailboxes, sendGapMinutes }: { mai
           icon={RiErrorWarningLine}
           label="Needs attention"
           value={String(attention)}
-          context={attention === 0 ? "Every mailbox is sending" : failed > 0 ? `${failed} failed the connection test` : "Disabled or still connecting"}
-          hint="Mailboxes that are not connected: a failed connection test, disabled, or still connecting. They send nothing until fixed."
+          context={attention === 0 ? "Every mailbox is sending" : failed > 0 ? `${failed} failed` : paused > 0 ? `${paused} paused: too many bounces` : "Still connecting"}
+          hint="Mailboxes that are not connected: failed (the connection test, or Google refused them), paused after too many bounces, or still connecting. They send nothing until fixed."
         />
         <KpiCell icon={RiMailSendLine} label="Sent today" value={sentToday.toLocaleString("en-US")} context={capacity > 0 ? `${formatPercent(sentToday / capacity)} of today's capacity` : "No sending capacity"} />
         <KpiCell
@@ -108,6 +110,8 @@ export default function MailboxesPageClient({ mailboxes, sendGapMinutes }: { mai
       >
         {filtered.length === 0 ? <AccountsNoMatch noun="mailboxes" /> : <MailboxTable mailboxes={visible} sendGapMinutes={sendGapMinutes} />}
       </AccountsFrame>
+
+      <SendingDomainsCard />
     </div>
   );
 }
