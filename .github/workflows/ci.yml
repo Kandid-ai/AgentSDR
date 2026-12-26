@@ -94,6 +94,8 @@ jobs:
         run: bun run db:setup
       - name: A second run refuses a non-empty database
         run: "! bun run db:setup"
+      - name: db/schema.sql has every table and column the code uses
+        run: bun run db:drift
       - name: Tenancy audit (every table classified, scoped, indexed)
         run: bun run db:check
       - name: Sign-up and organization policies (needs the empty database)
@@ -102,6 +104,11 @@ jobs:
         run: |
           bun --conditions=react-server scripts/db/seed-demo.ts
           bun run db:check
+      - name: Every page of the public demo loads
+        run: |
+          bun run build
+          DEMO_MODE=true bun run start &
+          bun scripts/e2e/demo-pages.ts
 
   compose:
     name: Docker Compose files

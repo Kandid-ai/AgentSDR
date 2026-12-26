@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LocalTime } from "@/components/LocalTime";
 import type { QualificationDebugTrace } from "@/lib/qualification";
 
 interface CampaignInfo {
@@ -82,18 +83,17 @@ function formatRevenue(value: string | null) {
   if (value === null) return "—";
   const n = Number(value);
   if (!Number.isFinite(n)) return "—";
-  return `$${Math.round(n).toLocaleString()}`;
+  return `$${Math.round(n).toLocaleString("en-US")}`;
 }
 
-function formatTimestamp(value: string | null) {
-  if (!value) return "—";
-  return new Intl.DateTimeFormat(undefined, {
+function formatTimestamp(date: Date) {
+  return new Intl.DateTimeFormat("en-US", {
     month: "short",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-  }).format(new Date(value));
+  }).format(date);
 }
 
 function ParentCell({ domain, campaignId }: { domain: DomainRow; campaignId: string }) {
@@ -412,13 +412,13 @@ export default function CampaignDetailClient({
         {campaign.targetMode === "domains" ? (
           <Stat
             label="Domains analyzed"
-            value={`${displayTargetedDomainsProcessed.toLocaleString()} / ${(campaign.targetDomainCount ?? 0).toLocaleString()}`}
+            value={`${displayTargetedDomainsProcessed.toLocaleString("en-US")} / ${(campaign.targetDomainCount ?? 0).toLocaleString("en-US")}`}
             pulse={running}
           />
         ) : (
           <Stat
             label="Leads"
-            value={`${displayAccumulated.toLocaleString()} / ${campaign.targetLeadCount.toLocaleString()}`}
+            value={`${displayAccumulated.toLocaleString("en-US")} / ${campaign.targetLeadCount.toLocaleString("en-US")}`}
             pulse={running}
           />
         )}
@@ -430,7 +430,7 @@ export default function CampaignDetailClient({
       <div className="bg-bg-white-0 border border-stroke-soft-200 rounded-xl px-4 py-3 flex items-center gap-3 flex-wrap">
         {campaign.targetMode === "domains" ? (
           <span className="text-sm text-text-strong-950/60">
-            Analyzes the top {(campaign.targetDomainCount ?? 0).toLocaleString()} candidate domains
+            Analyzes the top {(campaign.targetDomainCount ?? 0).toLocaleString("en-US")} candidate domains
           </span>
         ) : (
           <>
@@ -567,7 +567,7 @@ export default function CampaignDetailClient({
                     {d.domain}
                   </td>
                   <td className="px-4 py-2.5 text-xs text-text-strong-950/50">
-                    {formatTimestamp(d.checkedAt)}
+                    {d.checkedAt ? <LocalTime value={d.checkedAt} format={formatTimestamp} /> : "—"}
                   </td>
                   <td className="px-4 py-2.5">
                     <StatusBadge status={d.status} />

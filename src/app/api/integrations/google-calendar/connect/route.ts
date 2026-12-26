@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { withOrgContext } from "@/lib/auth/context";
 import { crmOperationErrorResponse } from "@/lib/crm/api";
+import { isDemoMode } from "@/lib/demo/mode";
 import { currentGoogleRedirectUri, googleOAuthConfig } from "@/lib/meetings/google";
 import { googleCalendarAuthorizeUrl } from "@/lib/meetings/googleOAuth";
 import { newOAuthNonce, OAUTH_NONCE_COOKIE, OAUTH_STATE_TTL_MS, signOAuthState } from "@/lib/meetings/oauthState";
@@ -14,6 +15,8 @@ import { newOAuthNonce, OAUTH_NONCE_COOKIE, OAUTH_STATE_TTL_MS, signOAuthState }
  * client.
  */
 export async function GET(request: NextRequest) {
+  // The demo connects nothing. A relative Location: behind a proxy the request's own origin is the container's.
+  if (isDemoMode()) return new Response(null, { status: 303, headers: { Location: "/settings/meetings?error=demo_read_only" } });
   try {
     return await withOrgContext(request, async (ctx) => {
       const config = googleOAuthConfig();

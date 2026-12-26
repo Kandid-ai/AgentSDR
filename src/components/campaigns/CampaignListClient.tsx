@@ -107,14 +107,14 @@ export default function CampaignListClient({ campaigns }: { campaigns: CampaignR
               <p className="text-xs text-text-strong-950/50 mt-0.5">
                 {c.inputMode} · target{" "}
                 {c.targetMode === "domains"
-                  ? `${(c.targetDomainCount ?? 0).toLocaleString()} domains`
-                  : `${c.targetLeadCount.toLocaleString()} leads`}
+                  ? `${(c.targetDomainCount ?? 0).toLocaleString("en-US")} domains`
+                  : `${c.targetLeadCount.toLocaleString("en-US")} leads`}
                 {(c.jobTitles?.length ?? 0) > 0 && ` · ${c.jobTitles!.join(", ")}`}
               </p>
             </Link>
             <div className="text-right shrink-0">
               <p className="text-sm font-mono font-semibold text-text-strong-950">
-                {c.accumulatedLeadCount.toLocaleString()}
+                {c.accumulatedLeadCount.toLocaleString("en-US")}
               </p>
               <p className="text-[10px] text-text-strong-950/40 uppercase tracking-wide">leads</p>
             </div>

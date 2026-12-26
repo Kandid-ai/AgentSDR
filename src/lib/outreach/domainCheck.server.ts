@@ -1,6 +1,7 @@
 import "server-only";
 import { Resolver } from "node:dns/promises";
 import { db } from "@/lib/db";
+import { DEMO_DOMAIN_RECORDS, isDemoMode } from "@/lib/demo/mode";
 import { inOrg } from "@/lib/tenancy/scope";
 import { mailboxes } from "./schema";
 import { evaluateDomain, GOOGLE_DKIM_SELECTOR, sendingDomains, type DomainCheckResult, type DomainDnsRecords } from "./domainCheck";
@@ -87,6 +88,11 @@ export async function checkSendingDomains(options: { fresh?: boolean } = {}): Pr
   const rows = await db.select({ emailAddress: mailboxes.emailAddress }).from(mailboxes).where(inOrg(mailboxes));
   return Promise.all(
     sendingDomains(rows.map((row) => row.emailAddress)).map(async ({ domain, mailboxes: addresses }) =>
-      evaluateDomain(domain, await cachedDomainRecords(domain, { fresh: options.fresh }), addresses)),
+      evaluateDomain(
+        domain,
+        // The demo's domains are fictional, so DNS knows nothing about them.
+        isDemoMode() ? DEMO_DOMAIN_RECORDS : await cachedDomainRecords(domain, { fresh: options.fresh }),
+        addresses,
+      )),
   );
 }

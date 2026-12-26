@@ -10,6 +10,7 @@ import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { mcp } from "@better-auth/mcp";
 import { asc, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { isDemoMode } from "@/lib/demo/mode";
 import { authEmail, sendAuthEmail } from "./email";
 import { ac, roles } from "./permissions";
 import { authSchema, members } from "./schema";
@@ -62,6 +63,12 @@ export const auth = betterAuth({
   advanced: {
     database: { generateId: "uuid" },
   },
+
+  // Better Auth allows 100 requests in 10 s per address, which people behind
+  // one proxy or office share. The public demo refuses every auth write (its
+  // proxy rules), so there is nothing to protect there, and a refused session
+  // read shows visitors "No organization".
+  ...(isDemoMode() ? { rateLimit: { enabled: false } } : {}),
 
   // The JWT plugin's own session-to-JWT endpoint is not wanted: access
   // tokens come only from the OAuth flow below.

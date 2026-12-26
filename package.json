@@ -31,6 +31,7 @@
     "db:demo:sync": "bun scripts/db/demo-sync.ts",
     "db:schema:dump": "bun scripts/db/dump-schema.ts",
     "db:check": "bun scripts/check-organization-scope.ts --contract",
+    "db:drift": "bun --conditions=react-server scripts/check-schema-drift.ts",
     "preflight:people": "bun --conditions=react-server scripts/preflight-people-migration.ts",
     "postflight:people": "bun --conditions=react-server scripts/verify-people-migration.ts",
     "snapshot:outreach": "bun --conditions=react-server scripts/snapshot-active-outreach.ts",

@@ -6,14 +6,15 @@ import * as Checkbox from "@/components/alignui/checkbox";
 import * as Input from "@/components/alignui/input";
 import { Frame, FrameHeader, FramePanel } from "@/components/analytics/kit/Frame";
 import { useDialogs } from "@/components/DialogProvider";
+import { LocalTime } from "@/components/LocalTime";
 import { Callout } from "@/components/settings/SettingsKit";
 import type { ApiKeySummary } from "@/lib/publicApi/keys";
 import { ALL_API_SCOPES, API_SCOPES, type ApiScope } from "@/lib/publicApi/scopes";
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function when(iso: string | null): string {
-  return iso ? dateFormat.format(new Date(iso)) : "Never";
+function When({ iso }: { iso: string | null }) {
+  return iso ? <LocalTime value={iso} format={(date) => dateFormat.format(date)} /> : "Never";
 }
 
 /**
@@ -181,7 +182,7 @@ export function ApiKeysSettings({ initialKeys }: { initialKeys: ApiKeySummary[] 
                       {key.revokedAt && <span className="ml-2 text-paragraph-xs text-text-soft-400">Revoked</span>}
                     </p>
                     <p className="text-paragraph-xs text-text-sub-600">
-                      <code>{key.keyPrefix}…</code> · Created {when(key.createdAt)} · Last used {when(key.lastUsedAt)}
+                      <code>{key.keyPrefix}…</code> · Created <When iso={key.createdAt} /> · Last used <When iso={key.lastUsedAt} />
                     </p>
                     <p className="text-paragraph-xs text-text-soft-400">
                       {key.scopes.length === ALL_API_SCOPES.length

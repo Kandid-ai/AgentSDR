@@ -31,6 +31,14 @@ export const DEMO_DEFAULT_PASSWORD = "demo-password-123";
 export const DEMO_READ_ONLY_CODE = "DEMO_READ_ONLY";
 export const DEMO_READ_ONLY_MESSAGE = "This is a read-only demo, so changes are not saved. Self-host AgentSDR to use it for real.";
 
+/** What DNS would say about the demo's (fictional) sending domains: Settings → Email shows them set up. */
+export const DEMO_DOMAIN_RECORDS = {
+  mx: ["smtp.google.com"],
+  txt: ["v=spf1 include:_spf.google.com ~all"],
+  dkimGoogle: ["v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDemo"],
+  dmarc: ["v=DMARC1; p=quarantine; rua=mailto:dmarc@northwind.example"],
+};
+
 /** Screens that would ask for a password or create an account: in the demo they lead in instead. */
 const AUTH_SCREENS = ["/login", "/sign-in", "/sign-up", "/forgot-password", "/reset-password", "/accept-invitation", "/onboarding", "/setup"];
 

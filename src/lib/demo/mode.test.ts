@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { demoRequestBlock, isDemoMode } from "./mode";
+import { evaluateDomain } from "@/lib/outreach/domainCheck";
+import { DEMO_DOMAIN_RECORDS, demoRequestBlock, isDemoMode } from "./mode";
 
 const demo = { DEMO_MODE: "true" };
 
@@ -70,4 +71,8 @@ describe("demoRequestBlock", () => {
     expect(demoRequestBlock("/api/outreach/campaigns/c1/preview", "POST", demo)).toBeNull();
     expect(demoRequestBlock("/api/whatsapp/campaigns/c1/launch", "POST", demo)).toEqual({ kind: "refuse" });
   });
+});
+
+test("the demo's sending domains show as fully set up", () => {
+  expect(evaluateDomain("northwind.example", DEMO_DOMAIN_RECORDS, []).status).toBe("ok");
 });

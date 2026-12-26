@@ -29,6 +29,12 @@ Do not delete them as dead code. Conventions:
 - Seed scripts should UPSERT, not blind-INSERT.
 - Adding a column means updating both the migration and the matching Drizzle
   schema in `src/lib/**/schema.ts` — they are kept in sync by hand.
+- Then regenerate `db/schema.sql` (apply the migration to a local database,
+  `bun run db:schema:dump`) in the same commit. Fresh installs and the public
+  demo are built from it: forget it and every page there answers 500.
+  `bun run db:drift` compares a database with the code, and CI runs it on one
+  built from `db/schema.sql`, then loads every demo page
+  (`scripts/e2e/demo-pages.ts`).
 
 Longer term this should move to real Drizzle migrations; until then, treat
 `scripts/` as the source of truth for schema history.

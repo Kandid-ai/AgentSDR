@@ -148,7 +148,8 @@ export type GoogleConnectErrorCode =
   | "exchange_failed"
   | "no_refresh_token"
   | "no_account_email"
-  | "calendar_scope_missing";
+  | "calendar_scope_missing"
+  | "demo_read_only";
 
 export const GOOGLE_CONNECT_ERROR_MESSAGES: Record<GoogleConnectErrorCode, string> = {
   access_denied: "Google sign-in was cancelled, so nothing was connected.",
@@ -158,6 +159,7 @@ export const GOOGLE_CONNECT_ERROR_MESSAGES: Record<GoogleConnectErrorCode, strin
   no_refresh_token: "Google didn't grant offline access. Remove AgentSDR from your Google account's third-party access, then connect again.",
   no_account_email: "Google didn't share the account's email address. Try Connect again.",
   calendar_scope_missing: "Calendar access wasn't granted. Connect again and leave \"See and download any calendar\" ticked.",
+  demo_read_only: "This is a read-only demo, so accounts can't be connected here.",
 };
 
 // --- meetings log and AI notes (docs/crm/meetings-log-plan.md) ------------------------

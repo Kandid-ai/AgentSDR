@@ -22,6 +22,22 @@ Each release lists the database migrations it needs; see
   up to 10 minutes when the page opens, and **Check again** looks again (at
   most every 30 seconds per domain). Nothing stored in the database.
   No migration.
+- **`bun run db:drift`** checks that a database has every table and column the
+  code uses. CI runs it on a fresh install and then loads every page of the
+  demo.
+- **The demo shows meetings and deals.** Its data now includes connected
+  calendars, meetings with recordings and AI notes, deal fields and referrals.
+
+### Fixed
+
+- **Fresh installs and the demo were missing tables and columns.**
+  `db/schema.sql` had fallen 13 migrations behind the code, so an install made
+  from it failed on Leads, Action required, Funnel, Meetings, Sequences,
+  Analytics and several settings pages. A database created from that file
+  needs those migrations: run `bun run db:drift` to see what is missing.
+- Dates on the API keys, connection and prospecting campaign pages no longer
+  differ between the server and the browser.
+- Analytics no longer shows a positive-reply share above 100%.
 
 ### Changed
 

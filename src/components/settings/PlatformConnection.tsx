@@ -10,6 +10,7 @@ import * as Input from "@/components/alignui/input";
 import * as Modal from "@/components/alignui/modal";
 import * as Textarea from "@/components/alignui/textarea";
 import { Frame, FramePanel } from "@/components/analytics/kit/Frame";
+import { LocalTime } from "@/components/LocalTime";
 import { DocsLink } from "@/components/page/DocsLink";
 import { useDialogs } from "@/components/DialogProvider";
 import { Callout, Field } from "@/components/settings/SettingsKit";
@@ -172,7 +173,7 @@ function PlatformCard({
             {status?.verifiedAt && (
               <div>
                 <dt className="text-text-soft-400">Last verified</dt>
-                <dd className="text-text-strong-950">{formatVerified(status.verifiedAt)}</dd>
+                <dd className="text-text-strong-950"><LocalTime value={status.verifiedAt} format={formatVerified} /></dd>
               </div>
             )}
           </dl>
@@ -222,7 +223,7 @@ function LangfusePrompts({ upload }: { upload: LangfusePromptUpload | null }) {
       </div>
       <p className="text-paragraph-xs text-text-sub-600">
         {upload?.status === "uploaded"
-          ? `On ${formatVerified(upload.at)} AgentSDR uploaded ${prompts(upload.created)} to this project, labelled production${upload.existing ? `; ${prompts(upload.existing)} were already there and were left as they are` : ""}. Edit them in Langfuse: AgentSDR uses the production version.`
+          ? <>On <LocalTime value={upload.at} format={formatVerified} />{` AgentSDR uploaded ${prompts(upload.created)} to this project, labelled production${upload.existing ? `; ${prompts(upload.existing)} were already there and were left as they are` : ""}. Edit them in Langfuse: AgentSDR uses the production version.`}</>
           : upload?.status === "failed"
             ? `${upload.message ?? "Langfuse did not take the prompts."} Edit and save the connection to try again.`
             : "AgentSDR uploads its prompts when the connection is saved. Edit and save it to upload them."}
@@ -305,7 +306,7 @@ function UnipileWebhooks({ registration }: { registration: UnipileWebhookRegistr
           </div>
           <p className="mt-1 text-paragraph-xs text-text-sub-600">
             {current?.status === "registered"
-              ? `AgentSDR registered them in your Unipile workspace on ${formatVerified(current.at)}, so replies, accepted invitations and WhatsApp messages arrive here.`
+              ? <>AgentSDR registered them in your Unipile workspace on <LocalTime value={current.at} format={formatVerified} />, so replies, accepted invitations and WhatsApp messages arrive here.</>
               : current?.message
                 ? current.message
                 : "AgentSDR registers them in your Unipile workspace, so replies, accepted invitations and WhatsApp messages arrive here."}
@@ -462,9 +463,7 @@ export function PlatformLogo({ src, size = "medium" }: { src: string; size?: "sm
   );
 }
 
-function formatVerified(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
+function formatVerified(date: Date): string {
   return date.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 }
 

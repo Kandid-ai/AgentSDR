@@ -74,6 +74,7 @@ All from `package.json`. `bun run <name>`.
 | `test` | `bun test --conditions=react-server` (see below). |
 | `db:setup` | Create the schema in an empty database. |
 | `db:schema:dump` | Regenerate `db/schema.sql` from a migrated database. |
+| `db:drift` | Check that the database has every table and column the code uses. |
 | `db:check` | Audit the database against the tenancy registry (`scripts/check-organization-scope.ts --contract`). |
 | `build:recorder` | Build the WhatsApp recorder extension into `extensions/whatsapp-recorder/dist`. |
 | `rotate:integration-credentials` | Re-encrypt stored integration credentials after a key change. |
