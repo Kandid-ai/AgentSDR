@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "ClaudeInChromeDomain(localhost:3417)",
+      "ClaudeInChromeDomain(localhost:3418)",
+      "ClaudeInChromeDomain(app.apollo.io)",
+      "ClaudeInChromeDomain(localhost:3000)",
+      "ClaudeInChromeDomain(app.theboomerang.co)",
+      "ClaudeInChromeDomain(rocketreach.co)",
+      "ClaudeInChromeDomain(thetribeconcepts.com)",
+      "ClaudeInChromeDomain(claude.ai)",
+      "mcp__claude-in-chrome__browser_batch",
+      "ClaudeInChromeDomain(chatgpt.com)",
+      "ClaudeInChromeDomain(www.tldraw.com)",
+      "ClaudeInChromeDomain(platform.minimax.io)",
+      "ClaudeInChromeDomain(skininspired.in)",
+      "ClaudeInChromeDomain(glama.ai)",
+      "ClaudeInChromeDomain(smithery.ai)",
+      "ClaudeInChromeDomain(www.producthunt.com)",
+      "ClaudeInChromeDomain(fazier.com)",
+      "ClaudeInChromeDomain(startupfa.me)",
+      "ClaudeInChromeDomain(pitchwall.co)",
+      "ClaudeInChromeDomain(devhunt.org)",
+      "ClaudeInChromeDomain(www.uneed.best)"
+    ]
+  }
+}

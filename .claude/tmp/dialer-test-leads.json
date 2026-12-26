@@ -1,0 +1,110 @@
+[
+ {
+  "firstName": "Aarav",
+  "lastName": "Mehta",
+  "fullName": "Aarav Mehta",
+  "title": "Founder",
+  "companyName": "Glowberry",
+  "email": "aarav@glowberry.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Isha",
+  "lastName": "Kapoor",
+  "fullName": "Isha Kapoor",
+  "title": "Founder",
+  "companyName": "Rootsy",
+  "email": "isha@rootsy.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Kabir",
+  "lastName": "Sethi",
+  "fullName": "Kabir Sethi",
+  "title": "Founder",
+  "companyName": "Urban Ember",
+  "email": "kabir@urban-ember.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Diya",
+  "lastName": "Rao",
+  "fullName": "Diya Rao",
+  "title": "Founder",
+  "companyName": "Petal & Pine",
+  "email": "diya@petal-pine.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Vivaan",
+  "lastName": "Joshi",
+  "fullName": "Vivaan Joshi",
+  "title": "Founder",
+  "companyName": "Kesar Labs",
+  "email": "vivaan@kesar-labs.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Anaya",
+  "lastName": "Iyer",
+  "fullName": "Anaya Iyer",
+  "title": "Founder",
+  "companyName": "Mitti Home",
+  "email": "anaya@mitti-home.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Reyansh",
+  "lastName": "Gupta",
+  "fullName": "Reyansh Gupta",
+  "title": "Founder",
+  "companyName": "Brewbox",
+  "email": "reyansh@brewbox.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Myra",
+  "lastName": "Nair",
+  "fullName": "Myra Nair",
+  "title": "Founder",
+  "companyName": "Saltwave",
+  "email": "myra@saltwave.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Arjun",
+  "lastName": "Bhatia",
+  "fullName": "Arjun Bhatia",
+  "title": "Founder",
+  "companyName": "Fitkart",
+  "email": "arjun@fitkart.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Sara",
+  "lastName": "Malhotra",
+  "fullName": "Sara Malhotra",
+  "title": "Founder",
+  "companyName": "Lumi Skin",
+  "email": "sara@lumi-skin.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Dev",
+  "lastName": "Chopra",
+  "fullName": "Dev Chopra",
+  "title": "Founder",
+  "companyName": "Chai Theory",
+  "email": "dev@chai-theory.example",
+  "phone": "+919654932639"
+ },
+ {
+  "firstName": "Tara",
+  "lastName": "Menon",
+  "fullName": "Tara Menon",
+  "title": "Founder",
+  "companyName": "Woolly Co",
+  "email": "tara@woolly-co.example",
+  "phone": "+919654932639"
+ }
+]

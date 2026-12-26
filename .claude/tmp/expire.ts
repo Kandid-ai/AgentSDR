@@ -1,0 +1,12 @@
+import { runInOrganization } from "@/lib/tenancy/scope";
+import { expireStaleCalls } from "@/lib/calls/sessions";
+import { db } from "@/lib/db";
+import { callSessions } from "@/lib/calls/schema";
+import { eq } from "drizzle-orm";
+const id = "dcf36b02-65d6-41b2-bb18-66bd5610c569";
+const [row] = await db.select({ org: callSessions.organizationId, status: callSessions.status }).from(callSessions).where(eq(callSessions.id, id));
+console.log("before", row.status);
+await runInOrganization(row.org, expireStaleCalls);
+const [after] = await db.select({ status: callSessions.status, error: callSessions.error }).from(callSessions).where(eq(callSessions.id, id));
+console.log("after", after.status, "-", after.error);
+process.exit(0);
