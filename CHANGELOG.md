@@ -12,9 +12,28 @@ Each release lists the database migrations it needs; see
 ### Migrations
 
 - `scripts/add-mailbox-refusal-count.ts`: `outreach_mailboxes.consecutive_refusals`.
+- `scripts/create-campaign-transfers.ts`: tables `campaign_transfers` and
+  `campaign_transfer_runs`.
+- `scripts/add-campaign-transfer-outcome.ts` (after the one above):
+  `campaign_transfers.outcome`.
 
 ### Added
 
+- **Move finished leads to another campaign** (#24). On an email, LinkedIn or
+  WhatsApp campaign's Sequence tab, **When a lead finishes** moves leads who
+  reach the end without replying into another campaign on any channel, after
+  a wait you choose (default 3 days). Migration:
+  `scripts/create-campaign-transfers.ts`. `PAUSE_CAMPAIGN_TRANSFERS=true`
+  stops it.
+- **Hand-offs on more outcomes, a lead's campaign journey and a campaign map**
+  (#24). An email campaign can move leads whose email bounced to LinkedIn or
+  WhatsApp (**When an email bounces**); a LinkedIn campaign can move leads who
+  never accepted the invitation to email or WhatsApp (**When the invitation is
+  not accepted**, after 7 days or more). A lead's CRM record shows its
+  **Campaign journey** across every channel, and **Campaign map** (Outreach)
+  draws how campaigns hand leads on, with counts. Migration:
+  `scripts/add-campaign-transfer-outcome.ts`, after
+  `scripts/create-campaign-transfers.ts`.
 - **Sending domains check.** Email → Mailboxes shows, for each domain the
   mailboxes send from, whether MX, SPF (one record, including Google), DKIM
   (Google's `google` selector) and DMARC are set up, with what to change.
